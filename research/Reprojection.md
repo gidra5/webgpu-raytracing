@@ -2,7 +2,7 @@
 We can reuse data from previous frame using reprojection.
 We calculate intersection point for a given pixel and project it back into screen coordinates sing previous frame's view matrix.
 
-We can generate a projection matrix from view matrix using frustrum planes' normals following the [blog](https://jacco.ompf2.com/2024/01/18/reprojection-in-a-ray-tracer/). We can pack computation of d1 and d2 for each axis into one matrix, that will generate vector `dx1, dy1, dx2, dy2` when point to be projected multiplied with it. We can also compute `d1 + d2` by multiplying with another matrix. By composing and generating these two matrices on cpu, we can reduce actual projection to transform by mat3x4 + division of vec2, instead of multiplying vec4 by mat4x4 (inv view matrix) and division by scalar (to convert from homogeneous coords). That improves both projection speed and its precision.
+We can generate a projection matrix from view matrix using frustrum planes' normals following the [blog](https://web.archive.org/web/20251228073435/https://jacco.ompf2.com/2024/01/18/reprojection-in-a-ray-tracer/). We can pack computation of d1 and d2 for each axis into one matrix, that will generate vector `dx1, dy1, dx2, dy2` when point to be projected multiplied with it. We can also compute `d1 + d2` by multiplying with another matrix. By composing and generating these two matrices on cpu, we can reduce actual projection to transform by mat3x4 + division of vec2, instead of multiplying vec4 by mat4x4 (inv view matrix) and division by scalar (to convert from homogeneous coords). That improves both projection speed and its precision.
 
 Once we projected, the problem becomes how to precisely sample old frame data to reduce ghosting, dissoclusion artifacts and smearing.
 The origin of the problem comes from rounding to nearest pixel to get the data. Since on high frame rates pixel coordinates change very slowly, a lot of frames will sample the same pixel position as the current frame, which ultimately freezes last frame in place, nullifying any projection results.
@@ -194,9 +194,9 @@ The pipeline is as follows:
 3. Run sorting pass in compute shader. Build an acceleration structure for screen space raytracing.
 
 total data:
-6 frustrums * 6 sides * n depth layers * m frames = 95681.25 * 1024 * 1024 = 100329062400 bytes (m=4, n=8)
+6 frustrums * 6 sides * n depth layers * m frames = 95681.25 * 1024 * 1024 = 100_329_062_400 bytes (m=4, n=8)
 frame = 6 attributes (9*4+4+2) * width * height
-42 * 1920 * 1080 = 83.056640625 * 1024 * 1024 = 87091200 bytes 
+42 * 1920 * 1080 = 83.056640625 * 1024 * 1024 = 87_091_200 bytes 
 
 Per each sample compute n values - coverage by a face being hit at a subsample i from 0 to n. 1-that is coverage by other faces.
 Use that during interpolation. Given face id, take corresponding coverage values in neighborhood of sample, bilinear interpolate that, and use as a weight for the sampled value.
@@ -246,6 +246,7 @@ https://www.semanticscholar.org/paper/Reflection-reprojection-using-temporal-coh
 
 https://www.semanticscholar.org/paper/The-real-time-reprojection-cache-Nehab-Sander/c0d92df2423e643bb78c939b9136f7807c464f95
 https://www.semanticscholar.org/paper/Accelerating-real-time-shading-with-reverse-caching-Nehab-Sander/ba59d37ae22053962d75762590a97e75fcb75977
+https://research.nvidia.com/labs/prl/sawhney2024decorrelating/restirmcmc2024.pdf?utm_source=chatgpt.com
 
 https://www.semanticscholar.org/paper/A-multiview-and-multilayer-approach-for-interactive-Vardis-Vasilakis/9c5e9dae096dbbc199e47ef6060d6efad4450aa8
 https://www.semanticscholar.org/paper/Dual-Camera-Screen-Space-Reflections-Du-Saito/7d2ca4c9310851903d7f10c043c64c973a487bde
@@ -265,3 +266,36 @@ https://www.semanticscholar.org/paper/Multi-Fragment-Rendering-for-Glossy-Bounce
 
 Potential visibility set
 https://www.semanticscholar.org/paper/Potentially-Visible-Set-Generation-with-the-Buffer-K%C3%BCnzel-Geringer/a4621e9780c7ed0f820c4ab516fd82e5c0ea5344
+
+## Reprojection accuracy
+The scene can be described as a radiance function $f(x, \omega_{in}, \omega_{out}; t)$ that evolves with time. The reprojection cache practically stores $\iint f(x, \omega_{in}, \omega_{out}; t) d\omega_{in} d\omega_{out}$ at each pixel surface. With multiple layers and views, it covers almost every scene surface. Even more complete representation would store a 3d texture with a sample for every spatial point in device coords, or maybe even a transformed space so that space is not wasted on empty parts of volume. A complete field description would additionally store a representation of the whole function at every spatial point.
+And to actually reproject the representation into a new frame, we need to consider a derivative of this field $\frac d {dt} f(x, \omega_{in}, \omega_{out}; t)$. This eventually captures changes in geometry (animations) and changes in lighting due to that. Then what we effectively want is to take every previous sample, move it into the new representation, and add in the change in lighting to keep it synchronized with the actual scene.
+
+monte carlo time stepping https://chatgpt.com/c/6b09e978-f524-83eb-974d-96f6144a62c4
+## Archived interpolation and arithmetic diagnostics
+
+A stationary view provides a known answer for every visible hit. The current point should project back to the pixel center that generated it. A common translation of the camera and scene leaves that answer unchanged. The precision benchmark uses both invariants, then repeats the comparison during camera motion.
+
+| Adjustment | Reason for testing it |
+| --- | --- |
+| High/low projection | Splitting matrix coefficients and evaluating the transform with paired floats reduces rounding in the world-to-pixel calculation. Stored positions and the final pixel coordinate still use FP32. |
+| Identity residual | Subtract the current projected coordinate minus its known pixel center from the previous projected coordinate. An identical view returns to its generating center. |
+| Jacobian update | Estimate how the reconstructed world position changes with a screen displacement. Use that derivative to propose a smaller 3D error. |
+| Second projection | Project the front-layer reconstructed point again and compare its position error with the original proposal. Both refinements can also compete for the smallest preliminary error. |
+| Matched interpolation axes | Use the horizontal fraction for neighboring columns and the vertical fraction for rows. The historical geometry helper exchanges the fractions. Near an integer coordinate this exchange can give a neighboring ray almost all the weight. |
+
+The archived diagnostic baseline uses high-precision projection, current-pixel residual correction and matched axes, without a refinement proposal. The four surrounding history taps contribute in proportion to bilinear weight divided by stored ray length. Discard taps with the wrong triangle ID and renormalize within each layer. A nonempty footprint yields a candidate. A current pixel passes if any candidate lies within one current pixel width of the reference in 3D. The GPU trials use paired-float projection; the CPU orbit and motion references use double intermediates. The one-dimensional constant-depth lighting control reduces to linear interpolation.
+
+The precision trials score distance MAE across all pixels with candidates, retaining over-limit errors. Their light MAE uses the same weights and closest layer on accepted pixels against a fixed binary intensity step. The animated material-ramp and moving-shadow controls separately report full-output MAE after their fresh-shading fallback. The renderer notes above describe the development history; the current comparison is described below.
+
+The [star and translated-origin measurements](reprojection-adjustments/precision-controls.csv) and [cube and U-channel measurements](reprojection-adjustments/scene-controls.csv) include all 14 precision variants. The [orbit, storage, animation and lighting results](reprojection-adjustments/selected-method-results.json) use the selected reference. For example, at 30° on the star, legacy identity-corrected weights yielded 73.60% success and 0.737 pixel widths mean distance. The Jacobian yielded 92.27% and 0.186, the second projection 98.00% and 0.0602, and matched axes 99.76% and 0.01395. The second projection had slightly lower accepted-light MAE than matched axes, over a smaller accepted population.
+
+To reproduce the GPU controls, extract bilinear-identity-harness.zip and run its prepare.py and assemble.py from the repository root. Run precision_controls.py and scene_controls.py in reprojection-adjustments with three path arguments each: the prepared harness directory, a scratch directory, and the output CSV. Both programs use precision_measurement.wgsl with the assembled shader helpers. For the storage comparisons follow the shared-library build and run instructions in the supplementary protocol.
+
+## Matched-axis projection comparison
+
+The bilinear baseline stores each hit relative to its own camera before FP32 rounding. Add the displacement from the previous eye to the current eye when projecting a current hit into history. All five GPU methods share these coordinates and use FP32 with the same four-tap history filter. They compare matrix projection, identity residual correction, the repository Jacobian proposal, one fixed-point proposal and Bikker’s world-space frustum-plane ratios. Jacobian and fixed-point refinements compute a proposed coordinate independently in each depth layer, using same-triangle samples throughout. Each layer keeps the lower-error candidate at its own original or proposed coordinate. The current GPU and CPU comparisons use ordinary bilinear weights, renormalized over surviving same-triangle taps. The inverse-range variant belongs to the archived diagnostics. The CPU reference retains double projection intermediates and FP32 pixel coordinates.
+
+The frustum variant dots the vector from the historical eye to the target with four precomputed inward world-space normals. The renderer packs the frustum ratios after its view transform. The experiment evaluates the explicit world-space formulation. [J. Bikker, Reprojection in a Ray Tracer, January 18, 2024](https://jacco.ompf2.com/2024/01/18/reprojection-in-a-ray-tracer/).
+
+After preparing and assembling the archived harness, run cube_cubemap_precision.py with the harness directory, a scratch directory and the output CSV. For the stationary control, run translation_projection.py with the harness, scratch and output directories and --stationary. [Whole-frame cube results](reprojection-adjustments/cube-relative-projection.csv) and [stationary measurements](reprojection-adjustments/stationary-relative.csv).

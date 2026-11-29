@@ -80,3 +80,5 @@ Interpolate 3d cube data
 https://www.reddit.com/r/GraphicsProgramming/s/dPfSgJMAO6
 
 https://www.reddit.com/r/GraphicsProgramming/s/9IrPULRmjL
+
+better equation visualization https://www.youtube.com/watch?v=i0VifwD7YGo

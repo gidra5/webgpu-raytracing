@@ -12,14 +12,29 @@ we can render multiple faces of the clip space cube, to fix low sample rate at g
 We could also fix edge sampling error, if we use the face coverage for a square we are sampling inside.
 By computing the face coverage for a particular pixel square, we could improve our texture sampling accuracy, when pixel covers multiple faces, like on edges.
 
+stochactic filtering/AA https://www.shadertoy.com/view/mtXcDN
 # Caching/accumulation
 
 Non-Euclidean rendering. Since in such geometries the light does not follow straight lines, usual techniques can't be applied. But since all medium are scattering to some degree, we can "keep lines straight" by continuously scattering in the direction of straight lines. That basically just scales light contribution along the path stronger than predicted by Beer's law, but other than that it allows us to reuse all knowledge from a standard Euclidean raytracing.
 
+_specular manifold methods_, rendering as optimization, neural rendering, RL, differential rendering
+https://chatgpt.com/c/6b084168-4800-83ed-96c7-c89ea9972300
 # Virtualization
 * Geometry
 * World map
 * Textures
+
+lighting change reproj https://chatgpt.com/c/6b089925-474c-83eb-8635-d2378918d98c
+inverse cdf sampling and antithetic https://chatgpt.com/c/6b0899bb-36cc-83eb-a682-ef178b1a3d82
+stochastic gi accumulation https://chatgpt.com/c/6b08a1b0-b904-83ed-b2fe-c0c96c5bd2c5
+quadratures for qmc https://chatgpt.com/c/6b089a50-1410-83ed-accf-175ce55e7cb6
+biased rendering https://chatgpt.com/c/6b085b61-ca94-83eb-868c-2c6ef32e936e
+https://blog.demofox.org/2020/05/16/using-blue-noise-for-raytraced-soft-shadows/
+[Manifold light transport](https://chatgpt.com/c/6b0c9969-2430-83eb-815f-d2bcfdfb20d4)
+
+[adaptive sampling](https://chatgpt.com/c/6b0c5b5d-21a0-83eb-9d73-b127ce102923)
+https://onlinelibrary.wiley.com/doi/full/10.1111/cgf.70328?utm_source=chatgpt.com
+
 https://www.reddit.com/r/GraphicsProgramming/s/29RNhjh9Wz
 
 https://www.reddit.com/r/GraphicsProgramming/s/wCvZNw8QI1
@@ -41,6 +56,8 @@ https://www.reddit.com/r/GraphicsProgramming/s/5OJcb7Seu9
 https://www.reddit.com/r/GraphicsProgramming/s/OtpC4YVDHi
 https://www.reddit.com/r/GraphicsProgramming/s/dCu6EndNwI
 
+https://www.reddit.com/r/GraphicsProgramming/s/PfndA7YgMs
+
 https://www.reddit.com/r/GraphicsProgramming/s/8M9RchBD2d
 https://www.cemyuksel.com/research/papers/fuzzy_boolean-SIGGRAPH24.pdf
 cone tracing
@@ -54,17 +71,6 @@ https://www.semanticscholar.org/paper/Multi-Scale-3D-Gaussian-Splatting-for-Anti
 
 spectral
 https://inria.hal.science/hal-03331619/file/Efficient%20Spectral%20Rendering%20on%20the%20GPU.pdf
-
-sampling
-https://blog.demofox.org/2022/03/02/sampling-importance-resampling/
-https://eheitzresearch.wordpress.com/792-2/
-https://eheitzresearch.wordpress.com/749-2/
-https://graphics.cs.utah.edu/research/projects/gris/
-https://graphics.cs.utah.edu/research/projects/virtual-blue-noise-lighting/
-https://graphics.cs.utah.edu/research/projects/virtual-blue-noise-lighting/
-https://graphics.cs.utah.edu/research/projects/ray-tracing-hw-adaptive-lod/
-https://graphics.cs.utah.edu/research/projects/area-restir/
-https://www.cemyuksel.com/research/
 
 depth function:
 https://youtu.be/h1ocYFrtsM4?t=868
@@ -109,14 +115,16 @@ http://graphics.cs.aueb.gr/graphics/docs/papers/IRT-i3D2016-av.pdf
 Hero Wavelength Spectral Sampling
 https://cgg.mff.cuni.cz/~wilkie/Website/EGSR_14_files/WNDWH14HWSS.pdf
 
+Temporally Reliable Motion Vectors for Real-time Ray Tracing
+https://sites.cs.ucsb.edu/~lingqi/publications/paper_trmv.pdf
+
+Amortized supersampling
+https://hhoppe.com/proj/supersample/
+
 pbr book
 https://www.pbr-book.org/4ed/contents
-https://pbr-book.org/3ed-2018/Monte_Carlo_Integration/Metropolis_Sampling
-https://pbr-book.org/3ed-2018/Monte_Carlo_Integration/Bias
-https://pbr-book.org/4ed/Monte_Carlo_Integration/Improving_Efficiency#eq:splitting-candidate-integral
 
 https://getcode.substack.com/p/massively-parallel-fun-with-gpus
-https://www.semanticscholar.org/paper/Practical-approach-to-the-fast-Monte-Carlo-Gruzdev-Frolov/255f93658617156c20f54cb9f0dc6b4b8c84dcb6
 
 virtualized geometry
 https://discourse.threejs.org/t/virtually-geometric/28420
@@ -126,59 +134,14 @@ https://discourse.threejs.org/t/virtual-textures/53353
 
 https://gamedevnotesblog.wordpress.com/category/algorithms/optimisation/
 
-spatiotemporal upsampling/restir
-https://www.researchgate.net/publication/220792188_Spatio-temporal_upsampling_on_the_GPU
-https://github.com/lukedan/ReSTIR-Vulkan?tab=readme-ov-file
-https://research.nvidia.com/sites/default/files/pubs/2020-07_Spatiotemporal-reservoir-resampling/ReSTIR.pdf
-https://github.com/jacquespillet/SVGF?tab=readme-ov-file
-https://www.cg.tuwien.ac.at/sites/default/files/course/4411/attachments/08_next%20event%20estimation.pdf
-https://d1qx31qr3h6wln.cloudfront.net/publications/siga21_volumeReSTIR.pdf
-https://www.semanticscholar.org/paper/Ghost-ReSTIR%3A-Volumetric-Resampling-with-Ghost-in-Zhang-Lin/61fa4a9aab1b771d28be2de40b78da87792c6fc0
-https://cescg.org/wp-content/uploads/2018/04/Dundr-Progressive-Spatiotemporal-Variance-Guided-Filtering-2.pdf
-https://www.semanticscholar.org/paper/Area-ReSTIR%3A-Resampling-for-Real-Time-Defocus-and-Zhang-Lin/a25ea55a8d9a12202dd1d07e209c5b04779a6911
-https://www.semanticscholar.org/paper/Generalized-resampled-importance-sampling-Lin-Kettunen/a1b654e7fb62aa329409392313d9bb6f77700bb3
-https://www.semanticscholar.org/paper/Multi-Layer-Reservoir-Splatting-for-Temporal-Reuse-Hong-Zhang/6b6a3793942f824b2613336ef29f54c226a3d723
-https://www.semanticscholar.org/paper/Blue-Noise-Dithering-for-Reservoir-Based-Importance-Shi-Xu/ffbe9f12a32a13a942c063c9b3476058d5ba128f
-https://www.semanticscholar.org/paper/Reservoir-Splatting-for-Temporal-Path-Resampling-Liu-Lin/069a441e1a1e0774b313641b8db43523c220bb6e
-https://www.semanticscholar.org/paper/Efficient-Visibility-Reuse-for-Real-time-ReSTIR-Tokuyoshi/1a0da168da4a3e63a2316bbd3abd4e38bf92d617
-https://www.semanticscholar.org/paper/ReSTIR-PT-with-MCMC-Decoupled-Shading-Lee-Chang/ddfa0a20c099f00063dfc459e3fce524484276c6
-https://www.semanticscholar.org/paper/Guided-Lens-Sampling-for-Efficient-Monte-Carlo-Huang-Zheng/8b18cc9c18878257c32e4f826e8b1dd3a8b1a276
-https://www.semanticscholar.org/paper/Real-Time-Level-of-Detail-rendering-with-ReSTIR-Wang-Kettunen/b233fe57bd97ae16ce75640339be8edd361d5b7f
-https://www.semanticscholar.org/paper/Efficient-Caustics-Rendering-via-Spatial-and-Path-Xu-Wang/8b43c0c44dedf6b708d059c601894fee55a57d5a
-https://www.semanticscholar.org/paper/Spatial-and-Temporal-Resampling-for-Interactive-Dav-Karsakov/1932521865048821c0dfe9c34b4e9ab714f4bf0e
-https://www.semanticscholar.org/paper/ReSTIR-PT-Enhanced%3A-Algorithmic-Advances-for-Faster-Lin-Kettunen/ce50617e11dfac0469f993576ffc9bba421b938f
-https://www.semanticscholar.org/paper/Histogram-Stratification-for-Spatio-Temporal-Sala%C3%BCn-B%C3%A1lint/dcb727251fc646732518d642cc77472c4af3793d
-https://www.semanticscholar.org/paper/Spatio-Temporal-Control-Variates-with-ReSTIR-for-Shi-Wu/15cb5dce6fbcd76302af4b314e4c3d72a920bab8
-https://www.semanticscholar.org/paper/Sample-Space-Partitioning-and-Spatiotemporal-for-Hong-Duan/d78d0482a9b26367485d308261349da846caaaa5
-https://www.semanticscholar.org/paper/Decorrelating-ReSTIR-Samplers-via-MCMC-Mutations-Sawhney-Lin/969acfe8a6838042c96d59cb18fc2a2161d1bad4
-https://www.semanticscholar.org/paper/ReSTIR-BDPT%3A-Bidirectional-ReSTIR-Path-Tracing-with-Hedstrom-Kettunen/5474557db7e97b4048de256f40aeaf613dfa55e5
-https://www.semanticscholar.org/paper/Reservoir-Splatting-for-Temporal-Path-Resampling-Liu-Lin/069a441e1a1e0774b313641b8db43523c220bb6e
-https://www.semanticscholar.org/paper/ReSTIR-Subsurface-Scattering-for-Real-Time-Path-Werner-Sch%C3%BC%C3%9Fler/c103186a00c8b10c5584949023ad770f3bb52bcc
-https://www.semanticscholar.org/paper/Multi-Layer-Reservoir-Splatting-for-Temporal-Reuse-Hong-Zhang/6b6a3793942f824b2613336ef29f54c226a3d723?citedSort=relevance&citedPage=3
-
 acceleration structures
 https://my.eng.utah.edu/~cs6958/papers/thesis_ize.pdf
-
-Importance Sampling: https://ameye.dev/notes/sampling-the-hemisphere/
-https://www.reddit.com/r/GraphicsProgramming/s/lw9OdJUSkF
-https://arxiv.org/pdf/1707.08358
-https://advances.realtimerendering.com/s2018/s2018_real_time_correct_soft_shadows.pdf
 
 accelerating convergence:
 https://en.wikipedia.org/wiki/Monte_Carlo_method
 https://en.wikipedia.org/wiki/Series_acceleration
 https://en.wikipedia.org/wiki/Aitken%27s_delta-squared_process
 http://numbers.computation.free.fr/Constants/Miscellaneous/seriesacceleration.html
-
-importance sampling advances
-https://arxiv.org/pdf/2102.05407
-https://math.arizona.edu/~tgk/mc/book_chap6.pdf
-https://developer.nvidia.com/gpugems/gpugems3/part-iii-rendering/chapter-20-gpu-based-importance-sampling
-https://jcgt.org/published/0014/01/08/paper.pdf
-https://dl.acm.org/doi/abs/10.1145/1015706.1015750
-https://arxiv.org/html/2504.05562v1
-https://www.researchgate.net/publication/252576633_Fast_Filtering_and_Tone_Mapping_using_Importance_sampling
-https://github.com/electronicarts/importance-sampled-FAST-noise
 
 conservative rendering:
 https://developer.nvidia.com/gpugems/gpugems2/part-v-image-oriented-computing/chapter-42-conservative-rasterization
@@ -198,6 +161,7 @@ https://eheitzresearch.wordpress.com/772-2/
 https://cescg.org/wp-content/uploads/2018/04/Dundr-Progressive-Spatiotemporal-Variance-Guided-Filtering-2.pdf
 https://www.semanticscholar.org/paper/Spatio-Temporal-Control-Variates-with-ReSTIR-for-Shi-Wu/15cb5dce6fbcd76302af4b314e4c3d72a920bab8
 https://www.semanticscholar.org/paper/Denoising-Deep-Monte-Carlo-Renderings-Vicini-Adler/9acccc5a68cea165d088041c985d45053dbe0e65
+https://developer.nvidia.com/blog/real-time-path-tracing-and-denoising-in-quake-ii-rtx/
 
 area light source
 https://eheitzresearch.wordpress.com/415-2/
@@ -222,11 +186,6 @@ https://stackoverflow.com/questions/13163129/ray-triangle-intersection#:~:text=I
 https://www.researchgate.net/publication/41910471_Yet_Faster_Ray-Triangle_Intersection_Using_SSE4
 https://www.researchgate.net/publication/352128555_Robust_Visibility_Surface_Determination_in_Object_Space_via_Plucker_Coordinates
 
-https://blog.demofox.org/2020/06/04/a-link-between-russian-roulette-and-rejection-sampling-importance-sampling/
-https://blog.demofox.org/2020/11/25/multiple-importance-sampling-in-1d/
-https://blog.demofox.org/2018/06/12/monte-carlo-integration-explanation-in-1d/
-https://blog.demofox.org/2019/05/25/generating-random-numbers-from-a-specific-distribution-with-the-metropolis-algorithm-mcmc/
-https://blog.demofox.org/2020/07/11/interpolating-data-over-arbitrary-shapes-with-laplaces-equation-and-walk-on-spheres/
 https://blog.demofox.org/2018/04/16/prefix-sums-and-summed-area-tables/
 https://blog.demofox.org/2016/07/28/fourier-transform-and-inverse-of-images/
 
@@ -251,6 +210,7 @@ https://inria.hal.science/hal-02497191/file/differentiable-pt-cov.pdf
 https://shuangz.com/projects/psdr-pixel-sa22/psdr-pixel-sa22.pdf
 https://shuangz.com/projects/psdr-sdf-sg24/psdr-sdf-sg24.pdf
 https://imaging.cs.cmu.edu/path_sampling_differentiable_rendering/index_files/paper.pdf
+https://graphics.stanford.edu/papers/trd/
 
 https://www.semanticscholar.org/paper/Real-time-bidirectional-path-tracing-via-Tokuyoshi-Ogaki/85a69602409499fc9fd3ee15cfec8f451e24c866
 
@@ -263,8 +223,3 @@ https://www.semanticscholar.org/paper/X4Rate%3A-A-Scene-Adaptive-Extrapolation-F
 Neural rendering
 https://www.semanticscholar.org/paper/Neural-Rendering-and-Its-Hardware-Acceleration%3A-A-Yan-Xu/f9649d9eaec791118f12ba694134f72f6796b023
 https://www.semanticscholar.org/paper/Geometric-Integration-for-Neural-Control-Variates-Meister-Harada/ba9d8b92a2a7749aa7bb1837d0dfb971a2630a3b
-
-control variates
-https://www.semanticscholar.org/paper/Residual-path-integrals-for-re%E2%80%90rendering-Xu-Li/2641e97ae83d4e155bacc71792a836af2302e234
-https://www.semanticscholar.org/paper/Imperfect-Image-Space-Control-Variates-for-Monte-Yang-Moon/3304c54cabfe68cd8fff7c35d8f671e70a4e4f6d
-https://www.semanticscholar.org/paper/Spatio-Temporal-Control-Variates-with-ReSTIR-for-Shi-Wu/15cb5dce6fbcd76302af4b314e4c3d72a920bab8
