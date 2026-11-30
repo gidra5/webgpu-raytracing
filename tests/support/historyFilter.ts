@@ -1,5 +1,3 @@
-﻿import type { RendererSettings } from '../store';
-
 export const historyFilterWGSL = (
   layers: number,
   accuracy: number,
@@ -68,11 +66,3 @@ export const historyFilterWGSL = (
     return vec4f(0);
   }
 `;
-
-export default (store: RendererSettings) =>
-  historyFilterWGSL(
-    store.gBuffer.layers,
-    store.reprojection.pointAccuracy,
-    true,
-    store.reprojection.filtering
-  );

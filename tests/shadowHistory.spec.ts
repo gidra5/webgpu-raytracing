@@ -1,5 +1,5 @@
 ﻿import { expect, it } from 'vitest';
-import { historyFilterWGSL } from '../src/shaders/filtering';
+import { historyFilterWGSL } from './support/historyFilter';
 
 it('keeps a shadow edge sharp through repeated history accumulation', async () => {
   const adapter = await navigator.gpu.requestAdapter();

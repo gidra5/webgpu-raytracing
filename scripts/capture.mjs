@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 
 const scene = process.argv[2] ?? 'reference',
   frames = Number(process.env.CAPTURE_FRAMES ?? 64);
-const directory = resolve('.cache/captures');
+const directory = resolve(process.env.CAPTURE_OUTPUT ?? '.cache/captures');
 await mkdir(directory, { recursive: true });
 const server = process.env.RENDERER_URL
   ? undefined
@@ -80,7 +80,14 @@ try {
         medianFrameMs: frameMs.slice(2).sort((a, b) => a - b)[
           Math.floor((frames - 2) / 2)
         ],
-        samples: state.runtime.counter,
+        framesRendered: state.runtime.counter,
+        samplesPerFrame: state.store.samplesPerBounce,
+        retainedCapacity: state.store.gBuffer.samples,
+        retainedSampleProbe: await renderer.inspectSamples(
+          Math.floor(state.runtime.view[0] / 2),
+          Math.floor(state.runtime.view[1] / 2),
+          0
+        ),
         error: state.runtime.error,
         camera: {
           position: [...state.runtime.position],

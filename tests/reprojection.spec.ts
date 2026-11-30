@@ -1,5 +1,5 @@
 ﻿import { expect, it } from 'vitest';
-import { historyFilterWGSL } from '../src/shaders/filtering';
+import { historyFilterWGSL } from './support/historyFilter';
 
 it('preserves surface history at grazing angles, silhouettes and viewport edges', async () => {
   const adapter = await navigator.gpu.requestAdapter();

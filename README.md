@@ -1,6 +1,6 @@
 # WebGPU ray tracing with Solid
 
-A custom WebGPU path tracer with layered visibility, precise temporal reprojection, glTF scenes, CPU animation, and a compact Solid 1.x settings panel. The default reference room is based on the project's August 2025 recording. Research notes and recordings remain under `research/`.
+A custom WebGPU path tracer with layered visibility, retained sample histories, precise temporal reprojection, glTF scenes, CPU animation, and a compact Solid 1.x settings panel. The default reference room is based on the project's August 2025 recording. Research notes and recordings remain under `research/`.
 
 ## Run
 
@@ -40,7 +40,7 @@ npm run capture -- reference --motion
 
 Tests use Playwright with installed Google Chrome in headless mode. Install Chrome if needed with `npx playwright install chrome`. `CHROME_CHANNEL` can select another installed Playwright browser channel. GPU tests require a usable WebGPU adapter; a browser launch alone does not establish GPU support. `npm run test:unit` runs the logic/UI subset without GPU initialization. `verify:app` checks the actual panel at desktop/narrow sizes and playback of all three animated examples; prepare those assets first.
 
-Captures use a fixed resolution, camera, seed, and frame/sample budget. `--motion` additionally captures scripted camera movement. Set `CAPTURE_WIDTH`, `CAPTURE_HEIGHT`, `CAPTURE_FRAMES`, `CAPTURE_PROFILE` (`full` or `preview`), `CAPTURE_SETTINGS` (a settings JSON object), or `RENDERER_URL` to override the defaults. Captures start an isolated development server automatically. Results, timings, and images are written under `.cache/captures`. [Validation notes](docs/validation.md) describe the checks, available GPU, measurements, and remaining approximations.
+Captures use a fixed resolution, camera, seed, and rendered frame count. Retained capacity N is independent of frame count and is set through `CAPTURE_SETTINGS` or the UI. `--motion` additionally captures scripted camera movement. Set `CAPTURE_WIDTH`, `CAPTURE_HEIGHT`, `CAPTURE_FRAMES`, `CAPTURE_OUTPUT`, `CAPTURE_PROFILE` (`full` or `preview`), `CAPTURE_SETTINGS` (a settings JSON object), or `RENDERER_URL` to override the defaults. Captures start an isolated development server automatically. Results, timings, and images are written under `.cache/captures`. [Validation notes](docs/validation.md) describe the checks, available GPU, measurements, and remaining approximations.
 
 Prettier is configured for source, tests, scripts, and docs. The recommended VS Code extension and format-on-save settings are checked in under `.vscode/`. Generated/downloaded assets, recordings, and research notes are excluded from bulk formatting. Use npm and `package-lock.json` for dependency changes.
 
@@ -54,7 +54,7 @@ Prettier is configured for source, tests, scripts, and docs. The recommended VS 
 | `src/render.ts`            | Renderer lifecycle, pass setup, readable frame orchestration, atomic scene replacement                            |
 | `src/gpu.ts`               | Device creation, tracked resource ownership, bindings/pipeline helpers, timestamps                                |
 | `src/scene/`               | Catalog, reference preset, independent glTF loading, texture uploads, CPU deformation, mesh/instance acceleration |
-| `src/shaders/`             | WGSL functions for materials, lighting, ray traversal, projections, precision, reprojection, and filtering        |
+| `src/shaders/`             | WGSL functions for materials, lighting, traversal, precision, sample retention, reprojection, and reconstruction  |
 | `src/depthPeeling/`        | Layered raster visibility shaders                                                                                 |
 | `scripts/`                 | Reproducible acquisition/conversion, asset serving, captures, end-to-end verification                             |
 | `tests/`                   | GPU fixtures, independent references, animation/settings/UI checks                                                |
@@ -73,7 +73,7 @@ await renderer.dispose();
 
 Device creation and DOM access happen explicitly during application startup, not during module imports. A renderer owns its GPU allocations; each scene owns its upload layout, resources, and reactive scope. Replacement, resize, and disposal destroy obsolete allocations. Rendering and scene mutations are serialized so an in-flight readback is not destroyed by a switch.
 
-Each frame evaluates animation, updates affected geometry/normals and mesh/instance bounds, traces layered primary/secondary/shadow rays, validates and reuses history, then tone maps/presents the selected view. The Depth bins diagnostic additionally projects raster vertices and performs material-aware depth peeling. Ordinary rendering does not allocate or run that unused raster intermediate. GPU timestamps cover the active pass sequence. Display-only changes retain radiance history; geometry/lighting changes clear it. Camera movement retains valid perspective reprojection, while explicit camera resets clear history.
+Each frame evaluates animation, updates affected geometry/normals and bounds, forward-projects retained sample records, validates visibility/depth layers, traces fresh paths, and reconstructs color before tone mapping/presentation. [Sample history](docs/sample-history.md) documents configurable per-pixel/layer capacity, oldest/first/reservoir retention policies, variance diagnostics, and memory costs. Diffuse shading is the default for cross-view reuse; metallic/roughness shading remains available with history resets on movement. The Depth bins diagnostic additionally projects raster vertices and performs material-aware depth peeling. Ordinary rendering does not allocate that raster intermediate. Display-only changes preserve records; geometry/lighting changes and explicit camera resets clear them.
 
 Mesh BLAS data is shared by instances and static topology is cached in a separate, checksummed binary sidecar during preparation. Scene downloads are checked against prepared-file hashes. Instance transforms carry world/inverse matrices; local ray directions keep their original length so intersection distances remain world-space distances. Animation refits stable mesh/TLAS topology instead of rebuilding static geometry.
 

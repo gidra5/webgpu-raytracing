@@ -20,6 +20,7 @@ With RNGs, sampling other distributions is generally a problem of mapping unifor
 
 With this we can invert the CDF and generate samples using the uniform distribution:
 $$F^{-1}(u)=x\qquad u\sim U(0,1)$$
+### Transport map
 We can go further and use samples from arbitrary distributions to sample the target distribution:
 $$F^{-1}_Q(F_P(x))=y\sim Q(y)\qquad x\sim P(x)$$
 This is called **quantile transport**. We can eliminate the CDF representation entirely by considering the densities. Let
@@ -30,57 +31,39 @@ Differentiating gives
 $$ q(T(x))T'(x)=p(x), $$
 and therefore
 $$ \boxed{T'(x)=\frac{p(x)}{q(T(x))}.} $$
-This is a differential equation describing the transformation between two distributions.
+This is a differential equation describing the transport map between two distributions. For multidimensional distributions, the density transformation generalizes to
+$$ \boxed{ q(T(x))|\det J_T(x)|=p(x). } $$
+Unlike the one-dimensional case, there are generally infinitely many transformations satisfying this equation.
 
 Intuitively, the transformation stretches regions where the source density is greater than the corresponding target density and compresses regions where it is smaller. We could construct the transformation by solving this ODE instead of computing and inverting CDFs. In one dimension it solves the optimal transport problem
 $$ \min_{T:\,T_\#P=Q} \mathbb E_{X\sim P}\left[|T(X)-X|^2\right] $$
 In other words, quantile transport transforms one distribution into another while minimizing the expected squared displacement.
 
-
-
-For multidimensional distributions, the density transformation generalizes to
-
-$$ \boxed{ q(T(x))|\det J_T(x)|=p(x). } $$
-
-Unlike the one-dimensional case, there are generally infinitely many transformations satisfying this equation.
-
-We can also look at it through Bayes' rule. Consider a joint distribution between two variables from $p$ and $q$. Introduce a joint distribution $\pi(x,y)$ satisfying
-$$ \begin{aligned} p(x)&=\int \pi(x,y)\,dy,\\ q(y)&=\int \pi(x,y)\,dx. \end{aligned} $$
+### Transport operator
+We can generalize this even further to a conditional probability kernel $K_y(y\mid x)$. Consider a joint distribution $\pi(x,y)$ between two variables from $p$ and $q$. It must satisfy
+$$\begin{aligned} p(x)&=\int \pi(x,y)\,dy,\\ q(y)&=\int \pi(x,y)\,dx. \end{aligned} $$
 By Bayes' rule,
-
-$$\pi(x,y)=p(x)p(y\mid x)=q(y)p(x\mid y). $$
+$$\pi(x,y)=p(x)K_y(y\mid x)=q(y)K_x(x\mid y) $$
 Rearranging,
-$$\boxed{ \frac{p(x)}{q(y)} = \frac{p(x\mid y)}{p(y\mid x)} } $$
-
+$$\boxed{ \frac{p(x)}{q(y)} = \frac{K_x(x\mid y)}{K_y(y\mid x)} } $$
+The two distributions $K_y(y\mid x)$ and $K_x(x\mid y)$ are the conditional probability kernels corresponding to forward and backward transport operators.
 Notice that the left-hand side is exactly the ratio appearing in our previous differential equation when $y=T(x)$. So the transport's derivative is exactly the ratio between conditional probabilities of one given the other.
 
-Looking at the joint distribution gives a more general framework than quantile transport, because we no longer need to assume that the transformation is deterministic or invertible.
-
+Looking at the joint distribution gives a more general framework than quantile transport, because we no longer need to assume that the transformation is deterministic or invertible. It even works for discrete source distributions, where deterministic transport might be impossible. Sampling then becomes
+$$X\sim p,\qquad Y\sim K(\cdot\mid X)$$
 For deterministic transport, the conditional distribution is a Dirac delta:
-
- $$p(y\mid x)=\delta(y-T(x)). $$
-
+$$p(y\mid x)=\delta(y-T(x))$$
 The joint distribution becomes
-
 $$ \pi(x,y)=p(x)\delta(y-T(x)). $$
-
-Marginalizing over \(x\),
-
- $$q(y)=\int p(x)\delta(y-T(x))\,dx. $$
-
+Marginalizing over $x$,
+$$q(y)=\int p(x)\delta(y-T(x))\,dx. $$
 For a differentiable, strictly increasing, invertible transformation with positive derivative, the Dirac delta transformation identity gives
-
- $$\delta(y-T(x)) = \frac{\delta(x-T^{-1}(y))} {T'(T^{-1}(y))}. $$
-
+$$\delta(y-T(x)) = \frac{\delta(x-T^{-1}(y))} {T'(T^{-1}(y))}. $$
 Consequently,
-
- $$q(y)=\frac{p(T^{-1}(y))} {T'(T^{-1}(y))}. $$
-
+$$q(y)=\frac{p(T^{-1}(y))} {T'(T^{-1}(y))}. $$
 Substituting \(y=T(x)\), we recover
-
 $$ \boxed{T'(x)=\frac{p(x)}{q(T(x))}.} $$
-
-So the transport differential equation is a consequence of the joint distribution having all its probability mass concentrated on the graph of a deterministic function.
+So the transport differential equation is a consequence of the joint distribution having all its probability mass concentrated on the graph of a deterministic function. 
 ### **4. Bayes' rule defines the reverse transport**
 
 What is particularly interesting is that any forward stochastic transport automatically defines a reverse transport:

@@ -8,12 +8,14 @@ import {
   Tonemapping,
   SkyboxType,
   BlitView,
-  ReprojectionFiltering,
+  SampleRetention,
+  ShadingModel,
   type SettingsPatch,
   type RendererSettings,
 } from './store';
 import type { SceneCamera } from './scene/gltf';
 import './ui.css';
+import { sampleHistoryLayout } from './shaders/sampleHistory';
 
 export type UIActions = {
   selectScene: (id: string, profile?: 'full' | 'preview') => Promise<void>;
@@ -28,6 +30,15 @@ export type UIActions = {
 const tabs = ['Scene', 'Camera', 'Render', 'Debug'];
 export default function UI(props: { actions: UIActions }) {
   const { store, runtime, setRuntime, setSettings } = appState;
+  const historyMemoryMiB = () => {
+    const pixels = runtime.view[0] * runtime.view[1] * store.gBuffer.layers;
+    return (
+      (2 *
+        (sampleHistoryLayout(pixels, store.gBuffer.samples).bytes +
+          pixels * 16)) /
+      1048576
+    );
+  };
   const [tab, setTab] = createSignal('Scene'),
     [collapsed, setCollapsed] = createSignal(false);
   const [bvh, setBvh] = createSignal({ ...store.bvh });
@@ -51,15 +62,17 @@ export default function UI(props: { actions: UIActions }) {
     try {
       setSettings(patch);
       setRuntime('error', '');
+      return true;
     } catch (e) {
       setRuntime('error', String(e));
+      return false;
     }
   };
   const get = (path: string): any =>
     path.split('.').reduce((obj, key) => obj[key], store);
   const set = (path: string, value: unknown) => {
     const [a, b] = path.split('.');
-    change({ [a]: b ? { [b]: value } : value } as SettingsPatch);
+    return change({ [a]: b ? { [b]: value } : value } as SettingsPatch);
   };
   const field = (label: string, child: JSX.Element) => (
     <label class="field">
@@ -84,9 +97,10 @@ export default function UI(props: { actions: UIActions }) {
         max={max}
         step={step}
         onChange={(e) => {
-          if (e.currentTarget.value !== '' && e.currentTarget.validity.valid)
-            set(path, e.currentTarget.valueAsNumber / factor);
-          else e.currentTarget.value = String(get(path) * factor);
+          if (e.currentTarget.value !== '' && e.currentTarget.validity.valid) {
+            if (!set(path, e.currentTarget.valueAsNumber / factor))
+              e.currentTarget.value = String(get(path) * factor);
+          } else e.currentTarget.value = String(get(path) * factor);
         }}
       />
     );
@@ -137,11 +151,14 @@ export default function UI(props: { actions: UIActions }) {
           <button
             class="reset"
             onClick={() => {
+              const patch: SettingsPatch = {};
+              const defaults = props.actions.defaults();
               for (const key of keys) {
                 const [a, b] = key.split('.');
-                const defaults = props.actions.defaults();
-                set(key, b ? defaults[a][b] : defaults[a]);
+                if (b) patch[a] = { ...patch[a], [b]: defaults[a][b] };
+                else patch[a] = defaults[a];
               }
+              change(patch);
             }}
           >
             Reset {title.toLowerCase()}
@@ -524,7 +541,8 @@ export default function UI(props: { actions: UIActions }) {
                 {number('Resolution scale', 'resolutionScale', 0.1, 2, 0.1)}
                 {number('Bounces', 'bouncesDepth', 1, 16, 1)}
                 {number('Samples per frame', 'samplesPerBounce', 1, 16, 1)}
-                {number('Jitter strength', 'jitterStrength', 0, 2, 0.1)}
+                {number('Pixel jitter', 'jitterStrength', 0, 1, 0.1)}
+                {select('Shading model', 'shadingModel', ShadingModel)}
                 {select('Surface normals', 'normalsType', NormalsType)}
               </>,
               true,
@@ -533,6 +551,7 @@ export default function UI(props: { actions: UIActions }) {
                 'bouncesDepth',
                 'samplesPerBounce',
                 'jitterStrength',
+                'shadingModel',
                 'normalsType',
               ]
             )}
@@ -596,59 +615,82 @@ export default function UI(props: { actions: UIActions }) {
               ['exposure', 'tonemapping']
             )}
             {group(
-              'Reprojection',
+              'Sample history',
               <>
                 {number(
-                  'History update interval (0 = off)',
-                  'reprojection.rate',
-                  0,
-                  1000,
+                  'Retained samples per pixel / layer (N)',
+                  'gBuffer.samples',
+                  1,
+                  64,
                   1
                 )}
-                <Show when={store.reprojection.rate > 0}>
-                  <fieldset
-                    disabled={
-                      store.projectionType !== ProjectionType.Perspective
-                    }
-                  >
-                    <p class="hint">
-                      Temporal reprojection is supported for perspective
-                      projection.
-                    </p>
-                    {select(
-                      'Filtering',
-                      'reprojection.filtering',
-                      ReprojectionFiltering
-                    )}
-                    <Show
-                      when={
-                        store.reprojection.filtering >=
-                        ReprojectionFiltering.ExponentialAverage
-                      }
-                    >
-                      {number(
-                        'History retention',
-                        'reprojection.filteringRate',
-                        0,
-                        0.9999,
-                        0.01
-                      )}
-                    </Show>
-                    {number(
-                      'Surface tolerance',
-                      'reprojection.pointAccuracy',
-                      1e-8,
-                      1
-                    )}
-                  </fieldset>
-                </Show>
+                {select('Retention policy', 'gBuffer.policy', SampleRetention)}
+                {number(
+                  'History budget (MiB)',
+                  'historyBudgetMiB',
+                  64,
+                  65536,
+                  64
+                )}
+                <p class="hint">
+                  History allocation: {historyMemoryMiB().toFixed(0)} MiB.
+                  Per-buffer limit:{' '}
+                  {runtime.historyBufferLimitBytes
+                    ? (runtime.historyBufferLimitBytes / 1048576).toFixed(0) +
+                      ' MiB'
+                    : '—'}
+                  . Textures, geometry, and the browser use additional GPU
+                  memory. Raising this budget permits larger histories; it does
+                  not allocate that amount immediately.
+                </p>
+                <p class="hint">
+                  Each retained record keeps its own position and contribution.
+                  Replace oldest keeps tracing; uniform reservoir retains
+                  random-priority samples; keep first stops tracing full lists.
+                </p>
+              </>,
+              true,
+              ['gBuffer.samples', 'gBuffer.policy', 'historyBudgetMiB']
+            )}
+            {group(
+              'Reprojection',
+              <>
+                {check('Reproject retained samples', 'reprojection.enabled')}
+                <fieldset
+                  disabled={
+                    !store.reprojection.enabled ||
+                    store.shadingModel !== ShadingModel.Diffuse ||
+                    store.circleOfConfusion > 0 ||
+                    ![
+                      ProjectionType.Perspective,
+                      ProjectionType.Orthographic,
+                    ].includes(store.projectionType)
+                  }
+                >
+                  {number(
+                    'Visibility tolerance',
+                    'reprojection.pointAccuracy',
+                    1e-8,
+                    1
+                  )}
+                  {check(
+                    'Split-float projection',
+                    'reprojection.doubleAccuracy'
+                  )}
+                </fieldset>
+                <p class="hint">
+                  Positions are projected individually and visibility is checked
+                  after movement. Cross-view reuse currently requires diffuse
+                  shading, perspective or orthographic projection, and a pinhole
+                  lens. Other modes accumulate while stationary and reset on
+                  movement.
+                </p>
               </>,
               false,
               [
-                'reprojection.rate',
-                'reprojection.filtering',
-                'reprojection.filteringRate',
+                'reprojection.enabled',
                 'reprojection.pointAccuracy',
+                'reprojection.doubleAccuracy',
               ]
             )}
           </section>
@@ -670,45 +712,23 @@ export default function UI(props: { actions: UIActions }) {
                   1
                 )}
                 {check('Show instance BVH', 'debugBVH')}
-                {check('Reprojection debug', 'reprojection.debug')}
+                {check('Retained samples only', 'reprojection.debug')}
               </>,
               true,
               ['blitView', 'depthLayer', 'debugBVH', 'reprojection.debug']
             )}
             {group(
-              'Precision · experimental',
-              <>
-                {check('Split-float projection', 'reprojection.doubleAccuracy')}
-                {check(
-                  'Second projection correction',
-                  'reprojection.doubleReprojectErrorCorrection'
-                )}
-                {check(
-                  'Gradient correction',
-                  'reprojection.gradientErrorCorrection'
-                )}
-                {check(
-                  'Identity correction',
-                  'reprojection.identityErrorCorrection'
-                )}
-              </>,
-              false,
-              [
-                'reprojection.doubleAccuracy',
-                'reprojection.doubleReprojectErrorCorrection',
-                'reprojection.gradientErrorCorrection',
-                'reprojection.identityErrorCorrection',
-              ]
-            )}
-            {group(
               'History buffers',
               <>
                 {number('Depth layers', 'gBuffer.layers', 1, 4, 1)}
-                {number('Buffered frames', 'gBuffer.frames', 2, 4, 1)}
-                <p class="hint">Changing these reallocates history textures.</p>
+                <p class="hint">
+                  Two GPU buffers alternate ownership. Capacity and depth layers
+                  determine sample memory; large configurations may require
+                  reduced resolution.
+                </p>
               </>,
               false,
-              ['gBuffer.layers', 'gBuffer.frames']
+              ['gBuffer.layers']
             )}
             {group(
               'Acceleration structure',

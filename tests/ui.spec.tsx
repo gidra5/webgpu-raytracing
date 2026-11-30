@@ -1,7 +1,13 @@
 import { expect, it } from 'vitest';
 import { render } from 'solid-js/web';
 import UI from '../src/UI';
-import { appState, defaultSettings, ProjectionType } from '../src/store';
+import { validateSampleHistoryAllocation } from '../src/shaders/sampleHistory';
+import {
+  appState,
+  defaultSettings,
+  ProjectionType,
+  SampleRetention,
+} from '../src/store';
 
 it('groups settings accessibly, validates edits, resets scene defaults, and retains disclosure state', async () => {
   appState.setSettings(structuredClone(defaultSettings));
@@ -59,6 +65,55 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(disclosure('Reprojection').querySelector('fieldset')!.disabled).toBe(
       true
     );
+    edit('Retained samples per pixel / layer (N)', '12');
+    expect(appState.store.gBuffer.samples).toBe(12);
+    const policy = [...host.querySelectorAll('label')]
+      .find((e) => e.querySelector('span')?.textContent === 'Retention policy')!
+      .querySelector('select')!;
+    policy.value = String(SampleRetention.KeepFirst);
+    policy.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.gBuffer.policy).toBe(SampleRetention.KeepFirst);
+    edit('History budget (MiB)', '8192');
+    expect(appState.store.historyBudgetMiB).toBe(8192);
+    appState.setSettings({ gBuffer: { samples: 1 }, historyBudgetMiB: 1024 });
+    const removeValidator = appState.validateSettings((settings) => {
+      validateSampleHistoryAllocation(
+        1920,
+        1080,
+        2,
+        settings.gBuffer.samples,
+        settings.historyBudgetMiB,
+        {
+          maxTextureDimension2D: 16384,
+          maxBufferSize: 2147483644,
+          maxStorageBufferBindingSize: 2147483644,
+        }
+      );
+    });
+    try {
+      [...host.querySelectorAll<HTMLButtonElement>('button')]
+        .find((e) => e.textContent === 'Reset sample history')!
+        .click();
+      expect(appState.store.historyBudgetMiB).toBe(
+        defaultSettings.historyBudgetMiB
+      );
+      expect(appState.store.gBuffer.samples).toBe(
+        defaultSettings.gBuffer.samples
+      );
+      expect(appState.store.gBuffer.policy).toBe(
+        defaultSettings.gBuffer.policy
+      );
+      edit('History budget (MiB)', '1024');
+      expect(appState.store.historyBudgetMiB).toBe(
+        defaultSettings.historyBudgetMiB
+      );
+      expect(input('History budget (MiB)').value).toBe(
+        String(defaultSettings.historyBudgetMiB)
+      );
+      expect(appState.runtime.error).toContain('Increase History budget');
+    } finally {
+      removeValidator();
+    }
     appState.setRuntime('counter', 10);
     edit('Exposure multiplier', '3');
     expect(appState.store.exposure).toBe(3);

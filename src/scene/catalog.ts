@@ -153,6 +153,7 @@ export function resourcePreferences(settings: AppState['store']) {
   return {
     textureMaxSize: settings.textureMaxSize,
     textureBudgetMiB: settings.textureBudgetMiB,
+    historyBudgetMiB: settings.historyBudgetMiB,
     resolutionScale: settings.resolutionScale,
   };
 }

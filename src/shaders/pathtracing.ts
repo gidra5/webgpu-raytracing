@@ -1,20 +1,19 @@
-import { SkyboxType, type RendererSettings } from '../store';
+import { SkyboxType, ShadingModel, type RendererSettings } from '../store';
 export default (
   store: RendererSettings,
   emitterCount: number,
   environment = false
 ) => /* wgsl */ `
-  fn pixelColor(_hit: ptr<function, BVHIntersectionResult>, _ray: Ray, maxDist: f32) -> vec3f {
-    var total = vec3f(0);
-    for (var sampleIdx=0u; sampleIdx<${store.samplesPerBounce}u; sampleIdx++) {
-      var ray = _ray;
+  fn tracePath(firstHit: ptr<function, BVHIntersectionResult>, initialRay: Ray) -> vec3f {
+
+      var ray = initialRay;
       var throughput = vec3f(1);
       var color = vec3f(0);
       var previousBSDFPDF=0.0;
       for (var bounce=0u; bounce<${store.bouncesDepth}u; bounce++) {
         var hit = scene(ray, Interval(select(min_dist,${store.near},bounce==0u),select(f32max,${store.far},bounce==0u)));
         if bounce==0u {for(var peel=0u;peel<layer;peel++){if !hit.hit{break;}hit=scene(ray,Interval(hit.barycentric.x+0.00001,${store.far}));}}
-        if bounce == 0u { *_hit = hit; }
+        if bounce == 0u { *firstHit = hit; }
         if !hit.hit {
           if bounce==0u && ${store.skybox === SkyboxType.Exr} {color+=throughput*sampleSkyboxBackground(ray.dir);}
           if bounce>0u {
@@ -24,7 +23,8 @@ export default (
         }
         let f = faces[hit.faceIdx];
         surfaceLod=textureLOD(hit,ray);
-        let surface=surfaceAt(hit,ray);
+        var surface=surfaceAt(hit,ray);
+        ${store.shadingModel === ShadingModel.Diffuse ? 'surface.metallic=-1.0;' : ''}
         let normal=surface.normal;
         let inverse=models[hit.objectIdx].inverseWorld;
         var geometric=normalize(transpose(mat3x3f(inverse[0].xyz,inverse[1].xyz,inverse[2].xyz))*f.plane.xyz);
@@ -48,9 +48,7 @@ export default (
           throughput /= survive;
         }
       }
-      total += color;
-    }
-    return total / ${store.samplesPerBounce};
+    return color;
   }
 
 `;

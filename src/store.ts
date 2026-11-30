@@ -38,11 +38,15 @@ export enum SkyboxType {
   Exr,
 }
 
-export enum ReprojectionFiltering {
-  Average,
-  Bilateral,
-  ExponentialAverage,
-  ErrorWeighted,
+export enum SampleRetention {
+  ReplaceOldest,
+  UniformReservoir,
+  KeepFirst,
+}
+
+export enum ShadingModel {
+  Diffuse,
+  MetallicRoughness,
 }
 
 export enum BlitView {
@@ -54,11 +58,13 @@ export enum BlitView {
   Normals,
   HistorySamples,
   DepthBins,
+  SampleVariance,
 }
 
 export const defaultSettings = {
   bouncesDepth: 4,
   samplesPerBounce: 1,
+  shadingModel: ShadingModel.Diffuse,
   randomSeed: 0,
   fov: Math.PI / 2,
   far: 1000,
@@ -79,22 +85,18 @@ export const defaultSettings = {
   sunIntensity: 2,
   sunDirection: [1, 1, 1] as number[],
   reprojection: {
-    rate: 1,
+    enabled: true,
     pointAccuracy: 1e-4,
     doubleAccuracy: true,
-    doubleReprojectErrorCorrection: true,
-    gradientErrorCorrection: true,
-    identityErrorCorrection: true,
-    filtering: ReprojectionFiltering.Bilateral,
-    filteringRate: 0.9,
     debug: false,
   },
-  gBuffer: { layers: 2, frames: 2 },
+  gBuffer: { layers: 2, samples: 4, policy: SampleRetention.ReplaceOldest },
   depthLayer: 0,
-  jitterStrength: 0,
+  jitterStrength: 1,
   resolutionScale: 1,
   textureMaxSize: 1024,
   textureBudgetMiB: 2560,
+  historyBudgetMiB: 4096,
   sensitivity: 0.003,
   speed: 2,
   runSpeed: 5,
@@ -133,15 +135,14 @@ const ranges: Record<string, [number, number, boolean?]> = {
   resolutionScale: [0.1, 2],
   textureMaxSize: [64, 4096, true],
   textureBudgetMiB: [64, 4096, true],
-  jitterStrength: [0, 2],
+  historyBudgetMiB: [64, 65536, true],
+  jitterStrength: [0, 1],
   sensitivity: [0.0001, 0.1],
   speed: [0.001, 10000],
   runSpeed: [1, 100],
-  'reprojection.rate': [0, 1000, true],
   'reprojection.pointAccuracy': [1e-8, 1],
-  'reprojection.filteringRate': [0, 0.9999],
   'gBuffer.layers': [1, 4, true],
-  'gBuffer.frames': [2, 4, true],
+  'gBuffer.samples': [1, 64, true],
   depthLayer: [0, 3, true],
   'bvh.maxDepth': [2, 32, true],
   'bvh.leafSoftMaxSize': [1, 64, true],
@@ -191,23 +192,31 @@ export function normalizeSettings(
     normalsType: NormalsType,
     tonemapping: Tonemapping,
     skybox: SkyboxType,
+    shadingModel: ShadingModel,
     blitView: BlitView,
   }))
     if (!Object.values(values).includes(next[key]))
       throw new Error('Invalid setting: ' + key);
-  if (
-    !Object.values(ReprojectionFiltering).includes(next.reprojection.filtering)
-  )
-    throw new Error('Invalid reprojection filtering mode');
+  if (!Object.values(SampleRetention).includes(next.gBuffer.policy))
+    throw new Error('Invalid sample retention policy');
   next.depthLayer = Math.min(next.depthLayer, next.gBuffer.layers - 1);
   return next;
 }
 export function classifySettings(patch: SettingsPatch): SettingsEffect {
   const keys = Object.keys(patch);
+  if (
+    keys.length === 1 &&
+    keys[0] === 'reprojection' &&
+    Object.keys(patch.reprojection!).every((key) => key === 'debug')
+  )
+    return 'display';
   if (keys.includes('bvh')) return 'acceleration';
   if (keys.some((k) => ['textureMaxSize', 'textureBudgetMiB'].includes(k)))
     return 'textures';
-  if (keys.some((k) => ['gBuffer', 'resolutionScale'].includes(k)))
+  if (
+    keys.includes('resolutionScale') ||
+    (patch.gBuffer && ('layers' in patch.gBuffer || 'samples' in patch.gBuffer))
+  )
     return 'resources';
   if (
     keys.every((k) =>
@@ -217,6 +226,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
         'blitView',
         'depthLayer',
         'debugBVH',
+        'historyBudgetMiB',
       ].includes(k)
     )
   )
@@ -246,6 +256,7 @@ export function createAppState() {
       sceneTitle: 'Reference room',
       error: '',
       memoryBytes: 0,
+      historyBufferLimitBytes: 0,
       gpuDescription: '',
       timestampSupported: false,
       loadMs: 0,
@@ -393,8 +404,12 @@ export function createAppState() {
     };
     const cameraMoved = () => {
       if (
-        store.reprojection.rate === 0 ||
-        store.projectionType !== ProjectionType.Perspective
+        !store.reprojection.enabled ||
+        store.circleOfConfusion > 0 ||
+        store.shadingModel !== ShadingModel.Diffuse ||
+        ![ProjectionType.Perspective, ProjectionType.Orthographic].includes(
+          store.projectionType
+        )
       )
         resetCounter();
     };

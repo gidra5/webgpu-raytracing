@@ -299,3 +299,13 @@ The bilinear baseline stores each hit relative to its own camera before FP32 rou
 The frustum variant dots the vector from the historical eye to the target with four precomputed inward world-space normals. The renderer packs the frustum ratios after its view transform. The experiment evaluates the explicit world-space formulation. [J. Bikker, Reprojection in a Ray Tracer, January 18, 2024](https://jacco.ompf2.com/2024/01/18/reprojection-in-a-ray-tracer/).
 
 After preparing and assembling the archived harness, run cube_cubemap_precision.py with the harness directory, a scratch directory and the output CSV. For the stationary control, run translation_projection.py with the harness, scratch and output directories and --stationary. [Whole-frame cube results](reprojection-adjustments/cube-relative-projection.csv) and [stationary measurements](reprojection-adjustments/stationary-relative.csv).
+
+# Explicit samples reprojection
+Instead of reprojection prev image, we can reproject the samples that generated it. That increases storage requirements, as now we need to store all samples and track every one of them.
+
+That improves final reprojected image quality, as now the samples are not averaged and their discarded positions are not introducing errors. Their positions are immutable and only used for indexing through the layers of different projections. But their specific contributions can be accumulated now, as they are stationary, and eventually converge to roughly the same values. Reconnecting different samples in the layers can help accumulate faster the effective bounce depth.
+
+Saturated result looks like this
+![[Pasted image 20261130142517.png]]
+
+There is still a significant noise visible

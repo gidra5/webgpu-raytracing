@@ -30,6 +30,10 @@ describe('settings changes', () => {
     expect(state.runtime.counter).toBe(12);
     state.setSettings({ speed: 4 });
     expect(state.runtime.counter).toBe(12);
+    const revision = state.runtime.historyRevision;
+    state.setSettings({ historyBudgetMiB: 8192 });
+    expect(state.runtime.counter).toBe(12);
+    expect(state.runtime.historyRevision).toBe(revision);
     state.setSettings({ bouncesDepth: 5 });
     expect(state.runtime.counter).toBe(0);
     state.disposeState();
@@ -40,13 +44,17 @@ describe('settings changes', () => {
     const state = createAppState(),
       release = state.holdSettings();
     state.setSettings({ gBuffer: { layers: 1 } });
-    state.setSettings({ gBuffer: { frames: 3 }, exposure: 2 });
+    state.setSettings({ gBuffer: { samples: 3 }, exposure: 2 });
     state.setCamera([1, 2, 3]);
     expect(state.store.gBuffer.layers).toBe(defaultSettings.gBuffer.layers);
     expect(state.store.exposure).toBe(defaultSettings.exposure);
     expect([...state.runtime.position]).toEqual([0, 0, 0]);
     release();
-    expect(state.store.gBuffer).toEqual({ layers: 1, frames: 3 });
+    expect(state.store.gBuffer).toEqual({
+      layers: 1,
+      samples: 3,
+      policy: defaultSettings.gBuffer.policy,
+    });
     expect(state.store.exposure).toBe(2);
     expect([...state.runtime.position]).toEqual([1, 2, 3]);
     state.disposeState();

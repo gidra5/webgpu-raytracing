@@ -1,7 +1,12 @@
 import { it, expect } from 'vitest';
 import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
-import { createAppState, SkyboxType, Tonemapping } from '../src/store';
+import {
+  createAppState,
+  SkyboxType,
+  Tonemapping,
+  ShadingModel,
+} from '../src/store';
 import {
   createFace,
   type Model,
@@ -82,7 +87,7 @@ it('keeps environment energy consistent when combining light and BSDF sampling',
     tonemapping: Tonemapping.None,
     samplesPerBounce: 16,
     randomSeed: 42,
-    gBuffer: { layers: 1 },
+    gBuffer: { layers: 1, samples: 64 },
   });
   const renderer = await createRenderer(canvas, state);
   try {
@@ -94,9 +99,13 @@ it('keeps environment energy consistent when combining light and BSDF sampling',
     });
     for (const bouncesDepth of [1, 2]) {
       state.setSettings({ bouncesDepth });
+      renderer.debugGPU!.device.pushErrorScope('validation');
       for (let i = 0; i < 12; i++)
         await renderer.renderFrame(performance.now());
       const frame = await renderer.renderFrame(performance.now(), true);
+      const validation = await renderer.debugGPU!.device.popErrorScope();
+      expect(validation?.message).toBeUndefined();
+      expect(state.runtime.error).toBe('');
       if (!frame) throw new Error('Missing capture');
       const offset = (8 * 16 + 8) * 4;
       [188, 137, 99].forEach((expected, c) =>
@@ -119,10 +128,12 @@ it('renders texture color, cutout visibility/shadows, normal mapping and metalli
   const state = createAppState();
   state.setSettings({
     skybox: SkyboxType.None,
+    shadingModel: ShadingModel.MetallicRoughness,
+    jitterStrength: 0,
     tonemapping: Tonemapping.None,
     bouncesDepth: 1,
     gBuffer: { layers: 1 },
-    reprojection: { rate: 0 },
+    reprojection: { enabled: false },
     randomSeed: 42,
   });
   const renderer = await createRenderer(canvas, state);

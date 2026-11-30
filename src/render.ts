@@ -7,6 +7,8 @@ import {
   Tonemapping,
   SkyboxType,
   BlitView,
+  ShadingModel,
+  ProjectionType,
 } from './store';
 import {
   createEffect,
@@ -29,8 +31,13 @@ import rayIntersect from './shaders/rayIntersect';
 import bvh from './shaders/bvh';
 import reproject from './shaders/reprojection';
 import pathtracing from './shaders/pathtracing';
-import geometrySampling from './shaders/geometrySampling';
-import filtering from './shaders/filtering';
+import {
+  sampleHistoryLayout,
+  sampleHistoryTypes,
+  validateSampleHistoryAllocation,
+  SAMPLE_BYTES,
+} from './shaders/sampleHistory';
+import sampleResolve from './shaders/sampleResolve';
 import utils from './shaders/utils';
 import constants from './shaders/constants';
 import raygen from './shaders/raygen';
@@ -48,6 +55,23 @@ export type CapturedFrame = {
   height: number;
   pixels: Uint8Array;
 };
+export type RetainedSample = {
+  position: number[];
+  contribution: number[];
+  faceIdx: number;
+  objectIdx: number;
+  birth: number;
+  identity: number;
+  weight: number;
+  frontFace: number;
+};
+export type SampleInspection = {
+  capacity: number;
+  samples: RetainedSample[];
+  weightSum: number;
+  mean: number[];
+  luminanceVariance: number;
+};
 
 function validateFrameSize(
   gpu: GPUContext,
@@ -57,25 +81,14 @@ function validateFrameSize(
   const scale = devicePixelRatio * settings.resolutionScale;
   const width = Math.max(1, Math.round(canvas.clientWidth * scale));
   const height = Math.max(1, Math.round(canvas.clientHeight * scale));
-  const bytes = width * height * settings.gBuffer.layers * 32;
-  if (
-    Math.max(width, height) > gpu.device.limits.maxTextureDimension2D ||
-    bytes > gpu.device.limits.maxStorageBufferBindingSize ||
-    bytes > gpu.device.limits.maxBufferSize
-  )
-    throw new Error(
-      'History buffers exceed this GPU’s limits. Reduce resolution scale or depth layers.'
-    );
-  if (
-    width *
-      height *
-      settings.gBuffer.layers *
-      (48 * settings.gBuffer.frames + 16) >
-    1024 ** 3
-  )
-    throw new Error(
-      'History buffers exceed the 1 GiB preview budget. Reduce resolution scale, depth layers, or buffered frames.'
-    );
+  validateSampleHistoryAllocation(
+    width,
+    height,
+    settings.gBuffer.layers,
+    settings.gBuffer.samples,
+    settings.historyBudgetMiB,
+    gpu.device.limits
+  );
   return { width, height };
 }
 
@@ -106,7 +119,6 @@ function createFramePipeline(
     renderPass,
     renderPipeline,
     writeUint32Buffer,
-    writeVec2fBuffer,
     device,
   } = gpu;
   const {
@@ -114,7 +126,6 @@ function createFramePipeline(
     runtime,
     setRuntime,
     incrementCounter,
-    invMat,
     reprojectionFrustrum,
     setRenderGPUTime,
     setRenderJSTime,
@@ -131,12 +142,12 @@ function createFramePipeline(
         stride: number;
       })
     | undefined;
-  const sampler = device.createSampler();
   const materialSampler = device.createSampler({
     minFilter: 'linear',
     magFilter: 'linear',
     mipmapFilter: 'linear',
   });
+  const textureSampler = device.createSampler();
 
   const resize = () => {
     const { width, height } = validateFrameSize(gpu, canvas, store);
@@ -153,7 +164,7 @@ function createFramePipeline(
 
   type GeometryData = {
     imageTexture: GPUTexture;
-    geometryBuffer: GPUBuffer;
+    historyBuffer: GPUBuffer;
   };
 
   const geometryData = createMemo<GeometryData[]>((prev) => {
@@ -171,26 +182,21 @@ function createFramePipeline(
       depthOrArrayLayers,
     };
 
-    const gBufferWidth = width;
-    const gBufferHeight = height;
-    const geometryBufferItemSize = 32;
-    const geometryBufferSize =
-      geometryBufferItemSize *
-      gBufferWidth *
-      gBufferHeight *
-      depthOrArrayLayers;
-
-    return Iterator.natural(store.gBuffer.frames)
-      .map(() => {
+    const layout = sampleHistoryLayout(
+      width * height * depthOrArrayLayers,
+      store.gBuffer.samples
+    );
+    return Iterator.natural(2)
+      .map((index) => {
         return {
           imageTexture: createTexture(options, {
             dimension: '2d',
             usage: GPUTextureUsage.STORAGE_BINDING,
           }),
-          geometryBuffer: createStorageBuffer(
-            geometryBufferSize,
-            'Geometry Buffer',
-            GPUBufferUsage.COPY_SRC
+          historyBuffer: createStorageBuffer(
+            layout.bytes,
+            'Sample history ' + index,
+            GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
           ),
         };
       })
@@ -325,17 +331,19 @@ function createFramePipeline(
   };
 
   const [historyIndex, setHistoryIndex] = createSignal(0);
-  const prevHistoryIndex = () =>
-    (store.gBuffer.frames + historyIndex() - 1) % store.gBuffer.frames;
-  const incrementHistoryIndex = () =>
-    setHistoryIndex((historyIndex() + 1) % store.gBuffer.frames);
-  const currentGeometryData = () =>
-    geometryData()[historyIndex() % store.gBuffer.frames];
+  const prevHistoryIndex = () => (historyIndex() + 1) % 2;
+  const incrementHistoryIndex = () => setHistoryIndex((historyIndex() + 1) % 2);
+  const currentGeometryData = () => geometryData()[historyIndex() % 2];
   const prevGeometryData = () => geometryData()[prevHistoryIndex()];
   const imageTextureArray = () => currentGeometryData().imageTexture;
-  const geometryBuffer = () => currentGeometryData().geometryBuffer;
+  const geometryBuffer = () => currentGeometryData().historyBuffer;
   const prevImageTextureArray = () => prevGeometryData().imageTexture;
-  const prevGeometryBuffer = () => prevGeometryData().geometryBuffer;
+  const prevGeometryBuffer = () => prevGeometryData().historyBuffer;
+  const historyLayout = () =>
+    sampleHistoryLayout(
+      runtime.view[0] * runtime.view[1] * store.gBuffer.layers,
+      store.gBuffer.samples
+    );
   const [blitRenderBundle, setBlitRenderBundle] =
     createSignal<GPURenderBundle>();
   const [debugBVHRenderBundle, setDebugBVHRenderBundle] =
@@ -343,11 +351,6 @@ function createFramePipeline(
   const [prevView, setPrevView] = createSignal<mat4>(mat4.create(), {
     equals: (a, b) => a && mat4.exactEquals(a, b),
   });
-  const _prevViewInv = invMat(prevView);
-  const [prevViewInvBufferHi, prevViewInvBufferLo] = reactiveUniformBuffer(
-    16,
-    _prevViewInv
-  );
   const [viewInvBufferHi, viewInvBufferLo] = reactiveUniformBuffer(
     16,
     viewInvMatrix
@@ -358,24 +361,9 @@ function createFramePipeline(
     GPUBufferUsage.COPY_SRC
   );
   viewBuffer.label = 'Camera world';
-  const [prevViewBuffer] = reactiveUniformBuffer(
-    16,
-    prevView,
-    GPUBufferUsage.COPY_SRC
-  );
   const [viewProjBuffer] = reactiveUniformBuffer(16, viewProjectionMatrix);
   const [reprojectionFrustrumBufferHi, reprojectionFrustrumBufferLo] =
     reactiveUniformBuffer(12, reprojectionFrustrum, GPUBufferUsage.COPY_SRC);
-  const jitterBuffer = createUniformBuffer(
-    16,
-    'Jitter Buffer',
-    GPUBufferUsage.COPY_SRC
-  );
-  const prevJitterBuffer = createUniformBuffer(
-    16,
-    'Prev Jitter Buffer',
-    GPUBufferUsage.COPY_DST
-  );
 
   const {
     materialsBuffer,
@@ -479,8 +467,10 @@ function createFramePipeline(
       ${x.bindStorageTexture('prevImageTexture', 'read-only', prevImageTextureArray(), true)}
       ${x.bindTexture('rasterDepthBins', 'unfilterable-float', depthPeelingData().currDepth, true)}
       ${structs}
-      ${x.bindVarBuffer('read-only-storage', 'geometry: array<Geometry>', geometryBuffer())}
-      ${x.bindVarBuffer('read-only-storage', 'previousGeometry: array<Geometry>', prevGeometryBuffer())}
+      ${x.bindVarBuffer('read-only-storage', 'geometry: array<Geometry>', geometryBuffer(), { size: historyLayout().geometryBytes })}
+      ${sampleHistoryTypes(historyLayout().pixels, store.gBuffer.samples)}
+      ${x.bindVarBuffer('read-only-storage', 'retainedSamples: array<HistorySample>', geometryBuffer(), { offset: historyLayout().samplesOffset, size: historyLayout().slots * SAMPLE_BYTES })}
+      ${x.bindVarBuffer('read-only-storage', 'previousGeometry: array<Geometry>', prevGeometryBuffer(), { size: historyLayout().geometryBytes })}
       ${x.bindVarBuffer('read-only-storage', 'faces: array<Face>', facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models: array<Model>', modelsBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'normals: array<vec3f>', normalsBuffer)}
@@ -530,7 +520,11 @@ function createFramePipeline(
           return normalize(transpose(mat3x3f(m.inverseWorld[0].xyz,m.inverseWorld[1].xyz,m.inverseWorld[2].xyz))*n)*0.5+0.5;
         } else if ${store.blitView == BlitView.HistorySamples} {
           let count=textureLoad(imageTexture,upos,layer).w;
-          return vec3f(min(1.0,log2(1.0+count)/8.0));
+          return vec3f(count / ${store.gBuffer.samples}.0);
+        } else if ${store.blitView == BlitView.SampleVariance} {
+          var count=0.0;var mean=0.0;var m2=0.0;
+          for(var j=0u;j<SAMPLE_CAPACITY;j++){let sample=retainedSamples[(idx+layer*viewport.x*viewport.y)*SAMPLE_CAPACITY+j];if sample.birth==0u{continue;}let luminance=dot(sample.contribution,vec3f(0.2126,0.7152,0.0722));count+=1.0;let delta=luminance-mean;mean+=delta/count;m2+=delta*(luminance-mean);}
+          let variance=m2/max(1.0,count-1.0)*exposure*exposure;return vec3f(variance/(1.0+variance));
         } else if ${store.blitView == BlitView.DepthBins} {
           return vec3f(textureLoad(rasterDepthBins,vec2i(upos),i32(layer),0).r);
         } else if ${store.blitView == BlitView.Depth} {
@@ -692,7 +686,6 @@ function createFramePipeline(
   };
 
   const COMPUTE_WORKGROUP_SIZE_X = 16;
-  const COMPUTE_WORKGROUP_SIZE_Y = 16;
   const boundedSubmissions =
     facesCount > 500000 && sceneGPU.instanceCount > 256;
   const TILE_GROUPS = boundedSubmissions ? 2 : 8;
@@ -729,139 +722,86 @@ function createFramePipeline(
       };
     }
   );
+  const projectionBindings = (x: PipelineBuilder) => /* wgsl */ `
+    ${x.bindVarBuffer('uniform', 'viewInvMatrix: mat4x4f', viewInvBufferHi)}
+    ${x.bindVarBuffer('uniform', 'viewInvMatrixLo: mat4x4f', viewInvBufferLo)}
+    ${x.bindVarBuffer('uniform', 'reprojectionFrustrum: mat3x4f', reprojectionFrustrumBufferHi)}
+    ${x.bindVarBuffer('uniform', 'reprojectionFrustrumLo: mat3x4f', reprojectionFrustrumBufferLo)}
+    const viewport = vec2u(${runtime.view[0]},${runtime.view[1]});
+    const viewportf = vec2f(viewport);
+    const jitter = vec2f(0);
+  `;
+
+  const forwardHistoryPipeline = reactiveComputePipeline({
+    shader: (x) => /* wgsl */ `
+    ${structs}
+    ${sampleHistoryTypes(historyLayout().pixels, store.gBuffer.samples)}
+    ${x.bindVarBuffer('storage', 'currentHistory:SampleHistory', geometryBuffer())}
+    ${x.bindVarBuffer('storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
+    ${projectionBindings(x)}
+    struct FrameParameters {counter:u32,motion:u32,offset:vec2u}
+    ${x.bindVarBuffer('uniform', 'frame:FrameParameters', frameTiles().buffer, { size: 16 })}
+    ${double}
+    ${reproject(store)}
+    @compute @workgroup_size(64)
+    fn main(@builtin(global_invocation_id) id:vec3u) {
+      let slot=id.x+id.y*${Math.min(device.limits.maxComputeWorkgroupsPerDimension, Math.ceil(historyLayout().slots / 64)) * 64}u;
+      if slot>=${historyLayout().slots}u {return;}
+      let s=previousHistory.samples[slot];if s.birth==0u {return;}
+      let oldPixel=slot/SAMPLE_CAPACITY;
+      var destination=oldPixel;
+      if frame.motion!=0u {
+        let projected=projectHistorySample(s);
+        if !(projected.z>0.0) || !all(projected.xy>=vec2f(0)) || !all(projected.xy<viewportf) {return;}
+        let pixel=vec2u(floor(projected.xy));
+        let oldLayer=oldPixel/(viewport.x*viewport.y);
+        destination=pixel.x+pixel.y*viewport.x+oldLayer*viewport.x*viewport.y;
+      }
+      previousHistory.links[slot]=atomicExchange(&currentHistory.heads[destination],slot+1u);
+    }
+  `,
+  });
+
   const computePipeline = reactiveComputePipeline({
     shader: (x) => /* wgsl */ `
-
+    ${structs}
+    ${sampleHistoryTypes(historyLayout().pixels, store.gBuffer.samples)}
     ${x.bindStorageTexture('imageTexture', 'write-only', imageTextureArray(), true)}
-    ${x.bindStorageTexture('prevImageTexture', 'read-only', prevImageTextureArray(), true)}
-    ${x.bindVarBuffer('storage', 'geometryBuffer: array<Geometry>', geometryBuffer())}
-    ${x.bindVarBuffer('storage', 'prevGeometryBuffer: array<Geometry>', prevGeometryBuffer())}
-    ${x.bindVarBuffer('uniform', 'viewMatrix: mat4x4f', viewBuffer)}
-    ${x.bindVarBuffer('uniform', 'prevViewMatrix: mat4x4f', prevViewBuffer)}
-    ${x.bindVarBuffer('uniform', 'viewInvMatrix: mat4x4f', viewInvBufferHi)}
-    ${x.bindVarBuffer('uniform', 'prevViewInvMatrix: mat4x4f', prevViewInvBufferHi)}
-    ${x.bindVarBuffer('uniform', 'reprojectionFrustrum: mat3x4f', reprojectionFrustrumBufferHi)}
-    ${x.bindVarBuffer('uniform', 'viewInvMatrixLo: mat4x4f', viewInvBufferLo)}
-    ${x.bindVarBuffer('uniform', 'prevViewInvMatrixLo: mat4x4f', prevViewInvBufferLo)}
-    ${x.bindVarBuffer('uniform', 'reprojectionFrustrumLo: mat3x4f', reprojectionFrustrumBufferLo)}
-
-    ${x.bindVarBuffer('read-only-storage', 'faces: array<Face>', facesBuffer)}
-    ${x.bindVarBuffer('read-only-storage', 'vertices: array<vec3f>', verticesBuffer)}
-    ${x.bindVarBuffer('read-only-storage', 'normals: array<vec3f>', normalsBuffer)}
-    ${x.bindVarBuffer('read-only-storage', 'uvs: array<vec2f>', uvsBuffer)}
-    ${x.bindVarBuffer('read-only-storage', 'materials: array<Material>', materialsBuffer)}
-    ${x.bindVarBuffer('read-only-storage', 'models: array<Model>', modelsBuffer)}
-    ${x.bindVarBuffer('read-only-storage', 'bvh: array<BoundingVolume>', bvhBuffer)}
-    ${x.bindVarBuffer('read-only-storage', 'bvhFaces: array<u32>', bvhFacesBuffer)}
-
-    ${x.bindVarBuffer('uniform', 'seed: u32', seedUniformBuffer)}
-    ${x.bindVarBuffer('uniform', 'jitter: vec2f', jitterBuffer)}
-    ${x.bindVarBuffer('uniform', 'prevJitter: vec2f', prevJitterBuffer)}
-
-    ${x.bindSampler('textureSampler', 'non-filtering', sampler)}
+    ${x.bindVarBuffer('storage', 'currentHistory:SampleHistory', geometryBuffer())}
+    ${x.bindVarBuffer('storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
+    ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
+    ${projectionBindings(x)}
+    ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
+    ${x.bindVarBuffer('read-only-storage', 'vertices:array<vec3f>', verticesBuffer)}
+    ${x.bindVarBuffer('read-only-storage', 'normals:array<vec3f>', normalsBuffer)}
+    ${x.bindVarBuffer('read-only-storage', 'uvs:array<vec2f>', uvsBuffer)}
+    ${x.bindVarBuffer('read-only-storage', 'materials:array<Material>', materialsBuffer)}
+    ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', modelsBuffer)}
+    ${x.bindVarBuffer('read-only-storage', 'bvh:array<BoundingVolume>', bvhBuffer)}
+    ${x.bindVarBuffer('read-only-storage', 'bvhFaces:array<u32>', bvhFacesBuffer)}
+    ${x.bindVarBuffer('uniform', 'seed:u32', seedUniformBuffer)}
     ${x.bindTexture('materialTextures', 'float', sceneGPU.materialTexture, true)}
     ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
-    struct FrameParameters {counter:u32,padding:u32,offset:vec2u}
+    ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
+    struct FrameParameters {counter:u32,motion:u32,offset:vec2u}
     ${x.bindGroup()}
     ${x.bindVarBuffer('uniform', 'frame:FrameParameters', frameTiles().buffer, { size: 16, dynamic: true })}
     var<private> counter:u32;
-
-    const _reproject = ${store.reprojection.rate > 0 && store.projectionType === 2};
-    const viewport = vec2u(${runtime.view[0]}, ${runtime.view[1]});
-    const viewportf = vec2f(viewport);
-    const aspect = viewportf.y / viewportf.x;
-    const viewportN = viewportf / viewportf.x; // viewport normalized
-
-    ${double}
+    var<private> layer:u32;
     ${skyboxModule(x)}
     ${tonemapping}
-    ${filtering(store)}
     ${rng}
     ${intervals}
     ${bvh(sceneGPU.tlasOffset)}
-    ${structs}
     ${rayIntersect}
     ${scene()}
     ${face(store)}
     ${materialWGSL}
     ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount)}
     ${raygen(store)}
-    ${reproject(store)}
     ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
-    ${geometrySampling}
     ${utils}
-
-    var<private> layer: u32;
-    @compute @workgroup_size(${COMPUTE_WORKGROUP_SIZE_X}, ${COMPUTE_WORKGROUP_SIZE_Y})
-    fn main(
-      @builtin(global_invocation_id) globalInvocationId: vec3<u32>, 
-      @builtin(local_invocation_index) localInvocationIndex: u32
-    ) {
-      counter=frame.counter;
-      let upos = globalInvocationId.xy+frame.offset;
-      layer = globalInvocationId.z;
-      let idx = imageIdx(upos);
-      if (any(upos >= viewport)) {
-        return;
-      }
-
-      let fpos = vec2f(upos);
-      let pos = fpos+vec2f(0.5);
-
-      if ${store.reprojection.debug} {
-        let ray = cameraRay(pos, viewMatrix);
-        let hitDist = f32max;
-        var hit: BVHIntersectionResult;
-        hit = scene(ray, Interval(min_dist, hitDist));
-
-        let dist = hit.barycentric.x;
-        let point = ray.pos + ray.dir * dist;
-        geometryBuffer[idx].position = point;
-        geometryBuffer[idx].depth = dist;
-        geometryBuffer[idx].faceIdx = hit.faceIdx;
-        geometryBuffer[idx].objectIdx = hit.objectIdx;
-
-        let result = reprojectFullDirect(fpos, point, vec4f(0));
-        textureStore(imageTexture, upos, layer, result.color);
-
-        return;
-      }
-
-      rng_state = seed + idx;
-      if counter == 0u && !_reproject {
-        geometryBuffer[idx].position = vec3f(0);
-        geometryBuffer[idx].depth = 1e-8;
-        geometryBuffer[idx].faceIdx = 0;
-        geometryBuffer[idx].objectIdx = 0;
-      }
-
-      var color = vec4f(0);
-
-      let ray = cameraRay(pos, viewMatrix);
-      let hitDist = f32max;
-      var hit: BVHIntersectionResult;
-      color += vec4f(pixelColor(&hit, ray, hitDist), 1);
-
-      if hit.hit {
-        let dist = hit.barycentric.x;
-        let point = ray.pos + ray.dir * dist;
-        geometryBuffer[idx].position = point;
-        geometryBuffer[idx].depth = dist;
-        geometryBuffer[idx].faceIdx = hit.faceIdx;
-        geometryBuffer[idx].objectIdx = hit.objectIdx;
-
-        if _reproject && counter > 0u {
-          color += reprojectFullDirect(fpos, point, color).color;
-        }
-      } else {
-        geometryBuffer[idx].position = vec3f(0);
-        geometryBuffer[idx].depth = 1e+8;
-        geometryBuffer[idx].faceIdx = 0;
-        geometryBuffer[idx].objectIdx = 0;
-      }
-
-      textureStore(imageTexture, upos, layer, color);
-    }
+    ${sampleResolve(store)}
   `,
   });
 
@@ -1081,7 +1021,7 @@ function createFramePipeline(
     },
   });
 
-  let frameCounter = 0;
+  let lastHistory: GeometryData | undefined;
   async function renderFrame(
     now: number,
     capture = false
@@ -1089,11 +1029,17 @@ function createFramePipeline(
     setEnabled(true);
     await environmentPromise;
     if (disposed || !gpu.isCurrent) return;
-    const rate = store.reprojection.rate;
-    const updatePrev = store.reprojection.debug
-      ? rate === 0 || frameCounter % rate === 0
-      : rate === 0 || frameCounter % rate === 0 || runtime.counter !== 0;
-    frameCounter = (frameCounter + 1) % Math.max(1, rate);
+    const view = viewMatrix();
+    const motion = !mat4.exactEquals(view, prevView());
+    const canReproject =
+      store.reprojection.enabled &&
+      store.circleOfConfusion === 0 &&
+      store.shadingModel === ShadingModel.Diffuse &&
+      [ProjectionType.Perspective, ProjectionType.Orthographic].includes(
+        store.projectionType
+      );
+    if (motion && !canReproject && runtime.counter > 0) state.resetCounter();
+    const transportHistory = runtime.counter > 0;
     writeUint32Buffer(
       seedUniformBuffer,
       store.randomSeed
@@ -1101,29 +1047,13 @@ function createFramePipeline(
         : Math.random() * 0xffffffff
     );
     const tiles = frameTiles();
-    for (let tile = 0; tile < tiles.count; tile++)
+    for (let tile = 0; tile < tiles.count; tile++) {
       tiles.data[(tile * tiles.stride) / 4] = runtime.counter;
+      tiles.data[(tile * tiles.stride) / 4 + 1] = motion ? 1 : 0;
+    }
     gpu.writeBuffer(tiles.buffer, 0, tiles.data);
     incrementCounter();
-
-    if (updatePrev) {
-      const random = (salt: number) => {
-        if (!store.randomSeed) return Math.random();
-        let n = (store.randomSeed + Math.imul(runtime.counter, salt)) | 0;
-        n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
-        n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
-        return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
-      };
-      const jitter = vec2.fromValues(
-        random(747796405) - 0.5,
-        random(2891336453) - 0.5
-      );
-      vec2.scale(jitter, jitter, store.jitterStrength);
-      writeVec2fBuffer(jitterBuffer, jitter);
-    }
-
-    const view = viewMatrix();
-
+    const submittedHistory = currentGeometryData();
     let encoder = device.createCommandEncoder();
     const stageDiagnostics =
       import.meta.env.DEV &&
@@ -1212,13 +1142,41 @@ function createFramePipeline(
       }
     }
     await finishStage('depth peeling');
+    // Forward binning writes links only; no radiance or positions are filtered.
+    const layout = historyLayout();
+    encoder.clearBuffer(
+      geometryBuffer(),
+      layout.headsOffset,
+      layout.pixels * 4
+    );
+    if (transportHistory) {
+      computePass(
+        encoder,
+        canTimestamp && !needsDepthBins()
+          ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
+          : {},
+        (pass) => {
+          const [pipeline, bindGroups] = forwardHistoryPipeline();
+          pass.setPipeline(pipeline);
+          bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+          const groupsX = Math.min(
+            device.limits.maxComputeWorkgroupsPerDimension,
+            Math.ceil(layout.slots / 64)
+          );
+          pass.dispatchWorkgroups(
+            groupsX,
+            Math.ceil(layout.slots / (groupsX * 64))
+          );
+        }
+      );
+    }
     // Large ray workloads need queue fences between tiles to avoid Windows' GPU watchdog.
     const [rayPipeline, rayBindings] = computePipeline();
     const batchSize = boundedSubmissions ? 1 : tiles.count;
     for (let first = 0; first < tiles.count; first += batchSize) {
       computePass(
         encoder,
-        canTimestamp && !needsDepthBins() && first === 0
+        canTimestamp && !needsDepthBins() && first === 0 && !transportHistory
           ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
           : {},
         (pass) => {
@@ -1272,10 +1230,7 @@ function createFramePipeline(
       }
     );
 
-    if (updatePrev) {
-      encoder.copyBufferToBuffer(jitterBuffer, prevJitterBuffer);
-      incrementHistoryIndex();
-    }
+    incrementHistoryIndex();
 
     const bytesPerRow = Math.ceil((canvas.width * 4) / 256) * 256;
     const readback = capture
@@ -1296,9 +1251,8 @@ function createFramePipeline(
 
     await device.queue.onSubmittedWorkDone();
     setRenderJSTime(performance.now() - now);
-    if (updatePrev) {
-      setPrevView(view);
-    }
+    setPrevView(view);
+    lastHistory = submittedHistory;
     if (readback) {
       try {
         await readback.mapAsync(GPUMapMode.READ);
@@ -1329,6 +1283,92 @@ function createFramePipeline(
   return {
     renderFrame,
     resize,
+    async inspectSamples(
+      x: number,
+      y: number,
+      layer = 0
+    ): Promise<SampleInspection> {
+      if (
+        !Number.isInteger(x) ||
+        !Number.isInteger(y) ||
+        !Number.isInteger(layer) ||
+        x < 0 ||
+        y < 0 ||
+        layer < 0 ||
+        x >= runtime.view[0] ||
+        y >= runtime.view[1] ||
+        layer >= store.gBuffer.layers
+      )
+        throw new Error('Sample coordinates are outside the history buffer.');
+      const capacity = store.gBuffer.samples;
+      const samples: RetainedSample[] = [];
+      if (lastHistory && geometryData().includes(lastHistory)) {
+        const index =
+          x + y * runtime.view[0] + layer * runtime.view[0] * runtime.view[1];
+        const bytes = capacity * SAMPLE_BYTES;
+        const readback = device.createBuffer({
+          size: bytes,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+        try {
+          const encoder = device.createCommandEncoder();
+          encoder.copyBufferToBuffer(
+            lastHistory.historyBuffer,
+            historyLayout().samplesOffset + index * capacity * SAMPLE_BYTES,
+            readback,
+            0,
+            bytes
+          );
+          device.queue.submit([encoder.finish()]);
+          await readback.mapAsync(GPUMapMode.READ);
+          const data = readback.getMappedRange();
+          const f = new Float32Array(data),
+            u = new Uint32Array(data);
+          for (let i = 0; i < capacity; i++) {
+            const offset = (i * SAMPLE_BYTES) / 4;
+            if (!u[offset + 8]) continue;
+            samples.push({
+              position: Array.from(f.slice(offset, offset + 3)),
+              faceIdx: u[offset + 3],
+              contribution: Array.from(f.slice(offset + 4, offset + 7)),
+              objectIdx: u[offset + 7],
+              birth: u[offset + 8],
+              identity: u[offset + 9],
+              weight: f[offset + 10],
+              frontFace: u[offset + 11],
+            });
+          }
+          readback.unmap();
+        } finally {
+          readback.destroy();
+        }
+      }
+      const mean = [0, 0, 0];
+      let luminanceMean = 0,
+        m2 = 0,
+        count = 0;
+      const weightSum = samples.reduce((sum, s) => sum + s.weight, 0);
+      for (const s of samples) {
+        s.contribution.forEach(
+          (v, i) => (mean[i] += (v * s.weight) / Math.max(1, weightSum))
+        );
+        const luminance =
+          s.contribution[0] * 0.2126 +
+          s.contribution[1] * 0.7152 +
+          s.contribution[2] * 0.0722;
+        count++;
+        const delta = luminance - luminanceMean;
+        luminanceMean += delta / count;
+        m2 += delta * (luminance - luminanceMean);
+      }
+      return {
+        capacity,
+        samples,
+        weightSum,
+        mean,
+        luminanceVariance: m2 / Math.max(1, count - 1),
+      };
+    },
     whenReady: async () => {
       setEnabled(true);
       await environmentPromise;
@@ -1363,6 +1403,10 @@ export async function createRenderer(
       .filter(Boolean)
       .join(' · '),
     timestampSupported: gpu.device.features.has('timestamp-query'),
+    historyBufferLimitBytes: Math.min(
+      gpu.device.limits.maxStorageBufferBindingSize,
+      gpu.device.limits.maxBufferSize
+    ),
   });
   let active:
     | {
@@ -1372,6 +1416,11 @@ export async function createRenderer(
         ) => Promise<CapturedFrame | void>;
         resize: () => void;
         whenReady: () => Promise<void>;
+        inspectSamples: (
+          x: number,
+          y: number,
+          layer?: number
+        ) => Promise<SampleInspection>;
         dispose: () => void;
         input: RenderScene;
         updateGeometry: (deformed?: boolean) => void;
@@ -1524,6 +1573,11 @@ export async function createRenderer(
       });
     },
     setSettings: state.setSettings,
+    inspectSamples: (x: number, y: number, layer = 0) =>
+      schedule(async () => {
+        if (!active) throw new Error('Load a scene before inspecting samples.');
+        return active.inspectSamples(x, y, layer);
+      }),
     whenReady: () =>
       schedule(async () => {
         await active?.whenReady();
