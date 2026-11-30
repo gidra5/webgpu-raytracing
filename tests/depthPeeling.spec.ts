@@ -14,7 +14,7 @@ import {
 import {
   DEPTH_PEELING_EPSILON,
   runDepthPeelingPipelineCPUState,
-} from '../src/depthPeeling/cpuPipeline';
+} from './support/depthPeeling';
 
 const gpuSupported = typeof navigator !== 'undefined' && !!navigator.gpu;
 

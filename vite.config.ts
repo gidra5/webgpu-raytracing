@@ -2,11 +2,27 @@ import { defineConfig } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
 import path from 'path';
 
-import UnocssPlugin from '@unocss/vite';
+import { assetMiddleware } from './scripts/serve-assets.mjs';
 
 export default defineConfig({
   base: '/webgpu-raytracing/',
-  plugins: [solidPlugin(), UnocssPlugin()],
+  publicDir: false,
+  plugins: [
+    solidPlugin(),
+    {
+      name: 'prepared-scenes',
+      configureServer(server) {
+        server.middlewares.use((req, res, next) => {
+          if (
+            req.url?.includes('/assets/scenes/') ||
+            req.url?.includes('/assets/environments/')
+          )
+            void assetMiddleware()(req, res);
+          else next();
+        });
+      },
+    },
+  ],
   server: {
     port: 3000,
   },

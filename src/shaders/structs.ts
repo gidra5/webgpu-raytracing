@@ -35,6 +35,11 @@ const structs = /* wgsl */ `
   struct Model {
     faces: Offset,
     bvh: Offset,
+    world: mat4x4f,
+    inverseWorld: mat4x4f,
+    vertices: Offset,
+    projectedOffset: u32,
+    _padding: u32,
   }
 
   struct FacePoint {
@@ -43,18 +48,10 @@ const structs = /* wgsl */ `
     texture: u32,
   }
 
-  struct OrientedLine {
-    dir: vec3f,
-    cross: vec3f,
-  }
-
   struct Face {
     plane: vec4f,
-    uPlane: vec4f,
-    vPlane: vec4f,
-    e1: OrientedLine,
-    e2: OrientedLine,
-    e3: OrientedLine,
+    e1: vec3f,
+    e2: vec3f,
     materialIdx: u32,
     area: f32,
     points: array<FacePoint, 3>
@@ -62,7 +59,17 @@ const structs = /* wgsl */ `
 
   struct Material {
     color: vec3f,
-    emission: vec3f
+    emission: vec3f,
+    metallic: f32,
+    roughness: f32,
+    opacity: f32,
+    alphaCutoff: f32,
+    doubleSided: u32,
+    normalScale: f32,
+    textureLayers: vec4i,
+    textureTransforms: array<vec4f,4>,
+    textureRotation: vec4f,
+    textureWrapping: array<vec2u,4>,
   };
 `;
 

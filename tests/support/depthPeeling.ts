@@ -7,7 +7,10 @@ const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 const dedupeSorted = (values: number[]) => {
   const result: number[] = [];
   for (const value of values.slice().sort((a, b) => a - b)) {
-    if (result.length === 0 || Math.abs(result[result.length - 1] - value) > EPSILON_FOR_COMPARE) {
+    if (
+      result.length === 0 ||
+      Math.abs(result[result.length - 1] - value) > EPSILON_FOR_COMPARE
+    ) {
       result.push(value);
     }
   }
@@ -34,7 +37,10 @@ const buildInitialRanges = (prevDepths: number[]): RangeSet => {
   const max: number[] = new Array(layerCount);
   let lower = 0;
   for (let i = 0; i < layerCount; i += 1) {
-    const upper = Math.max(lower + DEPTH_PEELING_EPSILON, clamp01(prevDepths[i]));
+    const upper = Math.max(
+      lower + DEPTH_PEELING_EPSILON,
+      clamp01(prevDepths[i])
+    );
     min[i] = clamp01(lower);
     max[i] = clamp01(upper);
     lower = upper;
@@ -42,7 +48,10 @@ const buildInitialRanges = (prevDepths: number[]): RangeSet => {
   return { min, max };
 };
 
-const buildSecondaryRanges = (prevDepths: number[], prevCounts: number[]): RangeSet => {
+const buildSecondaryRanges = (
+  prevDepths: number[],
+  prevCounts: number[]
+): RangeSet => {
   const layerCount = prevDepths.length;
   const min: number[] = new Array(layerCount).fill(0);
   const max: number[] = new Array(layerCount).fill(1);
@@ -101,7 +110,10 @@ type SimulationResult = {
   discovered: number[];
 };
 
-const simulateDepthPeeling = (fragments: number[], layers: number): SimulationResult => {
+const simulateDepthPeeling = (
+  fragments: number[],
+  layers: number
+): SimulationResult => {
   if (layers <= 0) {
     return { depths: [], counts: [], discovered: [] };
   }
@@ -121,7 +133,9 @@ const simulateDepthPeeling = (fragments: number[], layers: number): SimulationRe
   for (let iteration = 0; iteration < layers; iteration += 1) {
     const totalCount = prevCounts.reduce((acc, value) => acc + value, 0);
     const ranges =
-      totalCount === 0 ? buildInitialRanges(prevDepths) : buildSecondaryRanges(prevDepths, prevCounts);
+      totalCount === 0
+        ? buildInitialRanges(prevDepths)
+        : buildSecondaryRanges(prevDepths, prevCounts);
 
     const currDepths = new Array(layers).fill(1);
     const currCounts = new Array(layers).fill(0);
@@ -156,14 +170,25 @@ const simulateDepthPeeling = (fragments: number[], layers: number): SimulationRe
   };
 };
 
-export const runDepthPeelingPipelineCPUState = (fragments: number[], layers: number) => {
+export const runDepthPeelingPipelineCPUState = (
+  fragments: number[],
+  layers: number
+) => {
   const { depths, counts } = simulateDepthPeeling(fragments, layers);
   return { depths, counts };
 };
 
-export const runDepthPeelingPipelineCPU = (fragments: number[], layers: number) => {
-  const { depths, counts, discovered } = simulateDepthPeeling(fragments, layers);
-  const finalCandidates = depths.filter((depth, index) => counts[index] > 0 && depth < 1);
+export const runDepthPeelingPipelineCPU = (
+  fragments: number[],
+  layers: number
+) => {
+  const { depths, counts, discovered } = simulateDepthPeeling(
+    fragments,
+    layers
+  );
+  const finalCandidates = depths.filter(
+    (depth, index) => counts[index] > 0 && depth < 1
+  );
   const combined = dedupeSorted([...discovered, ...finalCandidates]);
   const limit = Math.min(layers, fragments.length);
   return combined.slice(0, limit);

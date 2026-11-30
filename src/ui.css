@@ -1,0 +1,159 @@
+.settings-panel {
+  box-sizing: border-box;
+  position: relative;
+  width: min(360px, calc(100vw - 16px));
+  margin: 8px;
+  color: #e8e8e8;
+  background: #202124ed;
+  border: 1px solid #ffffff30;
+  border-radius: 5px;
+  font:
+    12px/1.45 system-ui,
+    sans-serif;
+  box-shadow: 0 2px 12px #0004;
+  pointer-events: auto;
+}
+.settings-panel header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  gap: 8px;
+}
+.settings-panel header small {
+  display: block;
+  color: #b9bbc0;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.settings-panel header strong {
+  font-size: 13px;
+}
+.settings-panel button,
+.settings-panel input,
+.settings-panel select {
+  font: inherit;
+  color: inherit;
+  background: #34363a;
+  border: 1px solid #62656c;
+  border-radius: 3px;
+  padding: 4px 6px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.settings-panel button {
+  cursor: pointer;
+}
+.settings-panel button:hover {
+  background: #474a50;
+}
+.settings-panel :focus-visible {
+  outline: 2px solid #9ec6ff;
+  outline-offset: 2px;
+}
+.settings-panel nav {
+  display: flex;
+  border-top: 1px solid #ffffff20;
+  border-bottom: 1px solid #ffffff20;
+  padding: 4px;
+  gap: 3px;
+}
+.settings-panel nav button {
+  flex: 1;
+  border-color: transparent;
+  background: transparent;
+}
+.settings-panel nav button[aria-selected='true'] {
+  background: #454950;
+  border-color: #797f89;
+}
+.settings-scroll {
+  max-height: calc(100dvh - 118px);
+  overflow: auto;
+  padding: 2px 10px 10px;
+  scrollbar-width: thin;
+}
+.settings-panel details {
+  border-bottom: 1px solid #ffffff19;
+}
+.settings-panel summary {
+  cursor: pointer;
+  padding: 9px 0;
+  font-weight: 600;
+}
+.group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 0 12px;
+}
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(80px, 46%);
+  gap: 8px;
+  align-items: center;
+}
+.field input,
+.field select {
+  width: 100%;
+  min-width: 0;
+}
+.field input[type='checkbox'] {
+  justify-self: end;
+  width: auto;
+}
+.field input[type='range'] {
+  padding: 0;
+}
+.settings-panel p {
+  margin: 2px 0;
+}
+.settings-panel .hint {
+  color: #b9bbc0;
+  font-size: 11px;
+}
+.settings-panel .error {
+  padding: 8px;
+  background: #612c2c;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+}
+.settings-panel .reset {
+  align-self: flex-end;
+  color: #bfcce0;
+  background: transparent;
+  border-color: transparent;
+  font-size: 11px;
+}
+.settings-panel dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  margin: 0;
+  gap: 4px;
+}
+.settings-panel dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.settings-panel section[hidden] {
+  display: none;
+}
+
+.settings-panel fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.settings-panel :disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.gpu-description {
+  max-width: 160px;
+  overflow-wrap: anywhere;
+}

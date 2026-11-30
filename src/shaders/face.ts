@@ -1,6 +1,7 @@
-import { NormalsType, store } from '../store';
+import type { RendererSettings } from '../store';
+import { NormalsType } from '../store';
 
-export default () => /* wgsl */ `
+export default (store: RendererSettings) => /* wgsl */ `
   struct FaceSample {
     inv_pdf: f32,
     point: vec3f,
@@ -37,8 +38,8 @@ export default () => /* wgsl */ `
   // due to floating point errors
   fn facePoint(face: Face, uv: vec2f) -> vec3f {
     let p1 = faceVertex(face, 0);
-    let e1 = face.e1.dir;
-    let e2 = -face.e3.dir;
+    let e1 = face.e1;
+    let e2 = face.e2;
     return p1 + mat2x3f(e1, e2) * uv;
   }
   fn facePointOffset(face: Face, uv: vec2f) -> vec3f {
@@ -51,9 +52,9 @@ export default () => /* wgsl */ `
   fn offsetRay(p: vec3f, n: vec3f) -> vec3f {
     let ofI = vec3i(intScale * n);
     let pI = vec3f(
-      bitcast<f32>(bitcast<i32>(p.x) + select(-ofI.x, ofI.x, p.x < 0)),
-      bitcast<f32>(bitcast<i32>(p.y) + select(-ofI.y, ofI.y, p.y < 0)),
-      bitcast<f32>(bitcast<i32>(p.z) + select(-ofI.z, ofI.z, p.z < 0))
+      bitcast<f32>(bitcast<i32>(p.x) + select(ofI.x, -ofI.x, p.x < 0)),
+      bitcast<f32>(bitcast<i32>(p.y) + select(ofI.y, -ofI.y, p.y < 0)),
+      bitcast<f32>(bitcast<i32>(p.z) + select(ofI.z, -ofI.z, p.z < 0))
     );
     return vec3f(
       select(p.x + floatScale * n.x, pI.x, abs(p.x) < origin),
@@ -67,7 +68,9 @@ export default () => /* wgsl */ `
       let n1 = faceVertexNormal(face, 0);
       let n2 = faceVertexNormal(face, 1);
       let n3 = faceVertexNormal(face, 2);
-      return normalize(mat3x3f(n1, n2, n3) * toBarycentric(uv));
+      let interpolated=mat3x3f(n1,n2,n3)*toBarycentric(uv);
+      if dot(interpolated,interpolated)>1e-20 {return normalize(interpolated);}
+      return face.plane.xyz;
     } else {
       return face.plane.xyz;
     }

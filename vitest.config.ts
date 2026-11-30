@@ -1,16 +1,27 @@
 import { defineConfig, mergeConfig } from 'vitest/config';
 import viteConfig from './vite.config';
+import type {} from '@vitest/browser/providers/playwright';
 
 export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
       fileParallelism: false,
-      environment: 'jsdom',
       globals: true,
+      environment: 'node',
       browser: {
         enabled: true,
-        instances: [{ browser: 'chrome' }],
+        provider: 'playwright',
+        headless: true,
+        instances: [
+          {
+            browser: 'chromium',
+            launch: {
+              channel: process.env.CHROME_CHANNEL ?? 'chrome',
+              args: ['--enable-unsafe-webgpu', '--disable-vulkan-surface'],
+            },
+          },
+        ],
       },
     },
   })

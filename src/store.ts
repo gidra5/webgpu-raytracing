@@ -1,9 +1,6 @@
-import { mat3, mat4, quat, vec2, vec3 } from 'gl-matrix';
-import { createStore } from 'solid-js/store';
-import { front, right, up } from './camera';
-import { Accessor, createMemo } from 'solid-js';
-import { Iterator } from 'iterator-js';
-
+import { mat4, quat, vec2, vec3 } from 'gl-matrix';
+import { batch, createRoot, createMemo, type Accessor } from 'solid-js';
+import { createStore, reconcile } from 'solid-js/store';
 export enum NormalsType {
   Flat,
   Interpolated,
@@ -50,55 +47,40 @@ export enum ReprojectionFiltering {
 
 export enum BlitView {
   Image,
-  Image2,
-  Image3,
   PrevImage,
-  PrevImage2,
-  PrevImage3,
   Depth,
   PrevDepth,
   DepthDelta,
   Normals,
-  Reproject,
+  HistorySamples,
+  DepthBins,
 }
 
-export const [store, setStore] = createStore({
-  loadingTitle: '' as string | null,
-
-  position: vec3.fromValues(0, 0, 0),
-  orientation: quat.create(),
-  view: vec2.create(),
-
-  counter: 0,
-  sampleCount: 1,
-  bouncesDepth: 2,
-  samplesPerPoint: 1,
+export const defaultSettings = {
+  bouncesDepth: 4,
   samplesPerBounce: 1,
-
-  fov: (Math.PI * 1) / 2,
+  randomSeed: 0,
+  fov: Math.PI / 2,
   far: 1000,
-  near: 1,
+  near: 0.01,
   fovOrientation: FovOrientation.Horizontal,
   focusDistance: 4,
+  orthographicSize: 4,
   circleOfConfusion: 0,
   paniniDistance: 1,
   verticalCompression: 0,
-  exposure: 5e-28,
-  // exposure: 1,
-  gamma: 1,
-  ambience: 0.1,
-  normalsType: NormalsType.Flat,
+  exposure: 1,
+  normalsType: NormalsType.Interpolated,
   projectionType: ProjectionType.Perspective,
   lensShape: LensShape.Circle,
   tonemapping: Tonemapping.Aces,
   skybox: SkyboxType.Plain,
-
+  environmentIntensity: 1,
+  sunIntensity: 2,
+  sunDirection: [1, 1, 1] as number[],
   reprojection: {
     rate: 1,
     pointAccuracy: 1e-4,
-    objectClamping: false,
-    faceClamping: false,
-    distanceClamping: false,
     doubleAccuracy: true,
     doubleReprojectErrorCorrection: true,
     gradientErrorCorrection: true,
@@ -107,304 +89,371 @@ export const [store, setStore] = createStore({
     filteringRate: 0.9,
     debug: false,
   },
-
-  gBuffer: {
-    width: null,
-    height: null,
-    layers: 2, // depth peeling layers
-    frames: 2, // how many frames to buffer
-    frustrum: 0b100000, // bitfield of [+Z, -Z, +X, -X, +Y, -Y] for each view direction
-    frustrumSides: 0b100000, // bitfield of [+Z, -Z, +X, -X, +Y, -Y] for clip space cube sides
-  },
-
+  gBuffer: { layers: 2, frames: 2 },
   depthLayer: 0,
-
   jitterStrength: 0,
   resolutionScale: 1,
-  scale: 1,
-  sensitivity: 0.03,
+  textureMaxSize: 1024,
+  textureBudgetMiB: 2560,
+  sensitivity: 0.003,
   speed: 2,
   runSpeed: 5,
-  bvh: {
-    maxDepth: 32,
-    leafSoftMaxSize: 4,
-  },
-
+  bvh: { maxDepth: 32, leafSoftMaxSize: 4 },
   debugBVH: false,
   blitView: BlitView.Image,
-
-  timings: {
-    time: 0, // ms
-    dt: 0, // sec
-    render: {
-      js: 0,
-      gpu: 0,
-    },
-  },
-
-  keyboard: [],
-});
-
-export const viewMatrix = createMemo(() => {
-  const pos = vec3.clone(store.position);
-  vec3.scale(pos, pos, -1);
-  const viewMatrix = mat4.fromRotationTranslation(
-    mat4.create(),
-    store.orientation,
-    pos
-  );
-  return viewMatrix;
-});
-
-export const viewInvMatrix = createMemo(() => {
-  return mat4.invert(mat4.create(), viewMatrix());
-});
-
-export const aspectRatio = createMemo(() => {
-  return store.view[0] / store.view[1];
-});
-
-export const hFovX = createMemo(() => {
-  return store.fov / 2;
-});
-
-export const hFovY = createMemo(() => {
-  return Math.atan(Math.tan(hFovX()) / aspectRatio());
-});
-
-export const projectionMatrix = createMemo(() => {
-  return mat4.perspectiveZO(
-    mat4.create(),
-    2 * hFovY(),
-    aspectRatio(),
-    store.near,
-    store.far
-  );
-});
-
-export const reprojectionFrustrum = createMemo(() => {
-  // TODO: use hFovX and hFovY
-  const hfov = hFovX(); // horizontal field of view
-  const vfov = Math.atan(Math.tan(hfov) * aspectRatio()); // vertical field of view
-
-  // TODO: simplify the trigs
-  // (x * cos - z * sin) / (-2 * z * cos) =
-  // 0.5 * (tan - x / z)
-  // (y * sin - z * cos) / (-2 * z * cos) =
-  // 0.5 * (1 - tan * y / z)
-  // 0.5 * [tan, -1] * [1, x / z]
-  //       [1, -tan] * [1, y / z]
-  const left = vec3.fromValues(Math.cos(hfov), 0, -Math.sin(hfov));
-  const top = vec3.fromValues(0, Math.sin(vfov), -Math.cos(vfov));
-  const c = vec3.fromValues(0, 0, -2 * Math.cos(hfov));
-  const d = vec3.fromValues(0, 0, -2 * Math.cos(vfov));
-
-  vec3.scale(left, left, store.view[0]);
-  vec3.scale(top, top, store.view[1]);
-
-  // for reprojection we need to compute d1 / (d1 + d2)
-  // where d1 = dot(n1, p-p0), d2 = dot(n2, p-p0), p0 - view origin,
-  // n1 - left side plane normal, n2 - right side plane normal
-  // taken from https://jacco.ompf2.com/2024/01/18/reprojection-in-a-ray-tracer/
-  // we can collect normals into a 4x3 matrix
-  return Iterator.zip(left, top, c, d).flat().toArray();
-});
-
-export const viewProjectionMatrix = createMemo(() => {
-  const _viewMatrix = mat4.invert(mat4.create(), viewMatrix());
-
-  return mat4.multiply(mat4.create(), projectionMatrix(), _viewMatrix);
-});
-
-export const invMat = (mat: Accessor<mat4 | undefined>) =>
-  createMemo(() => {
-    const m = mat();
-    if (m) {
-      return mat4.invert(mat4.create(), m);
+};
+export type RendererSettings = typeof defaultSettings;
+export type SettingsPatch = {
+  [K in keyof RendererSettings]?: RendererSettings[K] extends object
+    ? Partial<RendererSettings[K]>
+    : RendererSettings[K];
+};
+export type SettingsEffect =
+  | 'display'
+  | 'controls'
+  | 'history'
+  | 'resources'
+  | 'acceleration'
+  | 'textures';
+const ranges: Record<string, [number, number, boolean?]> = {
+  bouncesDepth: [1, 16, true],
+  samplesPerBounce: [1, 16, true],
+  randomSeed: [0, 0xffffffff, true],
+  fov: [Math.PI / 180, Math.PI * 0.99],
+  near: [0.0001, 1000],
+  far: [0.001, 1e7],
+  focusDistance: [0.001, 1e6],
+  orthographicSize: [0.001, 10000],
+  circleOfConfusion: [0, 100],
+  paniniDistance: [0, 10],
+  verticalCompression: [0, 1],
+  exposure: [0.00001, 10000],
+  environmentIntensity: [0, 10000],
+  sunIntensity: [0, 10000],
+  resolutionScale: [0.1, 2],
+  textureMaxSize: [64, 4096, true],
+  textureBudgetMiB: [64, 4096, true],
+  jitterStrength: [0, 2],
+  sensitivity: [0.0001, 0.1],
+  speed: [0.001, 10000],
+  runSpeed: [1, 100],
+  'reprojection.rate': [0, 1000, true],
+  'reprojection.pointAccuracy': [1e-8, 1],
+  'reprojection.filteringRate': [0, 0.9999],
+  'gBuffer.layers': [1, 4, true],
+  'gBuffer.frames': [2, 4, true],
+  depthLayer: [0, 3, true],
+  'bvh.maxDepth': [2, 32, true],
+  'bvh.leafSoftMaxSize': [1, 64, true],
+};
+export function normalizeSettings(
+  current: RendererSettings,
+  patch: SettingsPatch
+): RendererSettings {
+  const next = structuredClone(current);
+  for (const [key, value] of Object.entries(patch)) {
+    if (!(key in defaultSettings)) throw new Error('Unknown setting: ' + key);
+    const values =
+      typeof value === 'object' && !Array.isArray(value)
+        ? Object.entries(value).map(([k, v]) => [key + '.' + k, v] as const)
+        : [[key, value] as const];
+    for (const [path, raw] of values) {
+      let value = raw;
+      if (typeof value === 'number') {
+        if (!Number.isFinite(value)) throw new Error(path + ' must be finite');
+        const range = ranges[path];
+        if (range) {
+          value = Math.min(range[1], Math.max(range[0], value));
+          if (range[2]) value = Math.round(value);
+        }
+      }
+      const [a, b] = path.split('.');
+      if (b) {
+        if (!(b in next[a])) throw new Error('Unknown setting: ' + path);
+        next[a][b] = value;
+      } else next[a] = value;
     }
-    return mat4.create();
+  }
+  if (next.near >= next.far)
+    throw new Error('Near clipping distance must be less than far');
+  if (
+    next.sunDirection.length !== 3 ||
+    !next.sunDirection.every(Number.isFinite) ||
+    !next.sunDirection.some((v) => v !== 0)
+  )
+    throw new Error(
+      'Sun direction must contain three finite values and cannot be zero.'
+    );
+  for (const [key, values] of Object.entries({
+    projectionType: ProjectionType,
+    fovOrientation: FovOrientation,
+    lensShape: LensShape,
+    normalsType: NormalsType,
+    tonemapping: Tonemapping,
+    skybox: SkyboxType,
+    blitView: BlitView,
+  }))
+    if (!Object.values(values).includes(next[key]))
+      throw new Error('Invalid setting: ' + key);
+  if (
+    !Object.values(ReprojectionFiltering).includes(next.reprojection.filtering)
+  )
+    throw new Error('Invalid reprojection filtering mode');
+  next.depthLayer = Math.min(next.depthLayer, next.gBuffer.layers - 1);
+  return next;
+}
+export function classifySettings(patch: SettingsPatch): SettingsEffect {
+  const keys = Object.keys(patch);
+  if (keys.includes('bvh')) return 'acceleration';
+  if (keys.some((k) => ['textureMaxSize', 'textureBudgetMiB'].includes(k)))
+    return 'textures';
+  if (keys.some((k) => ['gBuffer', 'resolutionScale'].includes(k)))
+    return 'resources';
+  if (
+    keys.every((k) =>
+      [
+        'exposure',
+        'tonemapping',
+        'blitView',
+        'depthLayer',
+        'debugBVH',
+      ].includes(k)
+    )
+  )
+    return 'display';
+  if (keys.every((k) => ['speed', 'runSpeed', 'sensitivity'].includes(k)))
+    return 'controls';
+  return 'history';
+}
+export function createAppState() {
+  return createRoot((disposeState) => {
+    const [store, setStore] = createStore<RendererSettings>(
+      structuredClone(defaultSettings)
+    );
+    const [runtime, setRuntime] = createStore({
+      position: vec3.fromValues(0, 0, 0),
+      orientation: quat.create(),
+      view: vec2.fromValues(1, 1),
+      counter: 0,
+      historyRevision: 0,
+      cameraRevision: 0,
+      accelerationRevision: 0,
+      textureRevision: 0,
+      textureResolution: 0,
+      sceneProfile: 'full' as 'full' | 'preview',
+      loadingTitle: null as string | null,
+      sceneId: 'reference',
+      sceneTitle: 'Reference room',
+      error: '',
+      memoryBytes: 0,
+      gpuDescription: '',
+      timestampSupported: false,
+      loadMs: 0,
+      clips: [] as { name: string; duration: number; camera?: boolean }[],
+      animation: {
+        clip: 0,
+        playing: false,
+        loop: true,
+        speed: 1,
+        time: 0,
+        followCamera: false,
+      },
+      timings: { time: 0, dt: 0, render: { js: 0, gpu: 0 } },
+      keyboard: [] as string[],
+    });
+    const resetCounter = () => {
+      setRuntime('counter', 0);
+      setRuntime('historyRevision', (v) => v + 1);
+    };
+    const validators = new Set<(settings: RendererSettings) => void>();
+    const validateSettings = (
+      validate: (settings: RendererSettings) => void
+    ) => {
+      validators.add(validate);
+      return () => validators.delete(validate);
+    };
+    let settingsHeld = 0;
+    let pendingSettings: RendererSettings | undefined;
+    let pendingCamera:
+      | { position: number[]; orientation: number[] }
+      | undefined;
+    const setSettings = (patch: SettingsPatch) => {
+      const current = JSON.parse(JSON.stringify(pendingSettings ?? store));
+      const next = normalizeSettings(current, patch);
+      for (const validate of validators) validate(next);
+      if (settingsHeld) {
+        pendingSettings = next;
+        return classifySettings(patch);
+      }
+      const changed = Object.fromEntries(
+        Object.keys(patch)
+          .filter(
+            (key) => JSON.stringify(current[key]) !== JSON.stringify(next[key])
+          )
+          .map((key) => [key, patch[key]])
+      );
+      if (!Object.keys(changed).length) return 'display' as SettingsEffect;
+      const effect = classifySettings(changed);
+      batch(() => {
+        setStore(reconcile(next));
+        if (effect === 'acceleration')
+          setRuntime('accelerationRevision', (v) => v + 1);
+        if (effect === 'textures') setRuntime('textureRevision', (v) => v + 1);
+        if (!['display', 'controls'].includes(effect)) resetCounter();
+      });
+      return effect;
+    };
+    const viewMatrix = createMemo(() =>
+      mat4.fromRotationTranslation(
+        mat4.create(),
+        runtime.orientation,
+        runtime.position
+      )
+    );
+    const viewInvMatrix = createMemo(() =>
+      mat4.invert(mat4.create(), viewMatrix())
+    );
+    const aspectRatio = createMemo(
+      () => Math.max(1, runtime.view[0]) / Math.max(1, runtime.view[1])
+    );
+    const hFovX = createMemo(() =>
+      store.fovOrientation === FovOrientation.Vertical
+        ? Math.atan(Math.tan(store.fov / 2) * aspectRatio())
+        : store.fovOrientation === FovOrientation.Diagonal
+          ? Math.atan(
+              (Math.tan(store.fov / 2) * aspectRatio()) /
+                Math.hypot(aspectRatio(), 1)
+            )
+          : store.fov / 2
+    );
+    const hFovY = createMemo(() =>
+      Math.atan(Math.tan(hFovX()) / aspectRatio())
+    );
+    const projectionMatrix = createMemo(() =>
+      mat4.perspectiveZO(
+        mat4.create(),
+        2 * hFovY(),
+        aspectRatio(),
+        store.near,
+        store.far
+      )
+    );
+    const viewProjectionMatrix = createMemo(() =>
+      mat4.multiply(mat4.create(), projectionMatrix(), viewInvMatrix())
+    );
+    const reprojectionFrustrum = createMemo(() => {
+      const w = runtime.view[0],
+        h = runtime.view[1];
+      // Column-major mat3x4 maps camera-space points to pixel numerators/denominators.
+      return [
+        w / (2 * Math.tan(hFovX())),
+        0,
+        0,
+        0,
+        0,
+        h / (2 * Math.tan(hFovY())),
+        0,
+        0,
+        -w / 2,
+        -h / 2,
+        -1,
+        -1,
+      ];
+    });
+    const invMat = (mat: Accessor<mat4 | undefined>) =>
+      createMemo(() => mat4.invert(mat4.create(), mat() ?? mat4.create()));
+    const setView = (view: vec2) => {
+      if (vec2.exactEquals(view, runtime.view)) return;
+      setRuntime('view', view);
+      resetCounter();
+    };
+    const setCamera = (
+      position: number[],
+      orientation: number[] = [0, 0, 0, 1]
+    ) => {
+      if (settingsHeld) {
+        pendingCamera = {
+          position: [...position],
+          orientation: [...orientation],
+        };
+        return;
+      }
+      batch(() => {
+        setRuntime('cameraRevision', (v) => v + 1);
+        setRuntime(
+          'position',
+          vec3.fromValues(position[0], position[1], position[2])
+        );
+        setRuntime(
+          'orientation',
+          quat.fromValues(...(orientation as [number, number, number, number]))
+        );
+        resetCounter();
+      });
+    };
+    const cameraMoved = () => {
+      if (
+        store.reprojection.rate === 0 ||
+        store.projectionType !== ProjectionType.Perspective
+      )
+        resetCounter();
+    };
+    const setTime = (time: number) => {
+      setRuntime(
+        'timings',
+        'dt',
+        runtime.timings.time
+          ? Math.max(0, (time - runtime.timings.time) / 1000)
+          : 0
+      );
+      setRuntime('timings', 'time', time);
+    };
+    return {
+      disposeState,
+      store,
+      setStore,
+      runtime,
+      setRuntime,
+      setSettings,
+      holdSettings() {
+        settingsHeld++;
+        return () => {
+          if (--settingsHeld) return;
+          const settings = pendingSettings,
+            camera = pendingCamera;
+          pendingSettings = undefined;
+          pendingCamera = undefined;
+          if (settings) setSettings(settings);
+          if (camera) setCamera(camera.position, camera.orientation);
+        };
+      },
+      validateSettings,
+      resetCounter,
+      setCamera,
+      cameraMoved,
+      setTime,
+      setView,
+      viewMatrix,
+      viewInvMatrix,
+      viewProjectionMatrix,
+      reprojectionFrustrum,
+      invMat,
+      incrementCounter: () => setRuntime('counter', (v) => v + 1),
+      setRenderGPUTime: (t: number) =>
+        setRuntime('timings', 'render', 'gpu', t),
+      setRenderJSTime: (t: number) => setRuntime('timings', 'render', 'js', t),
+    };
   });
+}
 
-export const setScale = (scale: number) => {
-  setStore('scale', scale);
-  resetCounter();
-};
-
-export const setReprojectionFiltering = (
-  reprojectionFiltering: ReprojectionFiltering
-) => {
-  setStore('reprojection', 'filtering', reprojectionFiltering);
-  resetCounter();
-};
-
-export const setResolutionScale = (scale: number) => {
-  setStore('resolutionScale', scale);
-  resetCounter();
-};
-
-export const setDebugReprojection = (debug: boolean) => {
-  setStore('reprojection', 'debug', debug);
-  resetCounter();
-};
-
-export const setJitterStrength = (jitter: number) => {
-  setStore('jitterStrength', jitter);
-  resetCounter();
-};
-
-export const setCircleOfConfusion = (circleOfConfusion: number) => {
-  setStore('circleOfConfusion', circleOfConfusion);
-  resetCounter();
-};
-
-export const setFocusDistance = (focusDistance: number) => {
-  setStore('focusDistance', focusDistance);
-  resetCounter();
-};
-
-export const setLensShape = (shape: LensShape) => {
-  setStore('lensShape', shape);
-  resetCounter();
-};
-
-export const setReprojectionRate = (rate: number) => {
-  setStore('reprojection', 'rate', rate);
-  resetCounter();
-};
-
-export const setLoadingTitle = (title: string) => {
-  setStore('loadingTitle', title);
-};
-
-export const loadFinished = () => {
-  setStore('loadingTitle', null);
-};
-
-export const resetCounter = () => {
-  setStore('counter', 0);
-};
-
-export const incrementCounter = () => {
-  setStore('counter', store.counter + 1);
-};
-
-export const setFov = (fov: number) => {
-  setStore('fov', fov);
-  resetCounter();
-};
-
-export const setProjectionType = (projectionType: ProjectionType) => {
-  setStore('projectionType', projectionType);
-  resetCounter();
-};
-
-export const setFovOrientation = (fovOrientation: FovOrientation) => {
-  setStore('fovOrientation', fovOrientation);
-  resetCounter();
-};
-
-export const setShadingType = (shadingType: NormalsType) => {
-  setStore('normalsType', shadingType);
-  resetCounter();
-};
-
-export const setView = (view: vec2) => {
-  setStore('view', view);
-  resetCounter();
-};
-
-export const setDebugBVH = (debugBVH: boolean) => {
-  setStore('debugBVH', debugBVH);
-  resetCounter();
-};
-
-export const setBlitView = (blitView: BlitView) => {
-  setStore('blitView', blitView);
-};
-
-export const setDepthLayer = (layer: number) => {
-  const maxLayer = Math.max(0, store.gBuffer.layers - 1);
-  const clamped = Math.min(Math.max(0, Math.round(layer)), maxLayer);
-  setStore('depthLayer', clamped);
-};
-
-export const setTime = (time: number) => {
-  setStore('timings', 'dt', (time - store.timings.time) / 1000);
-  setStore('timings', 'time', time);
-};
-
-export const setRenderGPUTime = (time: number) => {
-  setStore('timings', 'render', 'gpu', time);
-};
-
-export const setRenderJSTime = (time: number) => {
-  setStore('timings', 'render', 'js', time);
-};
-
-export const rotateCamera = (d: vec2) => {
-  const orientation = quat.clone(store.orientation);
-  const _right = vec3.clone(right);
-  vec3.transformQuat(_right, _right, orientation);
-
-  const mvRight = vec3.fromValues(_right[0], 0, _right[2]);
-  const mvFront = vec3.clone(front);
-  vec3.transformQuat(mvFront, mvFront, orientation);
-  mvFront[1] = 0;
-
-  const qX = quat.create();
-  quat.setAxisAngle(qX, up, d[0]);
-
-  const qY = quat.create();
-  quat.setAxisAngle(qY, _right, d[1]);
-
-  const qZ = quat.create();
-  quat.rotationTo(qZ, _right, mvRight);
-
-  quat.mul(orientation, qX, orientation);
-  quat.mul(orientation, qY, orientation);
-  quat.mul(orientation, qZ, orientation);
-
-  if (quat.exactEquals(orientation, store.orientation)) return;
-  setStore('orientation', orientation);
-  resetCounter();
-};
-
-export const move = (d: vec3) => {
-  const mvUp = vec3.clone(up);
-
-  const mvRight = vec3.clone(right);
-  vec3.transformQuat(mvRight, mvRight, store.orientation);
-  mvRight[1] = 0;
-  vec3.normalize(mvRight, mvRight);
-
-  const mvFront = vec3.clone(front);
-  vec3.transformQuat(mvFront, mvFront, store.orientation);
-  mvFront[1] = 0;
-  vec3.normalize(mvFront, mvFront);
-
-  const position = vec3.clone(store.position);
-
-  // @ts-ignore
-  vec3.transformMat3(d, d, mat3.fromValues(...mvRight, ...mvUp, ...mvFront));
-  vec3.add(position, position, d);
-
-  if (vec3.exactEquals(position, store.position)) return;
-
-  setStore('position', position);
-  resetCounter();
-};
-
-export const pressKey = (key: string) => {
-  setStore('keyboard', [...store.keyboard, key]);
-};
-
-export const releaseKey = (key: string) => {
-  setStore(
-    'keyboard',
-    store.keyboard.filter((k) => k !== key)
-  );
-};
-
-export const releaseAllKeys = () => {
-  setStore('keyboard', []);
-};
+export type AppState = ReturnType<typeof createAppState>;
+export const appState = createAppState();
+export const {
+  store,
+  runtime,
+  setRuntime,
+  setSettings,
+  resetCounter,
+  setCamera,
+  setTime,
+} = appState;

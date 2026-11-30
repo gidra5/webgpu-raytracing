@@ -1,39 +1,96 @@
-## Usage
-https://gidra5.github.io/webgpu-raytracing/
+# WebGPU ray tracing with Solid
 
-Those templates dependencies are maintained via [pnpm](https://pnpm.io) via `pnpm up -Lri`.
+A custom WebGPU path tracer with layered visibility, precise temporal reprojection, glTF scenes, CPU animation, and a compact Solid 1.x settings panel. The default reference room is based on the project's August 2025 recording. Research notes and recordings remain under `research/`.
 
-This is the reason you see a `pnpm-lock.yaml`. That being said, any package manager will work. This file can be safely be removed once you clone a template.
+## Run
 
-```bash
-$ npm install # or pnpm install or yarn install
+Use Node 22 or later, npm, and a browser/GPU with WebGPU and `float32-blendable` support. Missing capabilities are reported in the panel. GPU timestamps are optional.
+
+```sh
+npm ci
+npm run dev
 ```
 
-### Learn more on the [Solid Website](https://solidjs.com) and come chat with us on our [Discord](https://discord.com/invite/solidjs)
+Open `http://localhost:3000/webgpu-raytracing/`. Click the canvas to capture the mouse; Escape or right-click releases it. Move with WASD/arrow keys, Space/Ctrl, and Shift for faster movement. Editing settings does not capture the mouse or move the camera.
 
-## Available Scripts
+The panel has Scene, Camera, Render, and Debug tabs. Native disclosures keep advanced controls compact. Section resets use the selected scene's defaults. Numeric edits commit on change/blur; BVH settings use an explicit Apply button. Pause animation to accumulate a stationary image. Lower resolution scale for expensive scenes or playback.
 
-In the project directory, you can run:
+The small reference scene is bundled. To add downloaded scenes:
 
-### `npm run dev` or `npm start`
+```sh
+npm run assets:fetch -- all
+npm run assets:prepare -- all
+```
 
-Runs the app in the development mode.<br>
-Open [http://localhost:3000](http://localhost:3000) to view it in the browser.
+This reuses the existing Bistro and Emerald archives when present. Preparation can take several minutes and substantial disk space. See [scene preparation, sources, and deployment](docs/assets.md) for individual IDs, pinned tools, attribution, source/preview profiles, texture budgets, and the Windows DDS conversion requirement. Source geometry is the default; select Reduced preview explicitly for a smaller scene. Texture quality has a separate Apply action in the Render tab.
 
-The page will reload if you make edits.<br>
+## Checks and captures
 
-### `npm run build`
+```sh
+npm run fmt
+npm run fmt:check
+npm run typecheck
+npm run build
+npm run test -- --run
+npm run verify:app
+npm run assets:verify -- reference sponza fox
+npm run capture -- reference
+npm run capture -- reference --motion
+```
 
-Builds the app for production to the `dist` folder.<br>
-It correctly bundles Solid in production mode and optimizes the build for the best performance.
+Tests use Playwright with installed Google Chrome in headless mode. Install Chrome if needed with `npx playwright install chrome`. `CHROME_CHANNEL` can select another installed Playwright browser channel. GPU tests require a usable WebGPU adapter; a browser launch alone does not establish GPU support. `npm run test:unit` runs the logic/UI subset without GPU initialization. `verify:app` checks the actual panel at desktop/narrow sizes and playback of all three animated examples; prepare those assets first.
 
-The build is minified and the filenames include the hashes.<br>
-Your app is ready to be deployed!
+Captures use a fixed resolution, camera, seed, and frame/sample budget. `--motion` additionally captures scripted camera movement. Set `CAPTURE_WIDTH`, `CAPTURE_HEIGHT`, `CAPTURE_FRAMES`, `CAPTURE_PROFILE` (`full` or `preview`), `CAPTURE_SETTINGS` (a settings JSON object), or `RENDERER_URL` to override the defaults. Captures start an isolated development server automatically. Results, timings, and images are written under `.cache/captures`. [Validation notes](docs/validation.md) describe the checks, available GPU, measurements, and remaining approximations.
 
-## Deployment
+Prettier is configured for source, tests, scripts, and docs. The recommended VS Code extension and format-on-save settings are checked in under `.vscode/`. Generated/downloaded assets, recordings, and research notes are excluded from bulk formatting. Use npm and `package-lock.json` for dependency changes.
 
-You can deploy the `dist` folder to any static host provider (netlify, surge, now, etc.)
+## Code map
 
-## References
+| Location                   | Responsibility                                                                                                    |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `src/index.tsx`            | Solid mount/cleanup, one animation loop, scene selection                                                          |
+| `src/UI.tsx`, `src/ui.css` | Accessible tabs/disclosures and small native field helpers                                                        |
+| `src/store.ts`             | Typed editable settings, validation/invalidation, separate runtime state and camera math                          |
+| `src/render.ts`            | Renderer lifecycle, pass setup, readable frame orchestration, atomic scene replacement                            |
+| `src/gpu.ts`               | Device creation, tracked resource ownership, bindings/pipeline helpers, timestamps                                |
+| `src/scene/`               | Catalog, reference preset, independent glTF loading, texture uploads, CPU deformation, mesh/instance acceleration |
+| `src/shaders/`             | WGSL functions for materials, lighting, ray traversal, projections, precision, reprojection, and filtering        |
+| `src/depthPeeling/`        | Layered raster visibility shaders                                                                                 |
+| `scripts/`                 | Reproducible acquisition/conversion, asset serving, captures, end-to-end verification                             |
+| `tests/`                   | GPU fixtures, independent references, animation/settings/UI checks                                                |
+| `research/`                | Preserved experiments, notes, and reference recordings                                                            |
 
-https://github.com/gnikoloff/webgpu-raytracer.git
+## Lifecycle and frame flow
+
+```ts
+const renderer = await createRenderer(canvas);
+await renderer.loadScene(scene);
+renderer.setSettings({ exposure: 1, bouncesDepth: 4 });
+renderer.resize();
+await renderer.renderFrame(time);
+await renderer.dispose();
+```
+
+Device creation and DOM access happen explicitly during application startup, not during module imports. A renderer owns its GPU allocations; each scene owns its upload layout, resources, and reactive scope. Replacement, resize, and disposal destroy obsolete allocations. Rendering and scene mutations are serialized so an in-flight readback is not destroyed by a switch.
+
+Each frame evaluates animation, updates affected geometry/normals and mesh/instance bounds, traces layered primary/secondary/shadow rays, validates and reuses history, then tone maps/presents the selected view. The Depth bins diagnostic additionally projects raster vertices and performs material-aware depth peeling. Ordinary rendering does not allocate or run that unused raster intermediate. GPU timestamps cover the active pass sequence. Display-only changes retain radiance history; geometry/lighting changes clear it. Camera movement retains valid perspective reprojection, while explicit camera resets clear history.
+
+Mesh BLAS data is shared by instances and static topology is cached in a separate, checksummed binary sidecar during preparation. Scene downloads are checked against prepared-file hashes. Instance transforms carry world/inverse matrices; local ray directions keep their original length so intersection distances remain world-space distances. Animation refits stable mesh/TLAS topology instead of rebuilding static geometry.
+
+Lighting stays linear until display. Base-color/emissive images are decoded from sRGB; normal and metallic/roughness images remain data textures. GGX metallic/roughness, punctual lights, environment/emissive sampling, cutouts, and double-sided materials are supported. Reference materials remain diffuse. Emission has its own physical multiplier and is independent of exposure.
+
+## Extending settings or rendering
+
+Add editable values to `RendererSettings`/defaults and numeric validation in `store.ts`, then classify the effect: display, controls, history, resource recreation, or acceleration rebuild. Add the control to its existing UI category and scene-default reset keys. Keep counters, timings, camera input, loading state, and derived matrices in runtime state. Confirm the setting changes actual renderer behavior and add a focused regression when correctness warrants one.
+
+Put scene conversion and animation in `src/scene`, reusable shader logic in `src/shaders`, and pass ordering in `render.ts`. Type checking also rejects unused imports, locals, and parameters. Tests that need CPU reference algorithms keep them under `tests/support` rather than application code.
+
+## Three.js investigation
+
+[The migration assessment](docs/threejs-assessment.md) compares asset/animation reuse, hybrid rendering, and full `WebGPURenderer` adoption. It maps the current passes/resources and Solid lifecycle, including the required node/TSL shader adaptation. Three.js remains investigation-only in this implementation.
+
+[The local Mogwai/Falcor comparison](docs/mogwai-comparison.md) records native city-scene measurements and explains hardware tracing, software BVH traversal, submission scheduling, and sampling differences.
+
+[The Node desktop assessment](docs/native-desktop-assessment.md) covers direct native windows without Electron, the historical Node/Dawn RT example, native WGSL ray queries, Slang/DXR, and a Falcor backend. It separates native rendering from hosting the Solid settings UI. `npm run native:probe` optionally checks native DXR support through a Node addon on Windows; its C++ build prerequisites are separate from the browser application.
+
+Original related work: [gnikoloff/webgpu-raytracer](https://github.com/gnikoloff/webgpu-raytracer).

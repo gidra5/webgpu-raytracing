@@ -1,8 +1,9 @@
-import { FovOrientation, LensShape, ProjectionType, store } from '../store';
+import type { RendererSettings } from '../store';
+import { FovOrientation, LensShape, ProjectionType } from '../store';
 
-export default () => /* wgsl */ `
+export default (store: RendererSettings) => /* wgsl */ `
   const cameraFovAngle = ${store.fov};
-  const cameraFovDistance = ${(store.fov / Math.PI) * 4};
+  const cameraFovDistance = ${store.orthographicSize / 2};
   const cameraRayZ = -1/tan(cameraFovAngle / 2);
   const paniniDistance = ${store.paniniDistance};
   const lensFocusDistance = ${store.focusDistance};

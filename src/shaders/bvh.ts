@@ -1,311 +1,66 @@
-export default () => /* wgsl */ `
-  struct BVHIntersectionResult {
-    hit: bool,
-    barycentric: vec3f,
-    faceIdx: u32,
-    objectIdx: u32,
-  }
+import { BVH_MAX_DEPTH } from '../bv';
 
-  struct BVHIntersectionStackEntry {
-    idx: u32,
-    t: f32,
+/** TLAS and mesh BVHs share one storage buffer; instance rays preserve world-space t. */
+export default (tlasOffset = 0) => /* wgsl */ `
+  struct BVHIntersectionResult { hit:bool, barycentric:vec3f, faceIdx:u32, objectIdx:u32 }
+  const BV_MAX_STACK_DEPTH = ${BVH_MAX_DEPTH + 1};
+  fn miss(maxDist:f32)->BVHIntersectionResult {return BVHIntersectionResult(false,vec3f(maxDist,0,0),0u,0u);}
+  fn validRay(ray:Ray)->bool {
+    return all(abs(ray.pos)<vec3f(3.402823e38)) && all(abs(ray.dir)<vec3f(3.402823e38)) && dot(ray.dir,ray.dir)>1e-30;
   }
-  const BV_MAX_STACK_DEPTH = 16;
-  @must_use
-  fn rayIntersectBVH(
-    ray: Ray,
-    int: Interval
-  ) -> BVHIntersectionResult {
-    var result: BVHIntersectionResult;
-    result.barycentric = vec3f(int.max, 0, 0);
-    result.hit = false;
-    result.faceIdx = 0;
-
-    for (var objectIdx = 0u; objectIdx < arrayLength(&models); objectIdx++) {
-      let int = Interval(int.min, result.barycentric.x);
-      let hit = rayIntersectObjectBVH(ray, objectIdx, int);
-      if !hit.hit {
-        continue;
+  fn traceObject(worldRay:Ray,objectIdx:u32,interval:Interval,anyHit:bool,backface:bool)->BVHIntersectionResult {
+    if !validRay(worldRay){return miss(interval.max);}
+    let model=models[objectIdx];
+    let ray=Ray((model.inverseWorld*vec4f(worldRay.pos,1)).xyz,(model.inverseWorld*vec4f(worldRay.dir,0)).xyz);
+    var result=miss(interval.max);var stack:array<u32,BV_MAX_STACK_DEPTH>;var top=1u;stack[0]=0u;
+    while top>0u {
+      top--;let idx=stack[top];let node=bvh[model.bvh.offset+idx];
+      if !rayIntersectBV(ray,node,Interval(interval.min,result.barycentric.x)).hit {continue;}
+      if node.rightIdx<0 {
+        for(var i=0u;i<node.facesCount;i++) {
+          let faceIdx=model.faces.offset+bvhFaces[node.facesOffset+i];let face=faces[faceIdx];
+          var hit:FaceIntersectonResult;
+          if backface {hit=rayIntersectBackface(ray,face,Interval(interval.min,result.barycentric.x));}
+          else {hit=rayIntersectFace(ray,face,Interval(interval.min,result.barycentric.x));}
+          if hit.hit {result=BVHIntersectionResult(true,hit.barycentric,faceIdx,objectIdx);if anyHit{return result;}}
+        }
+       } else {
+        let left=idx+1u;let right=u32(node.rightIdx);
+        let range=Interval(interval.min,result.barycentric.x);
+        let a=rayIntersectBV(ray,bvh[model.bvh.offset+left],range);
+        let b=rayIntersectBV(ray,bvh[model.bvh.offset+right],range);
+        if a.hit&&b.hit {stack[top]=select(left,right,a.t<=b.t);stack[top+1u]=select(right,left,a.t<=b.t);top+=2u;}
+        else if a.hit {stack[top]=left;top++;}
+        else if b.hit {stack[top]=right;top++;}
       }
-      result = hit;
     }
-
     return result;
   }
-  
-  @must_use
-  fn rayBackfaceIntersectBVH(
-    ray: Ray,
-    int: Interval
-  ) -> BVHIntersectionResult {
-    var result: BVHIntersectionResult;
-    result.barycentric = vec3f(int.max, 0, 0);
-    result.hit = false;
-    result.faceIdx = 0;
-
-    for (var objectIdx = 0u; objectIdx < arrayLength(&models); objectIdx++) {
-      let int = Interval(int.min, result.barycentric.x);
-      let hit = rayBackfaceIntersectObjectBVH(ray, objectIdx, int);
-      if !hit.hit {
-        continue;
+  fn traceScene(ray:Ray,interval:Interval,anyHit:bool,backface:bool)->BVHIntersectionResult {
+    if !validRay(ray){return miss(interval.max);}
+    var result=miss(interval.max);var stack:array<u32,BV_MAX_STACK_DEPTH>;var top=1u;stack[0]=0u;
+    while top>0u {
+      top--;let idx=stack[top];let node=bvh[${tlasOffset}u+idx];
+      if !rayIntersectBV(ray,node,Interval(interval.min,result.barycentric.x)).hit{continue;}
+      if node.rightIdx<0 {
+        for(var i=0u;i<node.facesCount;i++) {
+          let hit=traceObject(ray,bvhFaces[node.facesOffset+i],Interval(interval.min,result.barycentric.x),anyHit,backface);
+          if hit.hit {result=hit;if anyHit{return result;}}
+        }
+       } else {
+        let left=idx+1u;let right=u32(node.rightIdx);
+        let range=Interval(interval.min,result.barycentric.x);
+        let a=rayIntersectBV(ray,bvh[${tlasOffset}u+left],range);
+        let b=rayIntersectBV(ray,bvh[${tlasOffset}u+right],range);
+        if a.hit&&b.hit {stack[top]=select(left,right,a.t<=b.t);stack[top+1u]=select(right,left,a.t<=b.t);top+=2u;}
+        else if a.hit {stack[top]=left;top++;}
+        else if b.hit {stack[top]=right;top++;}
       }
-      result = hit;
     }
-
     return result;
   }
-
-  @must_use
-  fn rayIntersectBVHAnyHit(
-    ray: Ray,
-    maxDist: f32
-  ) -> bool {
-    let l = OrientedLine(ray.dir, cross(ray.dir + ray.pos, ray.pos));
-    for (var objectIdx = 0u; objectIdx < arrayLength(&models); objectIdx++) {
-      let hit = rayIntersectObjectBVHAnyHit(l, ray, objectIdx, maxDist);
-      if hit {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  @must_use
-  fn rayIntersectObjectBVHAnyHit(
-    l: OrientedLine,
-    ray: Ray,
-    objectIdx: u32,
-    maxDist: f32
-  ) -> bool {
-    var stack: array<u32, BV_MAX_STACK_DEPTH>;
-    var top: i32;
-
-    let model = models[objectIdx];
-    let bv = bvh[model.bvh.offset];
-    let bvResult = rayIntersectBV(ray, bv, Interval(min_dist, maxDist));
-    if (!bvResult.hit) {
-      return false;
-    }
-
-    top = 0;
-    stack[top] = 0;
-
-    while (top > -1) {
-      let idx = stack[top];
-      top--;
-      let bv = bvh[model.bvh.offset + idx];
-
-      let isLeaf = bv.rightIdx == -1;
-      if (isLeaf) {
-        for (var i = bv.facesOffset; i < bv.facesOffset + bv.facesCount; i = i + 1) {
-          let offset = bvhFaces[i];
-          let faceIdx = model.faces.offset + offset;
-          let face = faces[faceIdx];
-          let hit = rayIntersectFaceAnyHit(l, ray, face, Interval(min_dist, maxDist));
-          if !hit {
-            continue;
-          }
-          return true;
-        }
-        continue;
-      }
-
-      let leftIdx = u32(idx + 1);
-      let rightIdx = u32(bv.rightIdx);
-      let left = bvh[model.bvh.offset + leftIdx];
-      let right = bvh[model.bvh.offset + rightIdx];
-      let resultLeft = rayIntersectBV(ray, left, Interval(min_dist, maxDist));
-      let resultRight = rayIntersectBV(ray, right, Interval(min_dist, maxDist));
-      if resultLeft.hit && resultRight.hit {
-        if resultLeft.t < resultRight.t {
-          top++;
-          stack[top] = rightIdx;
-          top++;
-          stack[top] = leftIdx;
-        } else {
-          top++;
-          stack[top] = leftIdx;
-          top++;
-          stack[top] = rightIdx;
-        }
-      } else if resultLeft.hit {
-        top++;
-        stack[top] = leftIdx;
-      } else if resultRight.hit {
-        top++;
-        stack[top] = rightIdx;
-      }
-    }
-
-    return false;
-  }
-
-  @must_use
-  fn rayIntersectObjectBVH(
-    ray: Ray,
-    objectIdx: u32,
-    int: Interval
-  ) -> BVHIntersectionResult {
-    var result: BVHIntersectionResult;
-    result.barycentric = vec3f(int.max, 0, 0);
-    result.hit = false;
-    result.faceIdx = 0;
-    
-    var stack: array<BVHIntersectionStackEntry, BV_MAX_STACK_DEPTH>;
-    var top: i32;
-
-    let model = models[objectIdx];
-    let bv = bvh[model.bvh.offset];
-    let bvResult = rayIntersectBV(ray, bv, Interval(int.min, result.barycentric.x));
-    if (!bvResult.hit) {
-      return result;
-    }
-
-    top = 0;
-    stack[top] = BVHIntersectionStackEntry(0, bvResult.t);
-
-    while (top > -1) {
-      let stackEntry = stack[top];
-      top--;
-      if stackEntry.t > result.barycentric.x {
-        continue;
-      }
-
-      let idx = stackEntry.idx;
-      let bv = bvh[model.bvh.offset + idx];
-
-      let isLeaf = bv.rightIdx == -1; // right will be -1 too
-      if (isLeaf) {
-        for (var i = bv.facesOffset; i < bv.facesOffset + bv.facesCount; i = i + 1) {
-          let offset = bvhFaces[i];
-          let faceIdx = model.faces.offset + offset;
-          let face = faces[faceIdx];
-          let hit = rayIntersectFace(ray, face, Interval(int.min, result.barycentric.x));
-          if (!hit.hit) {
-            continue;
-          }
-          result.barycentric = hit.barycentric;
-          result.hit = true;
-          result.faceIdx = faceIdx;
-          result.objectIdx = objectIdx;
-        }
-        continue;
-      }
-
-      let leftIdx = u32(idx + 1);
-      let rightIdx = u32(bv.rightIdx);
-      let left = bvh[model.bvh.offset + leftIdx];
-      let right = bvh[model.bvh.offset + rightIdx];
-      let resultLeft = rayIntersectBV(ray, left, Interval(int.min, result.barycentric.x));
-      let resultRight = rayIntersectBV(ray, right, Interval(int.min, result.barycentric.x));
-      if resultLeft.hit && resultRight.hit {
-        let leftEntry = BVHIntersectionStackEntry(leftIdx, resultLeft.t);
-        let rightEntry = BVHIntersectionStackEntry(rightIdx, resultRight.t);
-        if resultLeft.t < resultRight.t {
-          top++;
-          stack[top] = rightEntry;
-          top++;
-          stack[top] = leftEntry;
-        } else {
-          top++;
-          stack[top] = leftEntry;
-          top++;
-          stack[top] = rightEntry;
-        }
-      } else if resultLeft.hit {
-        top++;
-        stack[top] = BVHIntersectionStackEntry(leftIdx, resultLeft.t);
-      } else if resultRight.hit {
-        top++;
-        stack[top] = BVHIntersectionStackEntry(rightIdx, resultRight.t);
-      }
-    }
-
-    return result;
-  }
-
-  @must_use
-  fn rayBackfaceIntersectObjectBVH(
-    ray: Ray,
-    objectIdx: u32,
-    int: Interval
-  ) -> BVHIntersectionResult {
-    var result: BVHIntersectionResult;
-    result.barycentric = vec3f(int.max, 0, 0);
-    result.hit = false;
-    result.faceIdx = 0;
-    
-    var stack: array<BVHIntersectionStackEntry, BV_MAX_STACK_DEPTH>;
-    var top: i32;
-
-    let model = models[objectIdx];
-    let bv = bvh[model.bvh.offset];
-    let bvResult = rayIntersectBV(ray, bv, Interval(int.min, result.barycentric.x));
-    if (!bvResult.hit) {
-      return result;
-    }
-
-    top = 0;
-    stack[top] = BVHIntersectionStackEntry(0, bvResult.t);
-
-    while (top > -1) {
-      let stackEntry = stack[top];
-      top--;
-      if stackEntry.t > result.barycentric.x {
-        continue;
-      }
-
-      let idx = stackEntry.idx;
-      let bv = bvh[model.bvh.offset + idx];
-
-      let isLeaf = bv.rightIdx == -1; // right will be -1 too
-      if (isLeaf) {
-        for (var i = bv.facesOffset; i < bv.facesOffset + bv.facesCount; i = i + 1) {
-          let offset = bvhFaces[i];
-          let faceIdx = model.faces.offset + offset;
-          let face = faces[faceIdx];
-          let hit = rayIntersectBackface(ray, face, Interval(int.min, result.barycentric.x));
-          if (!hit.hit) {
-            continue;
-          }
-          result.barycentric = hit.barycentric;
-          result.hit = true;
-          result.faceIdx = faceIdx;
-          result.objectIdx = objectIdx;
-        }
-        continue;
-      }
-
-      let leftIdx = u32(idx + 1);
-      let rightIdx = u32(bv.rightIdx);
-      let left = bvh[model.bvh.offset + leftIdx];
-      let right = bvh[model.bvh.offset + rightIdx];
-      let resultLeft = rayIntersectBV(ray, left, Interval(int.min, result.barycentric.x));
-      let resultRight = rayIntersectBV(ray, right, Interval(int.min, result.barycentric.x));
-      if resultLeft.hit && resultRight.hit {
-        let leftEntry = BVHIntersectionStackEntry(leftIdx, resultLeft.t);
-        let rightEntry = BVHIntersectionStackEntry(rightIdx, resultRight.t);
-        if resultLeft.t < resultRight.t {
-          top++;
-          stack[top] = rightEntry;
-          top++;
-          stack[top] = leftEntry;
-        } else {
-          top++;
-          stack[top] = leftEntry;
-          top++;
-          stack[top] = rightEntry;
-        }
-      } else if resultLeft.hit {
-        top++;
-        stack[top] = BVHIntersectionStackEntry(leftIdx, resultLeft.t);
-      } else if resultRight.hit {
-        top++;
-        stack[top] = BVHIntersectionStackEntry(rightIdx, resultRight.t);
-      }
-    }
-
-    return result;
-  }
+  fn rayIntersectBVH(ray:Ray,interval:Interval)->BVHIntersectionResult{return traceScene(ray,interval,false,false);}
+  fn rayBackfaceIntersectBVH(ray:Ray,interval:Interval)->BVHIntersectionResult{return traceScene(ray,interval,false,true);}
+  fn rayIntersectBVHAnyHit(ray:Ray,maxDist:f32)->bool{return traceScene(ray,Interval(0.00001,maxDist),true,false).hit;}
+  fn rayIntersectObjectBVH(ray:Ray,idx:u32,interval:Interval)->BVHIntersectionResult{return traceObject(ray,idx,interval,false,false);}
 `;

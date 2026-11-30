@@ -1,51 +1,35 @@
 import { mat4, vec2 } from 'gl-matrix';
+import { createGPU, type GPUContext, type PipelineBuilder } from './gpu';
 import {
-  computePass,
-  createStorageBuffer,
-  createTexture,
-  createUniformBuffer,
-  getDevice,
-  getTimestampHandler,
-  PipelineBuilder,
-  reactiveComputePipeline,
-  reactiveRenderPipeline,
-  reactiveUniformBuffer,
-  renderBundlePass,
-  renderPass,
-  renderPipeline,
-  writeUint32Buffer,
-  writeVec2fBuffer,
-} from './gpu';
-import {
-  incrementCounter,
-  invMat,
-  reprojectionFrustrum,
-  setRenderGPUTime,
-  setRenderJSTime,
-  setView,
-  store,
+  appState,
+  type AppState,
+  type RendererSettings,
   Tonemapping,
-  viewMatrix,
-  viewProjectionMatrix,
-  ReprojectionFiltering,
   SkyboxType,
   BlitView,
-  viewInvMatrix,
 } from './store';
-import { createEffect, createMemo, createSignal } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createRoot,
+  onCleanup,
+} from 'solid-js';
 import rng from './shaders/rng';
 import tonemapping from './shaders/tonemapping';
-import {
-  loadMaterialsToBuffers,
-  loadModels,
-  loadModelsToBuffers,
-  loadSkybox,
-} from './scene';
+import { loadSkybox } from './scene/environment';
+import { createSceneUploader } from './scene/upload';
+import { uploadTextures } from './scene/textures';
+import materialWGSL, { textureSamplingWGSL } from './shaders/materials';
+import lightingWGSL from './shaders/lighting';
+import type { SceneAsset } from './scene/gltf';
 import double from './shaders/double';
 import intervals from './shaders/intervals';
 import rayIntersect from './shaders/rayIntersect';
 import bvh from './shaders/bvh';
-import derivatives from './shaders/derivatives';
+import reproject from './shaders/reprojection';
+import pathtracing from './shaders/pathtracing';
+import geometrySampling from './shaders/geometrySampling';
 import filtering from './shaders/filtering';
 import utils from './shaders/utils';
 import constants from './shaders/constants';
@@ -56,331 +40,416 @@ import {
   PROJECT_GEOMETRY_WORKGROUP_SIZE,
   projectGeometryWGSL,
 } from './shaders/projectGeometry';
-import {
-  depthBinFragmentWGSL,
-  depthBinVertexWGSL,
-} from './depthPeeling/shaders';
+import { depthBinFragmentWGSL } from './depthPeeling/shaders';
 import { Iterator } from 'iterator-js';
-
-const canvas = document.getElementById('canvas') as HTMLCanvasElement;
-const context = canvas.getContext('webgpu');
-const device = await getDevice(context as GPUCanvasContext);
-const sampler = device.createSampler();
-
-const resize = () => {
-  const scale = devicePixelRatio * store.resolutionScale;
-  canvas.width = canvas.clientWidth * scale;
-  canvas.height = canvas.clientHeight * scale;
-  setView(vec2.fromValues(canvas.width, canvas.height));
+import { facesBVH } from './bv';
+export type CapturedFrame = {
+  width: number;
+  height: number;
+  pixels: Uint8Array;
 };
 
-createEffect<() => void>((destroy) => {
-  destroy?.();
-  resize();
-  window.addEventListener('resize', resize);
-  return () => window.removeEventListener('resize', resize);
-});
+function validateFrameSize(
+  gpu: GPUContext,
+  canvas: HTMLCanvasElement,
+  settings: RendererSettings
+) {
+  const scale = devicePixelRatio * settings.resolutionScale;
+  const width = Math.max(1, Math.round(canvas.clientWidth * scale));
+  const height = Math.max(1, Math.round(canvas.clientHeight * scale));
+  const bytes = width * height * settings.gBuffer.layers * 32;
+  if (
+    Math.max(width, height) > gpu.device.limits.maxTextureDimension2D ||
+    bytes > gpu.device.limits.maxStorageBufferBindingSize ||
+    bytes > gpu.device.limits.maxBufferSize
+  )
+    throw new Error(
+      'History buffers exceed this GPU’s limits. Reduce resolution scale or depth layers.'
+    );
+  if (
+    width *
+      height *
+      settings.gBuffer.layers *
+      (48 * settings.gBuffer.frames + 16) >
+    1024 ** 3
+  )
+    throw new Error(
+      'History buffers exceed the 1 GiB preview budget. Reduce resolution scale, depth layers, or buffered frames.'
+    );
+  return { width, height };
+}
 
-type GeometryData = {
-  imageTexture: GPUTexture;
-  geometryBuffer: GPUBuffer;
-  depthTexture: GPUTexture;
-  objectIdTexture: GPUTexture;
-};
-
-const geometryData = createMemo<GeometryData[]>((prev) => {
-  if (prev) {
-    for (const data of prev) {
-      data.imageTexture.destroy();
-      data.geometryBuffer.destroy();
-      data.depthTexture.destroy();
-    }
-  }
-
-  const width = store.view[0];
-  const height = store.view[1];
-  const depthOrArrayLayers = store.gBuffer.layers;
-  const options = {
-    width,
-    height,
-    depthOrArrayLayers,
-  };
-
-  const gBufferWidth = store.gBuffer.width ?? width;
-  const gBufferHeight = store.gBuffer.height ?? height;
-  const geometryBufferItemSize = Float32Array.BYTES_PER_ELEMENT * 32;
-  const geometryBufferSize =
-    geometryBufferItemSize * gBufferWidth * gBufferHeight * depthOrArrayLayers;
-
-  return Iterator.natural(store.gBuffer.frames)
-    .map(() => {
-      return {
-        imageTexture: createTexture(options, {
-          dimension: '2d',
-          usage: GPUTextureUsage.STORAGE_BINDING,
-        }),
-        geometryBuffer: createStorageBuffer(
-          geometryBufferSize,
-          'Geometry Buffer'
-        ),
-        objectIdTexture: createTexture(options, {
-          format: 'rgba16uint',
-          dimension: '2d',
-          usage: GPUTextureUsage.RENDER_ATTACHMENT,
-        }),
-        faceIdTexture: createTexture(options, {
-          format: 'r32uint',
-          dimension: '2d',
-          usage: GPUTextureUsage.RENDER_ATTACHMENT,
-        }),
-        barycentricsTexture: createTexture(options, {
-          format: 'rg32float',
-          dimension: '2d',
-          usage: GPUTextureUsage.RENDER_ATTACHMENT,
-        }),
-        depthTexture: createTexture(options, {
-          format: 'depth32float',
-          dimension: '2d',
-          usage: GPUTextureUsage.RENDER_ATTACHMENT,
-        }),
-      };
-    })
-    .toArray();
-});
-
-type DepthPeelingTextures = {
-  prevDepth: GPUTexture;
-  prevCount: GPUTexture;
-  currDepth: GPUTexture;
-  currCount: GPUTexture;
-};
-const createDepthPeelingTexture = (
-  format: GPUTextureFormat,
-  usage: GPUTextureUsageFlags,
-  options: { width: number; height: number; depthOrArrayLayers: number }
-) =>
-  createTexture(options, {
-    format,
-    dimension: '2d',
-    usage,
+function createFramePipeline(
+  gpu: GPUContext,
+  canvas: HTMLCanvasElement,
+  context: GPUCanvasContext,
+  state: AppState,
+  sceneGPU: Awaited<
+    ReturnType<ReturnType<typeof createSceneUploader>['loadModelsToBuffers']>
+  > &
+    Awaited<
+      ReturnType<
+        ReturnType<typeof createSceneUploader>['loadMaterialsToBuffers']
+      >
+    > & { materialTexture: GPUTexture; environmentURL?: string }
+) {
+  const {
+    computePass,
+    createStorageBuffer,
+    createTexture,
+    createUniformBuffer,
+    getTimestampHandler,
+    reactiveComputePipeline,
+    reactiveRenderPipeline,
+    reactiveUniformBuffer,
+    renderBundlePass,
+    renderPass,
+    renderPipeline,
+    writeUint32Buffer,
+    writeVec2fBuffer,
+    device,
+  } = gpu;
+  const {
+    store,
+    runtime,
+    setRuntime,
+    incrementCounter,
+    invMat,
+    reprojectionFrustrum,
+    setRenderGPUTime,
+    setRenderJSTime,
+    setView,
+    viewMatrix,
+    viewProjectionMatrix,
+    viewInvMatrix,
+  } = state;
+  let frameTiles:
+    | (() => {
+        buffer: GPUBuffer;
+        data: Uint32Array;
+        count: number;
+        stride: number;
+      })
+    | undefined;
+  const sampler = device.createSampler();
+  const materialSampler = device.createSampler({
+    minFilter: 'linear',
+    magFilter: 'linear',
+    mipmapFilter: 'linear',
   });
 
-const depthPeelingData = createMemo<DepthPeelingTextures>((prev) => {
-  if (prev) {
-    prev.prevDepth.destroy();
-    prev.prevCount.destroy();
-    prev.currDepth.destroy();
-    prev.currCount.destroy();
-  }
-
-  const width = store.gBuffer.width ?? store.view[0];
-  const height = store.gBuffer.height ?? store.view[1];
-  const depthOrArrayLayers = store.gBuffer.layers;
-  const options = { width, height, depthOrArrayLayers };
-  const baseUsage =
-    GPUTextureUsage.RENDER_ATTACHMENT |
-    GPUTextureUsage.TEXTURE_BINDING |
-    GPUTextureUsage.COPY_SRC |
-    GPUTextureUsage.COPY_DST;
-
-  const textures: DepthPeelingTextures = {
-    prevDepth: createDepthPeelingTexture('r32float', baseUsage, options),
-    prevCount: createDepthPeelingTexture('r32float', baseUsage, options),
-    currDepth: createDepthPeelingTexture('r32float', baseUsage, options),
-    currCount: createDepthPeelingTexture('r32float', baseUsage, options),
+  const resize = () => {
+    const { width, height } = validateFrameSize(gpu, canvas, store);
+    canvas.width = width;
+    canvas.height = height;
+    setView(vec2.fromValues(canvas.width, canvas.height));
   };
-  return textures;
-});
 
-const DEPTH_PEELING_EPSILON = 1e-5;
+  resize();
+  createEffect(() => {
+    store.resolutionScale;
+    resize();
+  });
 
-const depthPeelingDimensions = () => ({
-  width: store.gBuffer.width ?? store.view[0],
-  height: store.gBuffer.height ?? store.view[1],
-  depthOrArrayLayers: store.gBuffer.layers,
-});
+  type GeometryData = {
+    imageTexture: GPUTexture;
+    geometryBuffer: GPUBuffer;
+  };
 
-const resetDepthPeelingTextures = (encoder: GPUCommandEncoder) => {
-  const textures = depthPeelingData();
-  const { depthOrArrayLayers } = depthPeelingDimensions();
+  const geometryData = createMemo<GeometryData[]>((prev) => {
+    if (prev) {
+      for (const data of prev)
+        for (const resource of Object.values(data)) resource.destroy();
+    }
 
-  for (const layer of Iterator.natural(depthOrArrayLayers)) {
-    const upper =
-      depthOrArrayLayers === 0 ? 1 : (layer + 1) / depthOrArrayLayers;
-    renderPass(
-      encoder,
-      {
-        colorAttachments: [
-          {
-            view: textures.prevDepth.createView({
-              dimension: '2d',
-              baseArrayLayer: layer,
-              arrayLayerCount: 1,
-            }),
-            clearValue: [upper, 0, 0, 0],
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-          {
-            view: textures.prevCount.createView({
-              dimension: '2d',
-              baseArrayLayer: layer,
-              arrayLayerCount: 1,
-            }),
-            clearValue: [0, 0, 0, 0],
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-          {
-            view: textures.currDepth.createView({
-              dimension: '2d',
-              baseArrayLayer: layer,
-              arrayLayerCount: 1,
-            }),
-            clearValue: [0, 0, 0, 0],
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-          {
-            view: textures.currCount.createView({
-              dimension: '2d',
-              baseArrayLayer: layer,
-              arrayLayerCount: 1,
-            }),
-            clearValue: [0, 0, 0, 0],
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-        ],
-      },
-      () => {}
+    const width = runtime.view[0];
+    const height = runtime.view[1];
+    const depthOrArrayLayers = store.gBuffer.layers;
+    const options = {
+      width,
+      height,
+      depthOrArrayLayers,
+    };
+
+    const gBufferWidth = width;
+    const gBufferHeight = height;
+    const geometryBufferItemSize = 32;
+    const geometryBufferSize =
+      geometryBufferItemSize *
+      gBufferWidth *
+      gBufferHeight *
+      depthOrArrayLayers;
+
+    return Iterator.natural(store.gBuffer.frames)
+      .map(() => {
+        return {
+          imageTexture: createTexture(options, {
+            dimension: '2d',
+            usage: GPUTextureUsage.STORAGE_BINDING,
+          }),
+          geometryBuffer: createStorageBuffer(
+            geometryBufferSize,
+            'Geometry Buffer',
+            GPUBufferUsage.COPY_SRC
+          ),
+        };
+      })
+      .toArray();
+  });
+
+  type DepthPeelingTextures = {
+    prevDepth: GPUTexture;
+    prevCount: GPUTexture;
+    currDepth: GPUTexture;
+    currCount: GPUTexture;
+  };
+  const createDepthPeelingTexture = (
+    format: GPUTextureFormat,
+    usage: GPUTextureUsageFlags,
+    options: { width: number; height: number; depthOrArrayLayers: number }
+  ) =>
+    createTexture(options, {
+      format,
+      dimension: '2d',
+      usage,
+    });
+
+  const depthPeelingData = createMemo<DepthPeelingTextures>((prev) => {
+    if (prev) {
+      prev.prevDepth.destroy();
+      prev.prevCount.destroy();
+      prev.currDepth.destroy();
+      prev.currCount.destroy();
+    }
+
+    const width = runtime.view[0];
+    const height = runtime.view[1];
+    const depthOrArrayLayers = store.gBuffer.layers;
+    const options = { width, height, depthOrArrayLayers };
+    const baseUsage =
+      GPUTextureUsage.RENDER_ATTACHMENT |
+      GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.COPY_SRC |
+      GPUTextureUsage.COPY_DST;
+
+    const textures: DepthPeelingTextures = {
+      prevDepth: createDepthPeelingTexture('r32float', baseUsage, options),
+      prevCount: createDepthPeelingTexture('r32float', baseUsage, options),
+      currDepth: createDepthPeelingTexture('r32float', baseUsage, options),
+      currCount: createDepthPeelingTexture('r32float', baseUsage, options),
+    };
+    return textures;
+  });
+
+  const DEPTH_PEELING_EPSILON = 1e-5;
+
+  const depthPeelingDimensions = () => ({
+    width: runtime.view[0],
+    height: runtime.view[1],
+    depthOrArrayLayers: store.gBuffer.layers,
+  });
+
+  const resetDepthPeelingTextures = (encoder: GPUCommandEncoder) => {
+    const textures = depthPeelingData();
+    const { depthOrArrayLayers } = depthPeelingDimensions();
+
+    for (const layer of Iterator.natural(depthOrArrayLayers)) {
+      const upper =
+        depthOrArrayLayers === 0 ? 1 : (layer + 1) / depthOrArrayLayers;
+      renderPass(
+        encoder,
+        {
+          colorAttachments: [
+            {
+              view: textures.prevDepth.createView({
+                dimension: '2d',
+                baseArrayLayer: layer,
+                arrayLayerCount: 1,
+              }),
+              clearValue: [upper, 0, 0, 0],
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+            {
+              view: textures.prevCount.createView({
+                dimension: '2d',
+                baseArrayLayer: layer,
+                arrayLayerCount: 1,
+              }),
+              clearValue: [0, 0, 0, 0],
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+            {
+              view: textures.currDepth.createView({
+                dimension: '2d',
+                baseArrayLayer: layer,
+                arrayLayerCount: 1,
+              }),
+              clearValue: [0, 0, 0, 0],
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+            {
+              view: textures.currCount.createView({
+                dimension: '2d',
+                baseArrayLayer: layer,
+                arrayLayerCount: 1,
+              }),
+              clearValue: [0, 0, 0, 0],
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+        },
+        () => {}
+      );
+    }
+  };
+
+  const copyCurrentDepthPeelingToPrevious = (encoder: GPUCommandEncoder) => {
+    const textures = depthPeelingData();
+    const { width, height, depthOrArrayLayers } = depthPeelingDimensions();
+    const extent: GPUExtent3D = { width, height, depthOrArrayLayers };
+
+    encoder.copyTextureToTexture(
+      { texture: textures.currDepth },
+      { texture: textures.prevDepth },
+      extent
     );
-  }
-};
+    encoder.copyTextureToTexture(
+      { texture: textures.currCount },
+      { texture: textures.prevCount },
+      extent
+    );
+  };
 
-const copyCurrentDepthPeelingToPrevious = (encoder: GPUCommandEncoder) => {
-  const textures = depthPeelingData();
-  const { width, height, depthOrArrayLayers } = depthPeelingDimensions();
-  const extent: GPUExtent3D = { width, height, depthOrArrayLayers };
-
-  encoder.copyTextureToTexture(
-    { texture: textures.currDepth },
-    { texture: textures.prevDepth },
-    extent
+  const [historyIndex, setHistoryIndex] = createSignal(0);
+  const prevHistoryIndex = () =>
+    (store.gBuffer.frames + historyIndex() - 1) % store.gBuffer.frames;
+  const incrementHistoryIndex = () =>
+    setHistoryIndex((historyIndex() + 1) % store.gBuffer.frames);
+  const currentGeometryData = () =>
+    geometryData()[historyIndex() % store.gBuffer.frames];
+  const prevGeometryData = () => geometryData()[prevHistoryIndex()];
+  const imageTextureArray = () => currentGeometryData().imageTexture;
+  const geometryBuffer = () => currentGeometryData().geometryBuffer;
+  const prevImageTextureArray = () => prevGeometryData().imageTexture;
+  const prevGeometryBuffer = () => prevGeometryData().geometryBuffer;
+  const [blitRenderBundle, setBlitRenderBundle] =
+    createSignal<GPURenderBundle>();
+  const [debugBVHRenderBundle, setDebugBVHRenderBundle] =
+    createSignal<GPURenderBundle>();
+  const [prevView, setPrevView] = createSignal<mat4>(mat4.create(), {
+    equals: (a, b) => a && mat4.exactEquals(a, b),
+  });
+  const _prevViewInv = invMat(prevView);
+  const [prevViewInvBufferHi, prevViewInvBufferLo] = reactiveUniformBuffer(
+    16,
+    _prevViewInv
   );
-  encoder.copyTextureToTexture(
-    { texture: textures.currCount },
-    { texture: textures.prevCount },
-    extent
+  const [viewInvBufferHi, viewInvBufferLo] = reactiveUniformBuffer(
+    16,
+    viewInvMatrix
   );
-};
+  const [viewBuffer] = reactiveUniformBuffer(
+    16,
+    viewMatrix,
+    GPUBufferUsage.COPY_SRC
+  );
+  viewBuffer.label = 'Camera world';
+  const [prevViewBuffer] = reactiveUniformBuffer(
+    16,
+    prevView,
+    GPUBufferUsage.COPY_SRC
+  );
+  const [viewProjBuffer] = reactiveUniformBuffer(16, viewProjectionMatrix);
+  const [reprojectionFrustrumBufferHi, reprojectionFrustrumBufferLo] =
+    reactiveUniformBuffer(12, reprojectionFrustrum, GPUBufferUsage.COPY_SRC);
+  const jitterBuffer = createUniformBuffer(
+    16,
+    'Jitter Buffer',
+    GPUBufferUsage.COPY_SRC
+  );
+  const prevJitterBuffer = createUniformBuffer(
+    16,
+    'Prev Jitter Buffer',
+    GPUBufferUsage.COPY_DST
+  );
 
-const [historyIndex, setHistoryIndex] = createSignal(0);
-const prevHistoryIndex = () =>
-  (store.gBuffer.frames + historyIndex() - 1) % store.gBuffer.frames;
-const incrementHistoryIndex = () =>
-  setHistoryIndex((historyIndex() + 1) % store.gBuffer.frames);
-const currentGeometryData = () => geometryData()[historyIndex()];
-const prevGeometryData = () => geometryData()[prevHistoryIndex()];
-const imageTextureArray = () => currentGeometryData().imageTexture;
-const geometryBuffer = () => currentGeometryData().geometryBuffer;
-const depthTexture = () => currentGeometryData().depthTexture;
-const prevImageTextureArray = () => prevGeometryData().imageTexture;
-const prevGeometryBuffer = () => prevGeometryData().geometryBuffer;
-const [blitRenderBundle, setBlitRenderBundle] = createSignal<GPURenderBundle>();
-const [debugBVHRenderBundle, setDebugBVHRenderBundle] =
-  createSignal<GPURenderBundle>();
-const [prevView, setPrevView] = createSignal<mat4>(mat4.create(), {
-  equals: (a, b) => a && mat4.exactEquals(a, b),
-});
-const _prevViewInv = invMat(prevView);
-const [prevViewInvBufferHi, prevViewInvBufferLo] = reactiveUniformBuffer(
-  16,
-  _prevViewInv
-);
-const [viewInvBufferHi, viewInvBufferLo] = reactiveUniformBuffer(
-  16,
-  viewInvMatrix
-);
-const [viewBuffer] = reactiveUniformBuffer(
-  16,
-  viewMatrix,
-  GPUBufferUsage.COPY_SRC
-);
-const [prevViewBuffer] = reactiveUniformBuffer(
-  16,
-  prevView,
-  GPUBufferUsage.COPY_SRC
-);
-const [viewProjBuffer] = reactiveUniformBuffer(16, viewProjectionMatrix);
-const [reprojectionFrustrumBufferHi, reprojectionFrustrumBufferLo] =
-  reactiveUniformBuffer(12, reprojectionFrustrum, GPUBufferUsage.COPY_SRC);
-const jitterBuffer = createUniformBuffer(
-  16,
-  'Jitter Buffer',
-  GPUBufferUsage.COPY_SRC
-);
-const prevJitterBuffer = createUniformBuffer(
-  16,
-  'Prev Jitter Buffer',
-  GPUBufferUsage.COPY_DST
-);
+  const {
+    materialsBuffer,
+    facesBuffer,
+    bvhBuffer,
+    bvhFacesBuffer,
+    bvhCount,
+    modelsBuffer,
+    facesCount,
+    verticesBuffer,
+    verticesCount,
+    normalsBuffer,
+    uvsBuffer,
+  } = sceneGPU;
 
-console.log('loading models');
-const { models, materials } = await loadModels();
+  type SkyboxData = {
+    texture: GPUTexture;
+    importanceSampleTexture: GPUTexture;
+    backgroundTexture: GPUTexture;
+  };
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    for (const frame of geometryData())
+      for (const resource of Object.values(frame)) resource.destroy();
+    for (const resource of Object.values(depthPeelingData()))
+      resource.destroy();
+    frameTiles?.().buffer.destroy();
+    skybox()?.texture.destroy();
+    skybox()?.backgroundTexture.destroy();
+    skybox()?.importanceSampleTexture.destroy();
+  });
+  const [skybox, setSkybox] = createSignal<SkyboxData>();
 
-console.log('loading materials');
-const { materialsBuffer } = await loadMaterialsToBuffers(materials);
+  const [enabled, setEnabled] = createSignal(false);
+  let environmentLoading = false;
+  let environmentPromise: Promise<void> | undefined;
+  let environmentFailure: unknown;
+  createEffect(() => {
+    if (
+      enabled() &&
+      store.skybox === SkyboxType.Exr &&
+      !skybox() &&
+      !environmentLoading
+    ) {
+      environmentLoading = true;
+      environmentPromise = (async () => {
+        const data = await loadSkybox(gpu, sceneGPU.environmentURL);
+        if (disposed) {
+          data.texture.destroy();
+          data.backgroundTexture.destroy();
+          data.importanceSampleTexture.destroy();
+        } else {
+          setSkybox(data);
+          state.resetCounter();
+        }
+      })()
+        .catch((error) => {
+          environmentFailure = error;
+          if (!disposed) setRuntime('error', String(error));
+        })
+        .finally(() => {
+          environmentLoading = false;
+        });
+    }
+  });
 
-console.log('loading scene');
-const {
-  facesBuffer,
-  bvhBuffer,
-  bvhFacesBuffer,
-  bvhCount,
-  modelsBuffer,
-  facesCount,
-  verticesBuffer,
-  verticesCount,
-  normalsBuffer,
-  uvsBuffer,
-  indicesBuffer,
-} =
-  // await loadModelsToBuffers(models);
-  await loadModelsToBuffers([
-    models[10],
-    models[2],
-    models[6],
-    models[11],
-    models[8],
-    models[5],
-    models[3],
-    models[4],
-  ]);
-// await loadModelsToBuffers([models[1]]);
-// await loadModelsToBuffers([models[0]]);
+  let previousBlit: GPURenderPipeline | undefined;
+  const seedUniformBuffer = createUniformBuffer(4);
 
-console.log('loading skybox');
-type SkyboxData = {
-  texture: GPUTexture;
-  importanceSampleTexture: GPUTexture;
-};
-const [skybox, setSkybox] = createSignal<SkyboxData>();
-
-createEffect(() => {
-  if (store.skybox === SkyboxType.Exr) {
-    (async () => {
-      setSkybox(await loadSkybox());
-    })();
-  }
-});
-
-const seedUniformBuffer = createUniformBuffer(4);
-const counterUniformBuffer = createUniformBuffer(4);
-
-createEffect(() => {
-  const { pipeline, bindGroups } = renderPipeline({
-    vertexShader: () => /* wgsl */ `
+  createEffect(() => {
+    const { pipeline, bindGroups } = renderPipeline(
+      {
+        vertexShader: () => /* wgsl */ `
       // xy pos + uv
       const FULLSCREEN_TRIANGLE = array<vec4<f32>, 3>(
         vec4(-1, 3, 0, 2),
@@ -401,15 +470,27 @@ createEffect(() => {
         return output;
       }
     `,
-    fragmentShader: (x) => /* wgsl */ `
+        fragmentShader: (x) => /* wgsl */ `
       ${tonemapping}
       ${utils}
       ${constants}
 
       ${x.bindStorageTexture('imageTexture', 'read-only', imageTextureArray(), true)}
       ${x.bindStorageTexture('prevImageTexture', 'read-only', prevImageTextureArray(), true)}
+      ${x.bindTexture('rasterDepthBins', 'unfilterable-float', depthPeelingData().currDepth, true)}
+      ${structs}
+      ${x.bindVarBuffer('read-only-storage', 'geometry: array<Geometry>', geometryBuffer())}
+      ${x.bindVarBuffer('read-only-storage', 'previousGeometry: array<Geometry>', prevGeometryBuffer())}
+      ${x.bindVarBuffer('read-only-storage', 'faces: array<Face>', facesBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'models: array<Model>', modelsBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'normals: array<vec3f>', normalsBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'vertices:array<vec3f>', verticesBuffer)}
+      fn depthColor(g:Geometry)->vec3f {
+        if g.depth>=1e8 {return vec3f(0);}
+        return vec3f(1.0/(1.0+max(0.0,g.depth)));
+      }
 
-      const viewport = vec2u(${store.view[0]}, ${store.view[1]});
+      const viewport = vec2u(${runtime.view[0]}, ${runtime.view[1]});
       const viewportf = vec2f(viewport);
       const exposure = ${store.exposure};
 
@@ -425,32 +506,40 @@ createEffect(() => {
 
         if ${store.blitView == BlitView.Image} {
           let value = textureLoad(imageTexture, upos, layer);
-          let color = value.rgb / value.w * exposure;
+          let color = value.rgb / max(value.w, 1.0) * exposure;
           if is_nan3(color) {
             return vec3f(1, 0, 0);
           }
           return imageColor(color);
         } else if ${store.blitView == BlitView.PrevImage} {
           let value = textureLoad(prevImageTexture, upos, layer);
-          let color = value.rgb / value.w * exposure;
+          let color = value.rgb / max(value.w, 1.0) * exposure;
           return imageColor(color);
         } else if ${store.blitView == BlitView.Normals} {
-          let value = textureLoad(imageTexture, upos, layer);
-          return value.rgb;
-        } else if ${store.blitView == BlitView.Reproject} {
-          let value = textureLoad(imageTexture, upos, layer);
-          return value.rgb;
+          let g=geometry[idx+layer*viewport.x*viewport.y];
+          if g.depth>=1e8 {return vec3f(0);}
+          let f=faces[g.faceIdx];let m=models[g.objectIdx];
+          let point=(m.inverseWorld*vec4f(g.position,1)).xyz;
+          let dp=point-vertices[f.points[0].position];
+          let aa=dot(f.e1,f.e1);let ab=dot(f.e1,f.e2);let bb=dot(f.e2,f.e2);
+          let denominator=aa*bb-ab*ab;
+          let u=(dot(dp,f.e1)*bb-dot(dp,f.e2)*ab)/denominator;
+          let v=(dot(dp,f.e2)*aa-dot(dp,f.e1)*ab)/denominator;
+          var n=f.plane.xyz;
+          if ${store.normalsType}==1 {n=normals[f.points[0].normal]*(1-u-v)+normals[f.points[1].normal]*u+normals[f.points[2].normal]*v;}
+          return normalize(transpose(mat3x3f(m.inverseWorld[0].xyz,m.inverseWorld[1].xyz,m.inverseWorld[2].xyz))*n)*0.5+0.5;
+        } else if ${store.blitView == BlitView.HistorySamples} {
+          let count=textureLoad(imageTexture,upos,layer).w;
+          return vec3f(min(1.0,log2(1.0+count)/8.0));
+        } else if ${store.blitView == BlitView.DepthBins} {
+          return vec3f(textureLoad(rasterDepthBins,vec2i(upos),i32(layer),0).r);
         } else if ${store.blitView == BlitView.Depth} {
-          let value = textureLoad(imageTexture, upos, layer);
-          return value.rgb / value.w;
+          return depthColor(geometry[idx+layer*viewport.x*viewport.y]);
         } else if ${store.blitView == BlitView.PrevDepth} {
-          let value = textureLoad(prevImageTexture, upos, layer);
-          return value.rgb / value.w;
+          return depthColor(previousGeometry[idx+layer*viewport.x*viewport.y]);
         } else if ${store.blitView == BlitView.DepthDelta} {
-          let current = textureLoad(imageTexture, upos, layer);
-          let previous = textureLoad(prevImageTexture, upos, layer);
-          let value = current - previous;
-          return value.rgb / value.w;
+          let delta=abs(depthColor(geometry[idx+layer*viewport.x*viewport.y])-depthColor(previousGeometry[idx+layer*viewport.x*viewport.y]));
+          return delta*10.0;
         }
         return vec3f(0);
       }
@@ -476,22 +565,27 @@ createEffect(() => {
         return vec4f(getColor(idx, pos),1);
       }
     `,
-    primitive: {
-      topology: 'triangle-list',
-      cullMode: 'back',
-    },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'back',
+        },
+      },
+      previousBlit
+    );
+    previousBlit = pipeline;
+
+    const bundle = renderBundlePass({}, (renderPass) => {
+      renderPass.setPipeline(pipeline);
+      bindGroups.forEach((bindGroup, i) =>
+        renderPass.setBindGroup(i, bindGroup)
+      );
+      renderPass.draw(3);
+    });
+
+    setBlitRenderBundle(bundle);
   });
 
-  const bundle = renderBundlePass({}, (renderPass) => {
-    renderPass.setPipeline(pipeline);
-    bindGroups.forEach((bindGroup, i) => renderPass.setBindGroup(i, bindGroup));
-    renderPass.draw(3);
-  });
-
-  setBlitRenderBundle(bundle);
-});
-
-const scene = () => /* wgsl */ `
+  const scene = () => /* wgsl */ `
   fn sceneAnyHit(ray: Ray, maxDist: f32) -> bool {
     return rayIntersectBVHAnyHit(ray, maxDist);
   }
@@ -504,132 +598,80 @@ const scene = () => /* wgsl */ `
     return rayBackfaceIntersectBVH(ray, i);
   }
 
-  fn objectFaceHit(faceIdx: u32, objectIdx: u32, ray: Ray, maxDist: f32) -> BVHIntersectionResult {
-    var hit: BVHIntersectionResult;
-    hit.hit = false;
-    hit.barycentric = vec3f(maxDist, 0, 0);
-    hit.faceIdx = faceIdx;
-    hit.objectIdx = objectIdx;
-    
-    {
-      let model = models[objectIdx];
-      let face = faces[model.faces.offset + faceIdx];
-      let _hit = rayIntersectFace(ray, face, Interval(min_dist, maxDist));
-      if _hit.hit {
-        hit.hit = true;
-        hit.barycentric = _hit.barycentric;
-      }
-    }
-
-    {
-      let model = models[objectIdx];
-      let _hit = rayIntersectObjectBVH(ray, objectIdx, Interval(min_dist, hit.barycentric.x + EPSILON));
-      if _hit.hit {
-        hit = _hit;
-      }
-    }
-
-    return hit;
-  }
-
-  fn objectFaceAnyHit(faceIdx: u32, objectIdx: u32, ray: Ray, maxDist: f32) -> bool {
-    let l = OrientedLine(ray.dir, cross(ray.dir + ray.pos, ray.pos));
-    {
-      let model = models[objectIdx];
-      let face = faces[model.faces.offset + faceIdx];
-      let _hit = rayIntersectFaceAnyHit(l, ray, face, Interval(min_dist, maxDist));
-      if _hit {
-        return true;
-      }
-    }
-
-    {
-      let model = models[objectIdx];
-      let _hit = rayIntersectObjectBVHAnyHit(l, ray, objectIdx, maxDist);
-      if _hit {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  struct SceneSample {
-    p: f32, // 1/pdf
-    point: vec3f,
-    normal: vec3f,
-    uv: vec2f,
-    materialIdx: u32,
-  }
-
-  fn sampleScene() -> SceneSample {
-    let randomModelIdx = random_1u() % arrayLength(&models); 
-    let model = models[randomModelIdx];
-    var sample = sampleModel(model);
-    sample.p *= f32(arrayLength(&models));
-    return sample;
-  }
-
-  fn sampleLights() -> SceneSample {
-    var sample = sampleModel(models[0]);
-    return sample;
-  }
-
-  fn sampleModel(model: Model) -> SceneSample {
-    let randomFaceIdx = random_1u() % model.faces.count;
-    let face = faces[model.faces.offset + randomFaceIdx];
-    var sample = sampleFace(face);
-    return SceneSample(sample.inv_pdf * f32(model.faces.count), sample.point, sample.normal, sample.texture, sample.materialIdx);
-  }
 `;
 
-const skyboxModule = (x: PipelineBuilder) => {
-  if (skybox()) {
-    return /* wgsl */ `
+  const skyboxModule = (x: PipelineBuilder) => {
+    if (store.skybox === SkyboxType.Exr && skybox()) {
+      return /* wgsl */ `
       ${x.bindTexture('skyboxImportanceSampleTexture', 'unfilterable-float', skybox().importanceSampleTexture)}
       ${x.bindTexture('skyboxTexture', 'unfilterable-float', skybox().texture)}
+      ${x.bindTexture('skyboxBackground', 'unfilterable-float', skybox().backgroundTexture)}
+
+      // Full-resolution background, independently filtered from the bounded lighting proposal.
+      fn backgroundTexel(p:vec2i)->vec3f {
+        let size=vec2i(textureDimensions(skyboxBackground));
+        let x=((p.x%size.x)+size.x)%size.x;
+        return textureLoad(skyboxBackground,vec2i(x,clamp(p.y,0,size.y-1)),0).rgb;
+      }
+      fn sampleSkyboxBackground(direction:vec3f)->vec3f {
+        let uv=vec2f((atan2(direction.z,direction.x)*INV_PI+1.0)*0.5,acos(clamp(direction.y,-1.0,1.0))*INV_PI);
+        let position=uv*vec2f(textureDimensions(skyboxBackground))-0.5;
+        let base=vec2i(floor(position));let fraction=fract(position);
+        let a=mix(backgroundTexel(base),backgroundTexel(base+vec2i(1,0)),fraction.x);
+        let b=mix(backgroundTexel(base+vec2i(0,1)),backgroundTexel(base+vec2i(1,1)),fraction.x);
+        return mix(a,b,fraction.y)*${store.environmentIntensity};
+      }
+
 
       // Function to sample the skybox
       fn sampleSkyboxTexture(uv: vec2f) -> vec3f {
         let color = textureSampleLevel(skyboxTexture, textureSampler, uv, 0);
-        return srgb_to_linear(color.xyz);
+        return color.xyz * ${store.environmentIntensity};
       }
 
       // Function to sample the skybox
       fn sampleSkybox(dir: vec3f) -> vec3f {
         let u = (atan2(dir.z, dir.x) * INV_PI + 1) * 0.5;
-        let v = 1 - acos(dir.y) * INV_PI;
+        let v = acos(clamp(dir.y,-1.0,1.0)) * INV_PI;
         let uv = vec2<f32>(u, v);
 
         return sampleSkyboxTexture(uv);
       }
       
-      fn importanceSampleSkybox(uv: vec2f) -> vec3f {
-        let sample = textureSampleLevel(skyboxImportanceSampleTexture, textureSampler, uv, 0);
-        return sample.xyz;
-        // let uv_u = floor(uv);
-        // let uv_f = fract(uv);
-        // let m = mat4x4f(
-        //   textureSampleLevel(skyboxImportanceSampleTexture, textureSampler, uv_u, 0),
-        //   textureSampleLevel(skyboxImportanceSampleTexture, textureSampler, uv_u + vec2f(1, 0), 0),
-        //   textureSampleLevel(skyboxImportanceSampleTexture, textureSampler, uv_u + vec2f(0, 1), 0),
-        //   textureSampleLevel(skyboxImportanceSampleTexture, textureSampler, uv_u + vec2f(1, 1), 0),
-        // );
-        // let value = bilinearInterpolation4(uv_f, m);
-
-        // return value.xyz;
+      fn environmentPDF(direction:vec3f)->f32 {
+        let uv=vec2f((atan2(direction.z,direction.x)*INV_PI+1.0)*0.5,acos(clamp(direction.y,-1.0,1.0))*INV_PI);
+        let height=f32(textureDimensions(skyboxTexture).y);
+        let center=(min(floor(uv.y*height),height-1.0)+0.5)/height;
+        return textureSampleLevel(skyboxTexture,textureSampler,uv,0).a*sin(center*PI)/max(sin(uv.y*PI),1e-10);
+      }
+      fn importanceSampleSkybox(random: vec2f) -> vec3f {
+        let size=textureDimensions(skyboxImportanceSampleTexture);
+        let choice=min(random,vec2f(0.99999994));
+        var low=0u;var high=size.y-1u;
+        while low<high {let middle=(low+high)/2u;if textureLoad(skyboxImportanceSampleTexture,vec2i(0,i32(middle)),0).g<=choice.y {low=middle+1u;}else{high=middle;}}
+        let row=low;
+        let rowEnd=textureLoad(skyboxImportanceSampleTexture,vec2i(0,i32(row)),0).g;
+        var rowStart=0.0;if row>0u {rowStart=textureLoad(skyboxImportanceSampleTexture,vec2i(0,i32(row-1u)),0).g;}
+        low=0u;high=size.x-1u;
+        while low<high {let middle=(low+high)/2u;if textureLoad(skyboxImportanceSampleTexture,vec2i(i32(middle),i32(row)),0).r<=choice.x {low=middle+1u;}else{high=middle;}}
+        let column=low;let cell=textureLoad(skyboxImportanceSampleTexture,vec2i(i32(column),i32(row)),0);
+        var columnStart=0.0;if column>0u {columnStart=textureLoad(skyboxImportanceSampleTexture,vec2i(i32(column-1u),i32(row)),0).r;}
+        let fraction=vec2f((choice.x-columnStart)/max(cell.r-columnStart,1e-20),(choice.y-rowStart)/max(rowEnd-rowStart,1e-20));
+        let uv=(vec2f(f32(column),f32(row))+clamp(fraction,vec2f(1e-6),vec2f(0.999999)))/vec2f(size);
+        let density=cell.b*sin((f32(row)+0.5)/f32(size.y)*PI)/max(sin(uv.y*PI),1e-10);
+        return vec3f(uv,density);
       }
 
       // Function to convert UV coordinates to a 3D direction vector
       fn uv_to_direction(uv: vec2<f32>) -> vec3<f32> {
         // Inverse of the equirectangular projection
         let phi = (uv.x * 2 - 1) * PI; 
-        let theta = (1 - uv.y) * PI;
+        let theta = uv.y * PI;
 
         let sinTheta = sin(theta);
-        let cosTheta = sqrt(1 - sinTheta * sinTheta);
+        let cosTheta = cos(theta);
         let sinPhi = sin(phi);
-        let cosPhi = sqrt(1 - sinPhi * sinPhi);
+        let cosPhi = cos(phi);
 
         // Standard spherical coordinates to Cartesian (assuming Y-up)
         let x = sinTheta * cosPhi;
@@ -638,601 +680,57 @@ const skyboxModule = (x: PipelineBuilder) => {
         return normalize(vec3<f32>(x, y, z));
       }
     `;
-  }
+    }
 
-  return /* wgsl */ `
+    return /* wgsl */ `
+    fn sampleSkyboxBackground(dir:vec3f)->vec3f { return sampleSkybox(dir); }
     // Function to sample the skybox
     fn sampleSkybox(dir: vec3f) -> vec3f {
-      return vec3f(0.2) / ${store.exposure};
+      return vec3f(${store.skybox === SkyboxType.None ? 0 : 0.2 * store.environmentIntensity});
     }
   `;
-};
+  };
 
-const reproject = () => /* wgsl */ `
-  struct ReprojectionResult {
-    color: vec4f, // color + accumulated samples count
-  }
-
-  fn roundUpTo2(x: vec2f, n: f32) -> vec2f {
-    return round(x / n) * n;
-  }
-
-  fn roundUpTo(x: f32, n: f32) -> f32 {
-    return round(x / n) * n;
-  }
-
-  fn reprojectPoint(p: vec3f) -> vec2f {
-    if ${store.reprojection.doubleAccuracy} {
-      return merge_2(reprojectPointPrecise(p)); 
-    } else {
-      return reprojectPure(p, prevViewInvMatrix, prevJitter);
-    }
-  }
-
-  fn unprojectPoint(p: vec3f) -> vec2f {
-    if ${store.reprojection.doubleAccuracy} {
-      return merge_2(unprojectPointPrecise(p));
-    } else {
-      return reprojectPure(p, viewInvMatrix, jitter);
-    }
-  }
-
-  fn reprojectPure(p: vec3f, viewInv: mat4x4f, jitter: vec2f) -> vec2f {
-    let worldSpaceJitter = jitter / viewportf;
-    let pp = viewInv * vec4(p, 1.);
-    let duv = reprojectionFrustrum * (pp.xyz - vec3f(worldSpaceJitter, 0));
-    return duv.xy / duv.zw;
-  }
-
-  fn reprojectPointPrecise(p: vec3f) -> F64_2 {
-    return reprojectPurePrecise(p, F64_4x4(prevViewInvMatrix, prevViewInvMatrixLo), prevJitter);
-  }
-
-  fn unprojectPointPrecise(p: vec3f) -> F64_2 {
-    return reprojectPurePrecise(p, F64_4x4(viewInvMatrix, viewInvMatrixLo), jitter);
-  }
-
-  fn reprojectPurePrecise(p: vec3f, viewInv: F64_4x4, jitter: vec2f) -> F64_2 {
-    let worldSpaceJitter = jitter / viewportf;
-    let pp = matmul_4x4(viewInv, split_4(vec4(p, 1.)));
-    let dp = sub_3(F64_3(pp.hi.xyz, pp.lo.xyz), split_3(vec3f(worldSpaceJitter, 0)));
-    let duv = matmul_3x4(F64_3x4(reprojectionFrustrum, reprojectionFrustrumLo), dp);
-    return div_2(F64_2(duv.hi.xy, duv.lo.xy), F64_2(duv.hi.zw, duv.lo.zw));
-  }
-
-  const threshold = ${store.reprojection.pointAccuracy * store.reprojection.pointAccuracy};
-
-  struct Reprojection {
-    uv: vec2f,
-    g: Geometry,
-    p: vec3f,
-    dp: vec3f,
-    d: f32,
-    layer: u32,
-  }
-
-  fn reprojection(uv: vec2f, p: vec3f) -> Reprojection {
-    let uv_g = sampleGeometryAll(uv, &prevGeometryBuffer);
-    let uv_p = uv_g.position;
-    let dp = uv_p - p;
-    let d = dot(dp, dp);
-    return Reprojection(uv, uv_g, uv_p, dp, d, layer);
-  }
-
-  fn gradientReprojection(uv: vec2f, p: vec3f, dp: vec3f) -> Reprojection {
-    let dx = sampleGeometryAll(uv + vec2f(1, 0), &prevGeometryBuffer).position - p;
-    let dy = sampleGeometryAll(uv + vec2f(0, 1), &prevGeometryBuffer).position - p;
-
-    let A = mat2x3f(dx, dy);
-    let At = transpose(A);
-    let AtA = At * A;
-    let det = 1/(AtA[1][1] * AtA[0][0] - AtA[0][1] * AtA[1][0]);
-    let AtAinv = mat2x2f(
-      AtA[1][1], -AtA[1][0],
-      -AtA[0][1], AtA[0][0]
-    ) * det;
-    let Atdp = At * dp;
-    let duv = AtAinv * Atdp;
-
-    return reprojection(uv + duv, p);
-  }
-
-  fn reprojectPrecise(uv_error: vec2f, p: vec3f) -> Reprojection {
-    let uv = reprojectPoint(p) - uv_error;
-
-    var reproj = reprojection(uv, p);
-
-    {
-      let uv = reproj.uv;
-      let uv_p = reproj.p;
-      let dp = reproj.dp;
-
-      if ${store.reprojection.gradientErrorCorrection} {
-        let _reproj = gradientReprojection(uv, p, dp);
-
-        if _reproj.d < reproj.d {
-          reproj = _reproj;
-        }
-      }
-      
-      if ${store.reprojection.doubleReprojectErrorCorrection} {
-        let _reproj = reprojection(reprojectPoint(uv_p) - uv_error, p);
-
-        if _reproj.d < reproj.d {
-          reproj = _reproj;
-        }
-      }
-    }
-
-    return reproj;
-  }
-
-  fn reprojectFast(cuv: vec2f, p: vec3f) -> Reprojection {
-    return reprojection(reprojectPoint(p), p);
-  }
-
-  // current uv, projected point, latest color for that point
-  fn reprojectDirect(cuv: vec2f, p: vec3f, c: vec3f) -> Reprojection {
-    layer = 0u;
-    let uv_error = ${store.reprojection.identityErrorCorrection ? 'unprojectPoint(p) - cuv' : 'vec2f(0)'};
-    return reprojection(reprojectPoint(p) - uv_error, p);
-  }
-
-  fn reproject(p: vec3f, c: vec3f) -> Reprojection {
-    layer = 0u;
-    return reprojection(reprojectPoint(p), p);
-  }
-
-  fn reprojectionSample(g: Geometry, reproj: Reprojection, p: vec3f, c: vec3f) -> ReprojectionResult {
-    // All temporal modes share the same validated footprint. Geometry blended
-    // across a primitive edge must not steer or reject that footprint.
-    let color = bilateralFilter(reproj.uv, g, p, c);
-    if ${store.reprojection.filtering === ReprojectionFiltering.ExponentialAverage} {
-      return ReprojectionResult(color * ${store.reprojection.filteringRate});
-    }
-    if ${store.reprojection.filtering === ReprojectionFiltering.ErrorWeighted} {
-      let planeError = abs(dot(normalize(faces[g.faceIdx].plane.xyz), reproj.dp));
-      let quality = 1.0 / (1.0 + pow(planeError * planeError, 0.15));
-      return ReprojectionResult(color * max(quality, ${store.reprojection.filteringRate}));
-    }
-    return ReprojectionResult(color);
-  }
-
-  fn reprojectFullDirect(cuv: vec2f, p: vec3f, c: vec4f) -> ReprojectionResult {
-    let _layer = layer;
-
-    let currentGeometry = geometryBuffer[geometryIdx(vec2u(cuv))];
-    let reproj = reprojectDirect(cuv, p, c.rgb/c.w);
-    let result = reprojectionSample(currentGeometry, reproj, p, c.rgb/c.w);
-
-    layer = _layer;
-    return result;
-  }
-
-  fn reprojectFull(g: Geometry, p: vec3f, c: vec3f) -> ReprojectionResult {
-    let _layer = layer;
-
-    let reproj = reproject(p, c);
-    let result = reprojectionSample(g, reproj, p, c);
-
-    layer = _layer;
-    return result;
-  }
-`;
-
-const computeColor = () => /* wgsl */ `
-  fn pixelHitDist(idx: u32, ray: Ray) -> f32 {
-    var hit: BVHIntersectionResult;
-    hit.hit = false;
-    hit.barycentric = vec3f(f32max, 0, 0);
-
-    for (var i = 0u; i < 4; i = i + 1u) {
-      let quadIdx = quad[i];
-      let prevObjectIdx = prevGeometryBuffer[quadIdx].objectIdx;
-      let prevFaceIdx = prevGeometryBuffer[quadIdx].faceIdx;
-      if prevFaceIdx == hit.faceIdx {
-        continue;
-      }
-      
-      let _hit = objectFaceHit(prevFaceIdx, prevObjectIdx, ray, hit.barycentric.x + EPSILON);
-      if _hit.hit {
-        hit = _hit;
-      }
-    }
-    
-    return hit.barycentric.x + EPSILON;
-  }
-
-  fn pointColor(point: vec3f, normal: vec3f) -> vec3f {
-    var color = vec3f(0);
-
-    for (var i = 0u; i < ${store.samplesPerPoint}; i = i + 1u) {
-      let s = sampleLights();
-      let sMaterial = materials[s.materialIdx];
-      let ds = s.point - point;
-      let d_sq = dot(ds, ds);
-      let d = ds * inverseSqrt(d_sq);
-      let r = Ray(point, d);
-      color += in_shadow(r, d_sq) * attenuation(d, normal) * sMaterial.emission / d_sq * s.p;
-    }
-
-    return color / ${store.samplesPerPoint};
-  }
-
-  fn skyboxColor(pos: vec3f, normal: vec3f) -> vec4f {
-    ${(() => {
-      if (store.skybox === SkyboxType.Exr && skybox()) {
-        return /* wgsl */ `
-          let sample = importanceSampleSkybox(random_2());
-          let uv = sample.xy;
-          let dir = uv_to_direction(uv);
-          let ray = Ray(pos, dir);
-          if !sceneAnyHit(ray, f32max) {
-            let pdf = sample.z;
-            let color = sampleSkyboxTexture(uv);
-            return vec4f(max(0, dot(normal, dir)) * color.xyz / pdf, 1); 
+  const COMPUTE_WORKGROUP_SIZE_X = 16;
+  const COMPUTE_WORKGROUP_SIZE_Y = 16;
+  const boundedSubmissions =
+    facesCount > 500000 && sceneGPU.instanceCount > 256;
+  const TILE_GROUPS = boundedSubmissions ? 2 : 8;
+  frameTiles = createMemo(
+    (
+      previous:
+        | {
+            buffer: GPUBuffer;
+            data: Uint32Array;
+            count: number;
+            stride: number;
           }
-        `;
-      } else if (store.skybox === SkyboxType.Plain) {
-        return /* wgsl */ `
-          let dir = normalize(vec3(1));
-          let ray = Ray(pos, dir);
-          if !sceneAnyHit(ray, f32max) {
-            let color = vec3f(1) / ${store.exposure};
-            return vec4f(max(0, dot(normal, dir)) * color.xyz, 1); 
-          }
-        `;
-      } else {
-        return '';
-      }
-    })()}
-
-    return vec4f(0);
-  }
-
-  struct BounceStackEntry {
-    ray: Ray,
-    maxDist: f32,
-
-    color: vec4f,
-    throughput: vec3f,
-  }
-  const maxBounces = ${store.bouncesDepth};
-  fn pixelColor(_hit: ptr<function, BVHIntersectionResult>, _ray: Ray, maxDist: f32) -> vec3f {
-    var stack: array<BounceStackEntry, maxBounces>;
-    var top: u32;
-
-    top = 0;
-    stack[top] = BounceStackEntry(_ray, maxDist, vec4f(0), vec3f(1));
-
-    while (stack[top].color.w < ${store.samplesPerBounce}) {
-      while (top <= maxBounces) {
-        // shoot a ray out into the world
-        let entry = stack[top];
-        var color = select(entry.color.rgb / entry.color.w, entry.color.rgb, entry.color.w == 0);
-        var throughput = entry.throughput;
-        var hit: BVHIntersectionResult;
-
-        if top == 0 {
-          hit = scene(entry.ray, Interval(min_dist, entry.maxDist));
-
-          for (var i = 0u; i < layer; i = i + 1u) {
-            if !hit.hit {
-              break;
-            }
-            
-            let d = hit.barycentric.x;
-            let hit1 = scene(entry.ray, Interval(d, f32max));
-            let hit2 = sceneBackface(entry.ray, Interval(d, f32max));
-            if !hit2.hit || hit1.barycentric.x < hit2.barycentric.x {
-              hit = hit1;
-            } else {
-              hit = hit2;
-            }
-          }
-
-          *_hit = hit;
-        } else {
-          hit = scene(entry.ray, Interval(min_dist, entry.maxDist));
+        | undefined
+    ) => {
+      previous?.buffer.destroy();
+      const width = runtime.view[0],
+        height = runtime.view[1],
+        tileSize = TILE_GROUPS * COMPUTE_WORKGROUP_SIZE_X;
+      const count = Math.ceil(width / tileSize) * Math.ceil(height / tileSize);
+      const stride = device.limits.minUniformBufferOffsetAlignment;
+      const data = new Uint32Array((count * stride) / 4);
+      let tile = 0;
+      for (let y = 0; y < height; y += tileSize)
+        for (let x = 0; x < width; x += tileSize) {
+          data[(tile * stride) / 4 + 2] = x;
+          data[(tile * stride) / 4 + 3] = y;
+          tile++;
         }
-
-        if !hit.hit {
-          stack[top].color += vec4f(sampleSkybox(entry.ray.dir) * throughput, 1);
-          break;
-        }
-
-        let face = faces[hit.faceIdx];
-        let material = materials[face.materialIdx];
-        color += material.emission * throughput;
-        throughput *= material.color;
-  
-        let normal = faceNormal(face, hit.barycentric.yz);
-        let ray = Ray(
-          facePointOffset(face, hit.barycentric.yz),
-          sample_cosine_weighted_hemisphere(random_2(), 1, normal)
-        );
-
-        top++;
-        stack[top] = BounceStackEntry(ray, f32max, vec4f(color, 1), throughput);
-  
-        {
-          let color = skyboxColor(ray.pos, normal);
-          if color.w == 1 {
-            stack[top].color += vec4f(color.xyz * throughput, 1);
-          }
-        }
-
-        // russian roulette
-        {
-          let p = max(throughput.x, max(throughput.y, throughput.z));
-          if random_1() > p {
-            break;
-          }
-          stack[top].throughput /= p;
-        }
-      }
+      return {
+        buffer: createUniformBuffer(data.byteLength, 'Frame tile parameters'),
+        data,
+        count,
+        stride,
+      };
     }
-
-    let color = stack[top].color;
-    return color.rgb / color.w;
-  }
-  
-  fn in_shadow(ray: Ray, mag_sq: f32) -> f32 {
-    return select(1., 0., sceneAnyHit(ray, sqrt(mag_sq)));
-  }
-
-  fn light_vis(pos: vec3f, dir: vec3f) -> f32 {
-    return in_shadow(Ray(pos, dir), f32max);
-  }
-
-  fn attenuation(dir: vec3f, norm: vec3f) -> f32 {
-    return max(dot(dir, norm), 0.);
-  }
-`;
-
-const bilinearInterpolation = /* wgsl */ `
-  fn bilinearInterpolation(uv: vec2f, p: vec4f) -> f32 {
-    let col_x = mix(p[0], p[2], uv.x);
-    let col_y = mix(p[1], p[3], uv.x);
-    let col = mix(col_x, col_y, uv.y);
-    return col;
-  }
-
-  fn bilinearInterpolation2(uv: vec2f, p: mat4x2f) -> vec2f {
-    let col_x = mix(p[0], p[2], uv.x);
-    let col_y = mix(p[1], p[3], uv.x);
-    let col = mix(col_x, col_y, uv.y);
-    return col;
-  }
-
-  fn bilinearInterpolation3(uv: vec2f, p: mat4x3f) -> vec3f {
-    let col_x = mix(p[0], p[2], uv.x);
-    let col_y = mix(p[1], p[3], uv.x);
-    let col = mix(col_x, col_y, uv.y);
-    return col;
-  }
-
-  fn bilinearInterpolation4(uv: vec2f, p: mat4x4f) -> vec4f {
-    let col_x = mix(p[0], p[2], uv.x);
-    let col_y = mix(p[1], p[3], uv.x);
-    let col = mix(col_x, col_y, uv.y);
-    return col;
-  }
-`;
-
-const imageSampler = /* wgsl */ `
-  fn imageIdx(uv: vec2u) -> u32 {
-    let x = clamp(uv.x, 0u, viewport.x - 1u);
-    let y = clamp(uv.y, 0u, viewport.y - 1u);
-    return x + y * viewport.x + layer * viewport.x * viewport.y;
-  }
-
-  fn sampleImage4(uv: vec2f, buffer: ptr<storage, array<Geometry>, read_write>) -> vec4f {
-    let uv_u = vec2u(floor(uv));
-    let uv_f = fract(uv);
-    var depths = max(vec4f(
-      (*buffer)[geometryIdx(uv_u)].depth,
-      (*buffer)[geometryIdx(uv_u + vec2u(1, 0))].depth,
-      (*buffer)[geometryIdx(uv_u + vec2u(0, 1))].depth,
-      (*buffer)[geometryIdx(uv_u + vec2u(1, 1))].depth,
-    ), vec4f(1e-8));
-    depths = 1 / depths;
-
-    let m = mat4x4f(
-      textureLoad(prevImageTexture, uv_u, layer) * depths[0],
-      textureLoad(prevImageTexture, uv_u + vec2u(1, 0), layer) * depths[1],
-      textureLoad(prevImageTexture, uv_u + vec2u(0, 1), layer) * depths[2],
-      textureLoad(prevImageTexture, uv_u + vec2u(1, 1), layer) * depths[3],
-    );
-    let depth = 1 / bilinearInterpolation(uv_f, depths);
-    let value = bilinearInterpolation4(uv_f, m) * depth;
-    return value;
-  }
-`;
-
-const geometrySampler = () => /* wgsl */ `
-  fn geometryIdx(uv: vec2u) -> u32 {
-    let x = clamp(uv.x, 0u, viewport.x - 1u);
-    let y = clamp(uv.y, 0u, viewport.y - 1u);
-    return x + y * viewport.x + layer * viewport.x * viewport.y;
-  }
-
-  fn sampleGeometryAll(uv: vec2f, buffer: ptr<storage, array<Geometry>, read_write>) -> Geometry {
-    let uv_u = vec2u(floor(uv));
-    let uv_f = fract(uv);
-    let closest_uv = round(uv);
-    
-    let closest = (*buffer)[geometryIdx(vec2u(closest_uv))];
-    var result: Geometry;
-    let depths = vec4f(
-      1 / (*buffer)[geometryIdx(uv_u)].depth,
-      1 / (*buffer)[geometryIdx(uv_u + vec2u(1, 0))].depth,
-      1 / (*buffer)[geometryIdx(uv_u + vec2u(0, 1))].depth,
-      1 / (*buffer)[geometryIdx(uv_u + vec2u(1, 1))].depth,
-    );
-    let positions = mat4x3f(
-      (*buffer)[geometryIdx(uv_u)].position * depths[0],
-      (*buffer)[geometryIdx(uv_u + vec2u(1, 0))].position * depths[1],
-      (*buffer)[geometryIdx(uv_u + vec2u(0, 1))].position * depths[2],
-      (*buffer)[geometryIdx(uv_u + vec2u(1, 1))].position * depths[3],
-    );
-    result.depth = 1 / bilinearInterpolation(uv_f, depths);
-    result.position = bilinearInterpolation3(uv_f, positions) * result.depth;
-    result.faceIdx = closest.faceIdx;
-    result.objectIdx = closest.objectIdx;
-    return result;
-  }
-
-  fn sampleGeometryAllWithId(uv: vec2f, buffer: ptr<storage, array<Geometry>, read_write>, faceIdx: u32, objectIdx: u32) -> Geometry {
-    let uv_u = vec2u(floor(uv));
-    let uv_f = fract(uv);
-    
-    var result: Geometry;
-    
-    let p1 = buffer[geometryIdx(uv_u)];
-    let p2 = buffer[geometryIdx(uv_u + vec2u(1, 0))];
-    let p3 = buffer[geometryIdx(uv_u + vec2u(0, 1))];
-    let p4 = buffer[geometryIdx(uv_u + vec2u(1, 1))];
-    
-    var p = vec4(0.);
-    var n = 0u;
-    if objectIdx == p1.objectIdx {
-      var w = 1.;
-      if faceIdx == p1.faceIdx {
-        w = 2.;
-      }
-
-      p += vec4(p1.position, 1) * w * (1 - uv_f.x) * (1 - uv_f.y);
-      n++;
-    }
-    if objectIdx == p2.objectIdx {
-      var w = 1.;
-      if faceIdx == p2.faceIdx {
-        w = 2.;
-      }
-      
-      p += vec4(p1.position, 1) * w * (uv_f.x) * (1 - uv_f.y);
-      n++;
-    }
-    if objectIdx == p3.objectIdx {
-      var w = 1.;
-      if faceIdx == p3.faceIdx {
-        w = 2.;
-      }
-      
-      p += vec4(p1.position, 1) * w * (1 - uv_f.x) * (uv_f.y);
-      n++;
-    }
-    if objectIdx == p4.objectIdx {
-      var w = 1.;
-      if faceIdx == p4.faceIdx {
-        w = 2.;
-      }
-      
-      p += vec4(p1.position, 1) * w * (uv_f.x) * (uv_f.y);
-      n++;
-    }
-
-    if n > 1 {
-      result.position = p.xyz / p.w;
-      result.faceIdx = faceIdx;
-      result.objectIdx = objectIdx;
-    } else {
-      result = sampleGeometryAll(uv, buffer);
-    }
-
-    return result;
-  }
-`;
-
-const matInv = /* wgsl */ `
-  fn inverse(m: mat4x4f) -> mat4x4f {
-    let a00 = m[0][0]; let a01 = m[0][1]; let a02 = m[0][2]; let a03 = m[0][3];
-    let a10 = m[1][0]; let a11 = m[1][1]; let a12 = m[1][2]; let a13 = m[1][3];
-    let a20 = m[2][0]; let a21 = m[2][1]; let a22 = m[2][2]; let a23 = m[2][3];
-    let a30 = m[3][0]; let a31 = m[3][1]; let a32 = m[3][2]; let a33 = m[3][3];
-
-    let b00 = a00 * a11 - a01 * a10;
-    let b01 = a00 * a12 - a02 * a10;
-    let b02 = a00 * a13 - a03 * a10;
-    let b03 = a01 * a12 - a02 * a11;
-    let b04 = a01 * a13 - a03 * a11;
-    let b05 = a02 * a13 - a03 * a12;
-    let b06 = a20 * a31 - a21 * a30;
-    let b07 = a20 * a32 - a22 * a30;
-    let b08 = a20 * a33 - a23 * a30;
-    let b09 = a21 * a32 - a22 * a31;
-    let b10 = a21 * a33 - a23 * a31;
-    let b11 = a22 * a33 - a23 * a32;
-
-    let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
-
-    return mat4x4f(
-        a11 * b11 - a12 * b10 + a13 * b09,
-        a02 * b10 - a01 * b11 - a03 * b09,
-        a31 * b05 - a32 * b04 + a33 * b03,
-        a22 * b04 - a21 * b05 - a23 * b03,
-        a12 * b08 - a10 * b11 - a13 * b07,
-        a00 * b11 - a02 * b08 + a03 * b07,
-        a32 * b02 - a30 * b05 - a33 * b01,
-        a20 * b05 - a22 * b02 + a23 * b01,
-        a10 * b10 - a11 * b08 + a13 * b06,
-        a01 * b08 - a00 * b10 - a03 * b06,
-        a30 * b04 - a31 * b02 + a33 * b00,
-        a21 * b02 - a20 * b04 - a23 * b00,
-        a11 * b07 - a10 * b09 - a12 * b06,
-        a00 * b09 - a01 * b07 + a02 * b06,
-        a31 * b01 - a30 * b03 - a32 * b00,
-        a20 * b03 - a21 * b01 + a22 * b00) * (1 / det);
-  }
-
-  // not working
-  fn inverse3(m: mat3x3f) -> mat3x3f {
-    let a00 = m[0][0]; let a01 = m[0][1]; let a02 = m[0][2]; let a03 = 0.;
-    let a10 = m[1][0]; let a11 = m[1][1]; let a12 = m[1][2]; let a13 = 0.;
-    let a20 = m[2][0]; let a21 = m[2][1]; let a22 = m[2][2]; let a23 = 0.;
-    let a30 = 0.; let a31 = 0.; let a32 = 0.; let a33 = 1.;
-
-    let b00 = a00 * a11 - a01 * a10;
-    let b01 = a00 * a12 - a02 * a10;
-    let b02 = a00 * a13 - a03 * a10;
-    let b03 = a01 * a12 - a02 * a11;
-    let b04 = a01 * a13 - a03 * a11;
-    let b05 = a02 * a13 - a03 * a12;
-    let b06 = a20 * a31 - a21 * a30;
-    let b07 = a20 * a32 - a22 * a30;
-    let b08 = a20 * a33 - a23 * a30;
-    let b09 = a21 * a32 - a22 * a31;
-    let b10 = a21 * a33 - a23 * a31;
-    let b11 = a22 * a33 - a23 * a32;
-
-    let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
-
-    return mat3x3f(
-        a11 * b11 - a12 * b10 + a13 * b09,
-        a02 * b10 - a01 * b11 - a03 * b09,
-        a31 * b05 - a32 * b04 + a33 * b03,
-        // a22 * b04 - a21 * b05 - a23 * b03,
-        a12 * b08 - a10 * b11 - a13 * b07,
-        a00 * b11 - a02 * b08 + a03 * b07,
-        a32 * b02 - a30 * b05 - a33 * b01,
-        // a20 * b05 - a22 * b02 + a23 * b01,
-        a10 * b10 - a11 * b08 + a13 * b06,
-        a01 * b08 - a00 * b10 - a03 * b06,
-        a30 * b04 - a31 * b02 + a33 * b00,
-        // a21 * b02 - a20 * b04 - a23 * b00,
-        // a11 * b07 - a10 * b09 - a12 * b06,
-        // a00 * b09 - a01 * b07 + a02 * b06,
-        // a31 * b01 - a30 * b03 - a32 * b00,
-        /* a20 * b03 - a21 * b01 + a22 * b00 */) * (1 / det);
-  }
-`;
-
-const COMPUTE_WORKGROUP_SIZE_X = 16;
-const COMPUTE_WORKGROUP_SIZE_Y = 16;
-const computePipeline = reactiveComputePipeline({
-  shader: (x) => /* wgsl */ `
-    enable subgroups;
+  );
+  const computePipeline = reactiveComputePipeline({
+    shader: (x) => /* wgsl */ `
 
     ${x.bindStorageTexture('imageTexture', 'write-only', imageTextureArray(), true)}
     ${x.bindStorageTexture('prevImageTexture', 'read-only', prevImageTextureArray(), true)}
@@ -1257,14 +755,19 @@ const computePipeline = reactiveComputePipeline({
     ${x.bindVarBuffer('read-only-storage', 'bvhFaces: array<u32>', bvhFacesBuffer)}
 
     ${x.bindVarBuffer('uniform', 'seed: u32', seedUniformBuffer)}
-    ${x.bindVarBuffer('uniform', 'counter: u32', counterUniformBuffer)}
     ${x.bindVarBuffer('uniform', 'jitter: vec2f', jitterBuffer)}
     ${x.bindVarBuffer('uniform', 'prevJitter: vec2f', prevJitterBuffer)}
 
     ${x.bindSampler('textureSampler', 'non-filtering', sampler)}
+    ${x.bindTexture('materialTextures', 'float', sceneGPU.materialTexture, true)}
+    ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
+    struct FrameParameters {counter:u32,padding:u32,offset:vec2u}
+    ${x.bindGroup()}
+    ${x.bindVarBuffer('uniform', 'frame:FrameParameters', frameTiles().buffer, { size: 16, dynamic: true })}
+    var<private> counter:u32;
 
-    const _reproject = ${store.reprojection.rate > 0};
-    const viewport = vec2u(${store.view[0]}, ${store.view[1]});
+    const _reproject = ${store.reprojection.rate > 0 && store.projectionType === 2};
+    const viewport = vec2u(${runtime.view[0]}, ${runtime.view[1]});
     const viewportf = vec2f(viewport);
     const aspect = viewportf.y / viewportf.x;
     const viewportN = viewportf / viewportf.x; // viewport normalized
@@ -1272,55 +775,42 @@ const computePipeline = reactiveComputePipeline({
     ${double}
     ${skyboxModule(x)}
     ${tonemapping}
-    ${filtering()}
+    ${filtering(store)}
     ${rng}
     ${intervals}
-    ${bvh()}
+    ${bvh(sceneGPU.tlasOffset)}
     ${structs}
     ${rayIntersect}
     ${scene()}
-    ${face()}
-    ${raygen()}
-    ${reproject()}
-    ${computeColor()}
-    ${bilinearInterpolation}
-    ${imageSampler}
-    ${geometrySampler()}
-    ${matInv}
-    ${derivatives()}
+    ${face(store)}
+    ${materialWGSL}
+    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount)}
+    ${raygen(store)}
+    ${reproject(store)}
+    ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
+    ${geometrySampling}
     ${utils}
 
     var<private> layer: u32;
-    var<private> quadIdx: u32;
-    var<private> quad: array<u32, 4>;
-    var<private> quadNeighborXIdx: u32;
-    var<private> quadNeighborYIdx: u32;
-
     @compute @workgroup_size(${COMPUTE_WORKGROUP_SIZE_X}, ${COMPUTE_WORKGROUP_SIZE_Y})
     fn main(
       @builtin(global_invocation_id) globalInvocationId: vec3<u32>, 
       @builtin(local_invocation_index) localInvocationIndex: u32
     ) {
-      let upos = globalInvocationId.xy;
+      counter=frame.counter;
+      let upos = globalInvocationId.xy+frame.offset;
       layer = globalInvocationId.z;
       let idx = imageIdx(upos);
-      quadIdx = localInvocationIndex % 4;
-      quad[0] = quadBroadcast(idx, 0);
-      quad[1] = quadBroadcast(idx, 1);
-      quad[2] = quadBroadcast(idx, 2);
-      quad[3] = quadBroadcast(idx, 3);
-      quadNeighborXIdx = quadSwapX(idx);
-      quadNeighborYIdx = quadSwapY(idx);
-      if (any(globalInvocationId.xy >= viewport)) {
+      if (any(upos >= viewport)) {
         return;
       }
 
       let fpos = vec2f(upos);
-      let pos = fpos;
+      let pos = fpos+vec2f(0.5);
 
       if ${store.reprojection.debug} {
         let ray = cameraRay(pos, viewMatrix);
-        let hitDist = pixelHitDist(idx, ray);
+        let hitDist = f32max;
         var hit: BVHIntersectionResult;
         hit = scene(ray, Interval(min_dist, hitDist));
 
@@ -1348,7 +838,7 @@ const computePipeline = reactiveComputePipeline({
       var color = vec4f(0);
 
       let ray = cameraRay(pos, viewMatrix);
-      let hitDist = pixelHitDist(idx, ray);
+      let hitDist = f32max;
       var hit: BVHIntersectionResult;
       color += vec4f(pixelColor(&hit, ray, hitDist), 1);
 
@@ -1360,7 +850,7 @@ const computePipeline = reactiveComputePipeline({
         geometryBuffer[idx].faceIdx = hit.faceIdx;
         geometryBuffer[idx].objectIdx = hit.objectIdx;
 
-        if _reproject {
+        if _reproject && counter > 0u {
           color += reprojectFullDirect(fpos, point, color).color;
         }
       } else {
@@ -1373,16 +863,16 @@ const computePipeline = reactiveComputePipeline({
       textureStore(imageTexture, upos, layer, color);
     }
   `,
-});
+  });
 
-const { canTimestamp, querySet, submit } = getTimestampHandler((times) => {
-  setRenderGPUTime(Number(times[1] - times[0]));
-});
+  const { canTimestamp, querySet, submit } = getTimestampHandler((times) => {
+    setRenderGPUTime(Number(times[1] - times[0]));
+  });
 
-createEffect(() => {
-  const { pipeline: debugBVHPipeline, bindGroups: debugBVHBindGroup } =
-    renderPipeline({
-      vertexShader: (x) => /* wgsl */ `
+  createEffect(() => {
+    const { pipeline: debugBVHPipeline, bindGroups: debugBVHBindGroup } =
+      renderPipeline({
+        vertexShader: (x) => /* wgsl */ `
         ${structs}
   
         ${x.bindVarBuffer('read-only-storage', 'bvh: array<BoundingVolume>', bvhBuffer)}
@@ -1396,7 +886,7 @@ createEffect(() => {
           @builtin(vertex_index) vertexIndex: u32
         ) -> @builtin(position) vec4f {
           let lineInstanceIdx = instanceIndex % EDGES_PER_CUBE;
-          let aabbInstanceIdx = instanceIndex / EDGES_PER_CUBE;
+          let aabbInstanceIdx = instanceIndex / EDGES_PER_CUBE + ${sceneGPU.tlasOffset}u;
           let a = bvh[aabbInstanceIdx];
           let aMin = a.min;
           let aMax = a.max;
@@ -1458,7 +948,7 @@ createEffect(() => {
           return viewProjMatrix * vec4(pos, 1);
         }
         `,
-      fragmentShader: () => /* wgsl */ `
+        fragmentShader: () => /* wgsl */ `
         @fragment
         fn main() -> @location(0) vec4f {
           return vec4f(0.01);
@@ -1466,393 +956,683 @@ createEffect(() => {
           // return vec4f(1);
         }
       `,
-      fragmentPresentationFormatTarget: {
-        blend: {
-          color: {
-            operation: 'add',
-            srcFactor: 'one',
-            dstFactor: 'one-minus-src-alpha',
-          },
-          alpha: {
-            operation: 'add',
-            srcFactor: 'one',
-            dstFactor: 'one-minus-src-alpha',
+        fragmentPresentationFormatTarget: {
+          blend: {
+            color: {
+              operation: 'add',
+              srcFactor: 'one',
+              dstFactor: 'one-minus-src-alpha',
+            },
+            alpha: {
+              operation: 'add',
+              srcFactor: 'one',
+              dstFactor: 'one-minus-src-alpha',
+            },
           },
         },
-      },
-      primitive: {
-        topology: 'line-list',
-      },
-    });
+        primitive: {
+          topology: 'line-list',
+        },
+      });
 
-  setDebugBVHRenderBundle(
-    renderBundlePass({}, (renderPass) => {
-      renderPass.setPipeline(debugBVHPipeline);
-      debugBVHBindGroup.forEach((bindGroup, i) =>
-        renderPass.setBindGroup(i, bindGroup)
-      );
-      renderPass.draw(2, bvhCount * 12);
-    })
-  );
-});
-
-const geometryPass = reactiveRenderPipeline({
-  vertexShader: (x) => /* wgsl */ `
-    ${structs}
-
-    ${x.bindVarBuffer('uniform', 'viewProjMatrix: mat4x4f', viewProjBuffer)}
-    ${x.bindVarBuffer('read-only-storage', 'models: array<Model>', modelsBuffer)}
-
-    fn getModelIdx(faceIdx: u32) -> u32 {
-      // binary search
-      var left: u32 = 0;
-      var right: u32 = arrayLength(&models);
-      while (left < right) {
-        let mid = (left + right) / 2u;
-        let midFaceIdx = models[mid].faces.offset;
-        if (faceIdx < midFaceIdx) {
-          right = mid;
-        } else {
-          left = mid;
-        }
-      }
-      return left;
-    }
-
-    struct VertexInput {
-      @location(0) p: vec3f,
-      @builtin(instance_index) instanceId: u32,
-      @builtin(vertex_index) vertexId: u32,
-    }
-
-    struct VertexOutput {
-      @builtin(position) out: vec4f,
-      @location(0) worldPosition: vec3f,
-      @location(1) clipCoordinates: vec4f,
-      @location(2) barycintric: vec2f,
-      // @interpolate(flat) @location(2) id: vec3u, // instanceIdx, modelIdx, faceIdx
-      @interpolate(flat) @location(3) faceIdx: u32, 
-      // @location(3) normal: vec3f,
-    }
-
-    const vertexBarycentrics = array<vec2f, 3>(
-      vec2f(0, 0),
-      vec2f(1, 0),
-      vec2f(0, 1),
+    setDebugBVHRenderBundle(
+      renderBundlePass({}, (renderPass) => {
+        renderPass.setPipeline(debugBVHPipeline);
+        debugBVHBindGroup.forEach((bindGroup, i) =>
+          renderPass.setBindGroup(i, bindGroup)
+        );
+        renderPass.draw(2, (bvhCount - sceneGPU.tlasOffset) * 12);
+      })
     );
+  });
 
-    @vertex
-    fn main(vertex: VertexInput) -> VertexOutput {
-      let clipCoordinates = viewProjMatrix * vec4(vertex.p, 1);
-      let ndc = clipCoordinates.xyz / clipCoordinates.w;
-      let faceIdx = vertex.vertexId / 3;
-      let barycentric = vertexBarycentrics[vertex.vertexId % 3];
-      // let id = vec3u(vertex.instanceId, getModelIdx(faceIdx), faceIdx);
-      var coordinates = vec4f(ndc, 1);
-
-      if ${store.blitView != BlitView.Image} {
-        let z = ndc.z * 2 - 1;
-        let zxy = (ndc.xy + 1) / 2;
-        coordinates = vec4f(z, ndc.y, 1 - zxy.x, 1);
-        coordinates = vec4f(-z, ndc.y, zxy.x, 1);
-        coordinates = vec4f(ndc.x, z, 1 - zxy.y, 1);
-        coordinates = vec4f(ndc.x, -z, zxy.y, 1);
-      }
-
-      return VertexOutput(
-        coordinates * clipCoordinates.w,
-        vertex.p,
-        clipCoordinates,
-        barycentric,
-        // id
-        faceIdx
-      );
-    }
-  `,
-  fragmentShader: (x) => /* wgsl */ `
-    // enable primitive_index;
-    const viewport = vec2u(${store.view[0]}, ${store.view[1]});
-    const viewportf = vec2f(viewport);
-    const far = ${store.far};
-    const near = ${store.near};
-
-    struct FragmentInput {
-      @builtin(front_facing) is_front: bool,
-      @builtin(position) fragmentPosition: vec4f,
-      @location(0) worldPosition: vec3f,
-      // @location(1) clipCoordinates: vec4f, // normalized device coordinates
-      // @interpolate(flat) @location(2) id: vec3u, // instanceIdx, modelIdx, faceIdx
-      @interpolate(flat) @location(3) faceIdx: u32,
-      // @builtin(primitive_index) faceIdx: u32;
-    }
-
-    struct FragmentOutput {
-      @builtin(frag_depth) depth: f32,
-      @location(0) color: vec4f,
-      // @location(1) id: vec3u, // instanceIdx, modelIdx, faceIdx
-      @location(1) faceIdx: vec4u,
-    }
-
-    @fragment
-    fn main(input: FragmentInput) -> FragmentOutput {
-      return FragmentOutput(
-        input.fragmentPosition.z,
-        vec4f(input.worldPosition*2, 1),
-        // input.id
-        vec4u(input.faceIdx)
-      );
-    }
-  `,
-
-  fragment: {
-    targets: [
-      { format: context.getCurrentTexture().format },
-      { format: currentGeometryData().objectIdTexture.format },
-    ],
-  },
-  vertex: {
-    buffers: [
-      {
-        arrayStride: 4 * Float32Array.BYTES_PER_ELEMENT, // 3 floats
-        attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x3' }, // position
-        ],
-      },
-    ],
-  },
-  primitive: {
-    topology: 'triangle-list',
-  },
-  depthStencil: {
-    depthWriteEnabled: true,
-    depthCompare: 'less',
-    format: depthTexture().format,
-  },
-});
-
-// TODO: culling?
-const outVerticesBuffer = createStorageBuffer(
-  verticesBuffer.size,
-  'Out Vertices Buffer',
-  GPUBufferUsage.VERTEX
-);
-const projectGeometryComputePipeline = reactiveComputePipeline({
-  shader: (x) =>
-    projectGeometryWGSL(`
+  // TODO: culling?
+  const projectionGroupsX = Math.min(
+    device.limits.maxComputeWorkgroupsPerDimension,
+    Math.ceil(verticesCount / PROJECT_GEOMETRY_WORKGROUP_SIZE)
+  );
+  const projectionRowWidth =
+    projectionGroupsX * PROJECT_GEOMETRY_WORKGROUP_SIZE;
+  const projectionGroupsY = Math.ceil(verticesCount / projectionRowWidth);
+  // Primary/peeled ray hits are traced directly. Raster bins are only consumed by the Depth bins diagnostic.
+  // Do not expand ten million instanced triangles into a second ~1 GiB buffer for ordinary rendering.
+  const needsDepthBins = () => store.blitView === BlitView.DepthBins;
+  const outVertices = createMemo<GPUBuffer>((previous) => {
+    previous?.destroy();
+    return createStorageBuffer(
+      needsDepthBins() ? verticesCount * 32 : 32,
+      'Out Vertices Buffer',
+      GPUBufferUsage.VERTEX
+    );
+  });
+  onCleanup(() => outVertices().destroy());
+  const projectGeometryComputePipeline = reactiveComputePipeline({
+    shader: (x) =>
+      projectGeometryWGSL(
+        `
       ${x.bindVarBuffer('read-only-storage', 'vertices: array<vec3f>', verticesBuffer)}
-      ${x.bindVarBuffer('storage', 'outVertices: array<vec4f>', outVerticesBuffer)}
+      ${x.bindVarBuffer('storage', 'outVertices: array<ProjectedVertex>', outVertices())}
       ${x.bindVarBuffer('uniform', 'viewProjMatrix: mat4x4f', viewProjBuffer)}
-    `),
-});
+      ${structs}
+      ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', modelsBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'uvs:array<vec2f>', uvsBuffer)}
+      const projectedCount=${verticesCount}u;
+    `,
+        true,
+        projectionRowWidth
+      ),
+  });
 
-const depthBinPass = reactiveRenderPipeline({
-  vertexShader: () => depthBinVertexWGSL,
-  fragmentShader: (x) =>
-    depthBinFragmentWGSL(
-      store.gBuffer.layers,
-      `
+  const depthBinPass = reactiveRenderPipeline({
+    vertexShader:
+      () => `struct VertexOutput{@builtin(position) position:vec4f,@location(0) uv:vec2f,@location(1) @interpolate(flat) material:u32}
+ @vertex fn main(@location(0) position:vec4f,@location(1) uv:vec2f,@location(2) material:u32)->VertexOutput{return VertexOutput(position,uv,material);}`,
+    fragmentShader: (x) =>
+      depthBinFragmentWGSL(
+        store.gBuffer.layers,
+        `
+        ${structs}
+        ${textureSamplingWGSL}
+        ${x.bindVarBuffer('read-only-storage', 'materials:array<Material>', materialsBuffer)}
+        ${x.bindTexture('materialTextures', 'float', sceneGPU.materialTexture, true)}
+        ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
         ${x.bindTexture('prevDepthTexture', 'unfilterable-float', depthPeelingData().prevDepth, true)}
         ${x.bindTexture('prevCountTexture', 'unfilterable-float', depthPeelingData().prevCount, true)}
       `,
-      DEPTH_PEELING_EPSILON
-    ),
+        DEPTH_PEELING_EPSILON,
+        true
+      ),
 
-  fragment: {
-    targets: Iterator.natural(store.gBuffer.layers)
-      .map<GPUColorTargetState[]>(() => [
-        {
-          format: 'r32float',
-          blend: {
-            color: { operation: 'min', srcFactor: 'one', dstFactor: 'one' },
-            alpha: { operation: 'min', srcFactor: 'one', dstFactor: 'one' },
+    fragment: {
+      targets: Iterator.natural(store.gBuffer.layers)
+        .map<GPUColorTargetState[]>(() => [
+          {
+            format: 'r32float',
+            blend: {
+              color: { operation: 'min', srcFactor: 'one', dstFactor: 'one' },
+              alpha: { operation: 'min', srcFactor: 'one', dstFactor: 'one' },
+            },
           },
-        },
-        {
-          format: 'r32float',
-          blend: {
-            color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
-            alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+          {
+            format: 'r32float',
+            blend: {
+              color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+              alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+            },
           },
-        },
-      ])
-      .flat(),
-  },
-  vertex: {
-    buffers: [
-      {
-        arrayStride: 4 * Float32Array.BYTES_PER_ELEMENT,
-        attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-      },
-    ],
-  },
-  primitive: {
-    topology: 'triangle-list',
-  },
-});
-
-// TODO: generate this together with the render pass
-const rpd = (): GPURenderPassDescriptor => ({
-  colorAttachments: [
-    {
-      view: context.getCurrentTexture().createView(),
-      clearValue: [0, 0, 0, 0],
-      loadOp: 'clear',
-      storeOp: 'store',
+        ])
+        .flat(),
     },
-    {
-      view: currentGeometryData().objectIdTexture.createView(),
-      clearValue: [0, 0, 0, 0],
-      loadOp: 'clear',
-      storeOp: 'store',
-    },
-  ],
-  depthStencilAttachment: {
-    view: depthTexture().createView(),
-
-    depthClearValue: 1.0,
-    depthLoadOp: 'clear',
-    depthStoreOp: 'store',
-  },
-  ...(canTimestamp && {
-    timestampWrites: {
-      querySet,
-      beginningOfPassWriteIndex: 0,
-      endOfPassWriteIndex: 1,
-    },
-  }),
-});
-
-let frameCounter = 0;
-export async function renderFrame(now: number) {
-  const rate = store.reprojection.rate;
-  const updatePrev = store.reprojection.debug
-    ? rate === 0 || frameCounter % rate === 0
-    : rate === 0 || frameCounter % rate === 0 || store.counter !== 0;
-  frameCounter = (frameCounter + 1) % rate;
-  writeUint32Buffer(seedUniformBuffer, Math.random() * 0xffffffff);
-  writeUint32Buffer(counterUniformBuffer, store.counter);
-  incrementCounter();
-
-  if (updatePrev) {
-    const jitter = vec2.fromValues(Math.random() - 0.5, Math.random() - 0.5);
-    vec2.scale(jitter, jitter, store.jitterStrength);
-    writeVec2fBuffer(jitterBuffer, jitter);
-  }
-
-  const view = viewMatrix();
-
-  const encoder = device.createCommandEncoder();
-
-  computePass(encoder, {}, (computePass) => {
-    const [_computePipeline, computeBindGroups] =
-      projectGeometryComputePipeline();
-    computePass.setPipeline(_computePipeline);
-    computeBindGroups.forEach((bindGroup, i) =>
-      computePass.setBindGroup(i, bindGroup)
-    );
-    computePass.dispatchWorkgroups(
-      Math.ceil(verticesCount / PROJECT_GEOMETRY_WORKGROUP_SIZE)
-    );
-  });
-
-  resetDepthPeelingTextures(encoder);
-
-  for (const iteration of Iterator.natural(store.gBuffer.layers)) {
-    const textures = depthPeelingData();
-
-    const colorAttachments = Iterator.natural(store.gBuffer.layers)
-      .map<GPURenderPassColorAttachment[]>((layer) => [
+    vertex: {
+      buffers: [
         {
-          view: textures.currDepth.createView({
-            dimension: '2d',
-            baseArrayLayer: layer,
-            arrayLayerCount: 1,
-          }),
-          clearValue: [1, 0, 0, 0],
-          loadOp: 'clear',
-          storeOp: 'store',
-        },
-        {
-          view: textures.currCount.createView({
-            dimension: '2d',
-            baseArrayLayer: layer,
-            arrayLayerCount: 1,
-          }),
-          clearValue: [0, 0, 0, 0],
-          loadOp: 'clear',
-          storeOp: 'store',
-        },
-      ])
-      .flat();
-
-    const passDescriptor: GPURenderPassDescriptor = {
-      colorAttachments,
-      ...(canTimestamp &&
-        iteration === 0 && {
-          timestampWrites: {
-            querySet,
-            beginningOfPassWriteIndex: 0,
-            endOfPassWriteIndex: 1,
-          },
-        }),
-    };
-
-    renderPass(encoder, passDescriptor, (renderPass) => {
-      const [pipeline, bindGroups] = depthBinPass();
-      renderPass.setPipeline(pipeline);
-      bindGroups.forEach((bindGroup, i) =>
-        renderPass.setBindGroup(i, bindGroup)
-      );
-      renderPass.setVertexBuffer(0, outVerticesBuffer);
-      renderPass.setIndexBuffer(indicesBuffer, 'uint32');
-      renderPass.drawIndexed(facesCount * 3);
-    });
-
-    copyCurrentDepthPeelingToPrevious(encoder);
-  }
-  computePass(encoder, {}, (pass) => {
-    const [pipeline, bindGroups] = computePipeline();
-    pass.setPipeline(pipeline);
-    bindGroups.forEach((bindGroup, i) => pass.setBindGroup(i, bindGroup));
-    pass.dispatchWorkgroups(
-      Math.ceil(canvas.width / COMPUTE_WORKGROUP_SIZE_X),
-      Math.ceil(canvas.height / COMPUTE_WORKGROUP_SIZE_Y),
-      store.gBuffer.layers
-    );
-  });
-
-  renderPass(
-    encoder,
-    {
-      colorAttachments: [
-        {
-          view: context.getCurrentTexture().createView(),
-          clearValue: [0, 0, 0, 1],
-          loadOp: 'clear',
-          storeOp: 'store',
+          arrayStride: 32,
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x4' },
+            { shaderLocation: 1, offset: 16, format: 'float32x2' },
+            { shaderLocation: 2, offset: 24, format: 'uint32' },
+          ],
         },
       ],
     },
-    (pass) => {
-      pass.executeBundles([blitRenderBundle()]);
-      if (store.debugBVH) {
-        pass.executeBundles([debugBVHRenderBundle()]);
-      }
-    }
-  );
-
-  if (updatePrev) {
-    encoder.copyBufferToBuffer(jitterBuffer, prevJitterBuffer);
-    incrementHistoryIndex();
-  }
-
-  await submit(encoder, () => {
-    device.queue.submit([encoder.finish()]);
+    primitive: {
+      topology: 'triangle-list',
+    },
   });
 
-  await device.queue.onSubmittedWorkDone();
-  setRenderJSTime(performance.now() - now);
-  if (updatePrev) {
-    setPrevView(view);
+  let frameCounter = 0;
+  async function renderFrame(
+    now: number,
+    capture = false
+  ): Promise<CapturedFrame | void> {
+    setEnabled(true);
+    await environmentPromise;
+    if (disposed || !gpu.isCurrent) return;
+    const rate = store.reprojection.rate;
+    const updatePrev = store.reprojection.debug
+      ? rate === 0 || frameCounter % rate === 0
+      : rate === 0 || frameCounter % rate === 0 || runtime.counter !== 0;
+    frameCounter = (frameCounter + 1) % Math.max(1, rate);
+    writeUint32Buffer(
+      seedUniformBuffer,
+      store.randomSeed
+        ? (store.randomSeed + Math.imul(runtime.counter, 747796405)) >>> 0
+        : Math.random() * 0xffffffff
+    );
+    const tiles = frameTiles();
+    for (let tile = 0; tile < tiles.count; tile++)
+      tiles.data[(tile * tiles.stride) / 4] = runtime.counter;
+    gpu.writeBuffer(tiles.buffer, 0, tiles.data);
+    incrementCounter();
+
+    if (updatePrev) {
+      const random = (salt: number) => {
+        if (!store.randomSeed) return Math.random();
+        let n = (store.randomSeed + Math.imul(runtime.counter, salt)) | 0;
+        n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+        n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+        return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+      };
+      const jitter = vec2.fromValues(
+        random(747796405) - 0.5,
+        random(2891336453) - 0.5
+      );
+      vec2.scale(jitter, jitter, store.jitterStrength);
+      writeVec2fBuffer(jitterBuffer, jitter);
+    }
+
+    const view = viewMatrix();
+
+    let encoder = device.createCommandEncoder();
+    const stageDiagnostics =
+      import.meta.env.DEV &&
+      new URLSearchParams(location.search).has('gpu-stages');
+    const submitIntermediate = async () => {
+      device.queue.submit([encoder.finish()]);
+      await device.queue.onSubmittedWorkDone();
+      if (gpu.lostReason)
+        throw new Error(
+          'GPU device lost: ' +
+            gpu.lostReason +
+            ' Reduce resolution or select Reduced preview, then reload the renderer.'
+        );
+      encoder = device.createCommandEncoder();
+    };
+    const finishStage = async (label: string) => {
+      if (!stageDiagnostics) return;
+      console.log('[capture] Submitting ' + label);
+      await submitIntermediate();
+      console.log('[capture] Completed ' + label);
+    };
+
+    if (needsDepthBins()) {
+      computePass(
+        encoder,
+        canTimestamp
+          ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
+          : {},
+        (computePass) => {
+          const [_computePipeline, computeBindGroups] =
+            projectGeometryComputePipeline();
+          computePass.setPipeline(_computePipeline);
+          computeBindGroups.forEach((bindGroup, i) =>
+            computePass.setBindGroup(i, bindGroup)
+          );
+          computePass.dispatchWorkgroups(projectionGroupsX, projectionGroupsY);
+        }
+      );
+
+      await finishStage('projection');
+      resetDepthPeelingTextures(encoder);
+
+      for (let iteration = 0; iteration < store.gBuffer.layers; iteration++) {
+        const textures = depthPeelingData();
+
+        const colorAttachments = Iterator.natural(store.gBuffer.layers)
+          .map<GPURenderPassColorAttachment[]>((layer) => [
+            {
+              view: textures.currDepth.createView({
+                dimension: '2d',
+                baseArrayLayer: layer,
+                arrayLayerCount: 1,
+              }),
+              clearValue: [1, 0, 0, 0],
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+            {
+              view: textures.currCount.createView({
+                dimension: '2d',
+                baseArrayLayer: layer,
+                arrayLayerCount: 1,
+              }),
+              clearValue: [0, 0, 0, 0],
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ])
+          .flat();
+
+        const passDescriptor: GPURenderPassDescriptor = {
+          colorAttachments,
+        };
+
+        renderPass(encoder, passDescriptor, (renderPass) => {
+          const [pipeline, bindGroups] = depthBinPass();
+          renderPass.setPipeline(pipeline);
+          bindGroups.forEach((bindGroup, i) =>
+            renderPass.setBindGroup(i, bindGroup)
+          );
+          renderPass.setVertexBuffer(0, outVertices());
+          renderPass.draw(facesCount * 3);
+        });
+
+        copyCurrentDepthPeelingToPrevious(encoder);
+      }
+    }
+    await finishStage('depth peeling');
+    // Large ray workloads need queue fences between tiles to avoid Windows' GPU watchdog.
+    const [rayPipeline, rayBindings] = computePipeline();
+    const batchSize = boundedSubmissions ? 1 : tiles.count;
+    for (let first = 0; first < tiles.count; first += batchSize) {
+      computePass(
+        encoder,
+        canTimestamp && !needsDepthBins() && first === 0
+          ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
+          : {},
+        (pass) => {
+          pass.setPipeline(rayPipeline);
+          pass.setBindGroup(0, rayBindings[0]);
+          for (
+            let tile = first;
+            tile < Math.min(first + batchSize, tiles.count);
+            tile++
+          ) {
+            pass.setBindGroup(1, rayBindings[1], [tile * tiles.stride]);
+            pass.dispatchWorkgroups(
+              TILE_GROUPS,
+              TILE_GROUPS,
+              store.gBuffer.layers
+            );
+          }
+        }
+      );
+      if (boundedSubmissions) {
+        await submitIntermediate();
+        if (disposed || !gpu.isCurrent) return;
+        if (stageDiagnostics && first % 8 === 0)
+          console.log('[capture] Ray tile ' + (first + 1) + '/' + tiles.count);
+      }
+    }
+
+    await finishStage('path tracing');
+    if (disposed || !gpu.isCurrent) return;
+    const presentation = context.getCurrentTexture();
+    renderPass(
+      encoder,
+      {
+        ...(canTimestamp
+          ? { timestampWrites: { querySet, endOfPassWriteIndex: 1 } }
+          : {}),
+        colorAttachments: [
+          {
+            view: presentation.createView(),
+            clearValue: [0, 0, 0, 1],
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
+        ],
+      },
+      (pass) => {
+        pass.executeBundles([blitRenderBundle()]);
+        if (store.debugBVH) {
+          pass.executeBundles([debugBVHRenderBundle()]);
+        }
+      }
+    );
+
+    if (updatePrev) {
+      encoder.copyBufferToBuffer(jitterBuffer, prevJitterBuffer);
+      incrementHistoryIndex();
+    }
+
+    const bytesPerRow = Math.ceil((canvas.width * 4) / 256) * 256;
+    const readback = capture
+      ? device.createBuffer({
+          size: bytesPerRow * canvas.height,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        })
+      : undefined;
+    if (readback)
+      encoder.copyTextureToBuffer(
+        { texture: presentation },
+        { buffer: readback, bytesPerRow },
+        [canvas.width, canvas.height, 1]
+      );
+    await submit(encoder, () => {
+      device.queue.submit([encoder.finish()]);
+    });
+
+    await device.queue.onSubmittedWorkDone();
+    setRenderJSTime(performance.now() - now);
+    if (updatePrev) {
+      setPrevView(view);
+    }
+    if (readback) {
+      try {
+        await readback.mapAsync(GPUMapMode.READ);
+        const source = new Uint8Array(readback.getMappedRange()),
+          pixels = new Uint8Array(canvas.width * canvas.height * 4);
+        for (let y = 0; y < canvas.height; y++)
+          pixels.set(
+            source.subarray(
+              y * bytesPerRow,
+              y * bytesPerRow + canvas.width * 4
+            ),
+            y * canvas.width * 4
+          );
+        if (presentation.format.startsWith('bgra'))
+          for (let i = 0; i < pixels.length; i += 4) {
+            const r = pixels[i];
+            pixels[i] = pixels[i + 2];
+            pixels[i + 2] = r;
+          }
+        readback.unmap();
+        return { width: canvas.width, height: canvas.height, pixels };
+      } finally {
+        readback.destroy();
+      }
+    }
   }
+
+  return {
+    renderFrame,
+    resize,
+    whenReady: async () => {
+      setEnabled(true);
+      await environmentPromise;
+      if (environmentFailure) throw environmentFailure;
+    },
+  };
+}
+
+export type RenderScene = SceneAsset;
+export async function createRenderer(
+  canvas: HTMLCanvasElement,
+  state: AppState = appState
+) {
+  const context = canvas.getContext('webgpu');
+  if (!context)
+    throw new Error(
+      'WebGPU is unavailable. Use a browser with WebGPU support.'
+    );
+  const gpu = await createGPU(context);
+  const removeValidator = state.validateSettings((settings) =>
+    validateFrameSize(gpu, canvas, settings)
+  );
+  gpu.device.addEventListener('uncapturederror', (event) =>
+    state.setRuntime('error', event.error.message)
+  );
+  state.setRuntime({
+    gpuDescription: [
+      gpu.info.vendor,
+      gpu.info.architecture,
+      gpu.info.description,
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    timestampSupported: gpu.device.features.has('timestamp-query'),
+  });
+  let active:
+    | {
+        renderFrame: (
+          now: number,
+          capture?: boolean
+        ) => Promise<CapturedFrame | void>;
+        resize: () => void;
+        whenReady: () => Promise<void>;
+        dispose: () => void;
+        input: RenderScene;
+        updateGeometry: (deformed?: boolean) => void;
+        updateLights: () => void;
+      }
+    | undefined;
+  let accelerationRevision = state.runtime.accelerationRevision;
+  let textureRevision = state.runtime.textureRevision;
+  let stopped = false,
+    generation = 0;
+  let pending: Promise<unknown> = Promise.resolve();
+  let disposal: Promise<void> | undefined;
+  void gpu.device.lost.then((info) => {
+    if (!stopped) {
+      const message = 'GPU device lost (' + info.reason + '): ' + info.message;
+      state.setRuntime('error', message);
+      console.error(message);
+    }
+  });
+  const schedule = <T>(action: () => Promise<T>): Promise<T> => {
+    const result = pending.then(action);
+    pending = result.catch(() => {});
+    return result;
+  };
+  const loadScene = async (input: RenderScene) => {
+    const token = ++generation;
+    await gpu.device.queue.onSubmittedWorkDone();
+    const before = new Set(gpu.resources);
+    let disposeRoot = () => {};
+    let scopeOpen = false;
+    try {
+      gpu.device.pushErrorScope('validation');
+      scopeOpen = true;
+      const uploader = createSceneUploader(gpu);
+      state.setRuntime('loadingTitle', 'Uploading mesh and instance buffers…');
+      const geometry = await uploader.loadModelsToBuffers(
+        input.models,
+        input.materials
+      );
+      const materials = await uploader.loadMaterialsToBuffers(
+        input.materials,
+        input.lights
+      );
+      const materialTexture = await uploadTextures(
+        gpu,
+        input.textures,
+        state.store,
+        (message) => state.setRuntime('loadingTitle', message)
+      );
+      state.setRuntime(
+        'textureResolution',
+        input.textures?.length ? materialTexture.width : 0
+      );
+      if (stopped || token !== generation)
+        throw new Error('Scene loading was cancelled');
+      const pipeline = createRoot((dispose) => {
+        disposeRoot = dispose;
+        return createFramePipeline(gpu, canvas, context, state, {
+          ...geometry,
+          ...materials,
+          materialTexture,
+          environmentURL: input.environmentURL,
+        });
+      });
+      const owned = [...gpu.resources].filter((r) => !before.has(r));
+      const validation = await gpu.device.popErrorScope();
+      scopeOpen = false;
+      if (validation) throw new Error(validation.message);
+      if (input.cameras?.length) {
+        const camera = input.cameras[0];
+        state.setCamera(camera.position, camera.orientation);
+      }
+      const previous = active;
+      active = {
+        ...pipeline,
+        input,
+        updateGeometry: geometry.updateGeometry,
+        updateLights: materials.updateLights,
+        dispose() {
+          disposeRoot();
+          for (const r of owned) r.destroy();
+        },
+      };
+      previous?.dispose();
+      state.setRuntime(
+        'clips',
+        input.clips?.map((c) => ({
+          name: c.name,
+          duration: c.duration,
+          camera: c.camera,
+        })) ?? []
+      );
+      state.setRuntime('animation', {
+        clip: 0,
+        time: 0,
+        playing: false,
+        followCamera: input.clips?.[0]?.camera ?? false,
+        loop: true,
+        speed: 1,
+      });
+      accelerationRevision = state.runtime.accelerationRevision;
+      textureRevision = state.runtime.textureRevision;
+      state.resetCounter();
+      state.setRuntime('memoryBytes', gpu.memoryBytes);
+      state.setRuntime('loadingTitle', null);
+    } catch (error) {
+      if (scopeOpen) await gpu.device.popErrorScope();
+      disposeRoot();
+      for (const r of gpu.resources) if (!before.has(r)) r.destroy();
+      state.setRuntime('loadingTitle', null);
+      throw error;
+    }
+  };
+  return {
+    get debugGPU() {
+      return import.meta.env.DEV ? gpu : undefined;
+    },
+    loadScene: (input: RenderScene) => schedule(() => loadScene(input)),
+    unloadScene: () =>
+      schedule(async () => {
+        try {
+          await gpu.device.queue.onSubmittedWorkDone();
+        } catch {
+          /* A lost device still needs its CPU scopes and resources released. */
+        }
+        active?.dispose();
+        active = undefined;
+        state.setRuntime({ clips: [], memoryBytes: gpu.memoryBytes });
+        state.setRuntime('animation', 'playing', false);
+        state.resetCounter();
+      }),
+    async readBuffer(label: string) {
+      return schedule(async () => {
+        const buffer = [...gpu.resources].find((r) => r.label === label) as
+          | GPUBuffer
+          | undefined;
+        if (!buffer) throw new Error('No buffer: ' + label);
+        const readback = gpu.device.createBuffer({
+          size: buffer.size,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+        const encoder = gpu.device.createCommandEncoder();
+        encoder.copyBufferToBuffer(buffer, readback);
+        gpu.device.queue.submit([encoder.finish()]);
+        await readback.mapAsync(GPUMapMode.READ);
+        const data = readback.getMappedRange().slice(0);
+        readback.unmap();
+        readback.destroy();
+        return data;
+      });
+    },
+    setSettings: state.setSettings,
+    whenReady: () =>
+      schedule(async () => {
+        await active?.whenReady();
+      }),
+    resize() {
+      void schedule(async () => {
+        try {
+          active?.resize();
+        } catch (error) {
+          state.setRuntime('error', String(error));
+        }
+      });
+    },
+    renderFrame(now: number, capture = false) {
+      return schedule(async () => {
+        if (stopped) return;
+        if (gpu.lostReason)
+          throw new Error(
+            'GPU device lost: ' +
+              gpu.lostReason +
+              ' Reload the renderer to recover.'
+          );
+        if (
+          active &&
+          state.runtime.accelerationRevision !== accelerationRevision
+        ) {
+          accelerationRevision = state.runtime.accelerationRevision;
+          const input = active.input;
+          for (const mesh of new Set(input.models.map((m) => m.source ?? m)))
+            mesh.bvh = facesBVH(
+              mesh.faces,
+              mesh.vertices,
+              [],
+              0,
+              state.store.bvh
+            );
+          await loadScene(input);
+        }
+        if (active && state.runtime.textureRevision !== textureRevision) {
+          textureRevision = state.runtime.textureRevision;
+          const input = active.input,
+            position = [...state.runtime.position],
+            orientation = [...state.runtime.orientation],
+            animation = { ...state.runtime.animation };
+          state.setRuntime('loadingTitle', 'Updating texture quality…');
+          try {
+            await loadScene(input);
+            state.setCamera(position, orientation);
+            state.setRuntime('animation', animation);
+          } finally {
+            state.setRuntime('loadingTitle', null);
+          }
+        }
+        if (active?.input.evaluate) {
+          const animation = state.runtime.animation;
+          const duration = state.runtime.clips[animation.clip]?.duration ?? 0;
+          if (animation.playing && duration > 0) {
+            let next =
+              animation.time + state.runtime.timings.dt * animation.speed;
+            if (animation.loop) next %= duration;
+            else if (next >= duration) {
+              next = duration;
+              state.setRuntime('animation', 'playing', false);
+            }
+            state.setRuntime('animation', 'time', next);
+          }
+          const changed = active.input.evaluate(
+            animation.clip,
+            state.runtime.animation.time,
+            animation.loop
+          );
+          if (changed) {
+            active.updateGeometry(changed === 'geometry');
+            active.updateLights();
+            state.resetCounter();
+            if (animation.followCamera && active.input.cameras?.length) {
+              const camera = active.input.cameras[0];
+              state.setCamera(camera.position, camera.orientation);
+            }
+          }
+        }
+        const releaseSettings = state.holdSettings();
+        try {
+          const result = await active?.renderFrame(now, capture);
+          state.setRuntime('memoryBytes', gpu.memoryBytes);
+          return result;
+        } finally {
+          releaseSettings();
+        }
+      });
+    },
+    get memoryBytes() {
+      return gpu.memoryBytes;
+    },
+    dispose() {
+      stopped = true;
+      generation++;
+      return (disposal ??= schedule(async () => {
+        try {
+          await gpu.device.queue.onSubmittedWorkDone();
+        } catch {
+          /* Release resources after device loss too. */
+        }
+        active?.dispose();
+        active = undefined;
+        removeValidator();
+        gpu.dispose();
+        state.setRuntime('memoryBytes', 0);
+      }));
+    },
+  };
 }

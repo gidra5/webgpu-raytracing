@@ -7,12 +7,7 @@ import {
   expect,
   it,
 } from 'vitest';
-import {
-  computePipeline,
-  createStorageBuffer,
-  createTexture,
-  getDevice,
-} from '../src/gpu';
+import { createGPU, type GPUContext } from '../src/gpu';
 
 const gpuSupported = typeof navigator !== 'undefined' && !!navigator.gpu;
 const describeIf = gpuSupported ? describe : describe.skip;
@@ -23,7 +18,11 @@ const textureCases = [
 ];
 
 describeIf('GPU texture binding builder', () => {
+  let gpu: GPUContext;
   let device: GPUDevice;
+  let computePipeline: GPUContext['computePipeline'];
+  let createStorageBuffer: GPUContext['createStorageBuffer'];
+  let createTexture: GPUContext['createTexture'];
   let context: GPUCanvasContext;
   let resources: (GPUTexture | GPUBuffer)[];
   const uncapturedErrors: string[] = [];
@@ -32,7 +31,8 @@ describeIf('GPU texture binding builder', () => {
     const canvas = document.createElement('canvas');
     context = canvas.getContext('webgpu')!;
     expect(context).toBeTruthy();
-    device = await getDevice(context);
+    gpu = await createGPU(context);
+    ({ device, computePipeline, createStorageBuffer, createTexture } = gpu);
     device.addEventListener('uncapturederror', (event) => {
       uncapturedErrors.push(event.error.message);
     });
@@ -52,8 +52,7 @@ describeIf('GPU texture binding builder', () => {
   });
 
   afterAll(() => {
-    context?.unconfigure();
-    device?.destroy();
+    gpu?.dispose();
   });
 
   it.each(textureCases)(

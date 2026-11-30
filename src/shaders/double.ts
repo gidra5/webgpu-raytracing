@@ -164,7 +164,7 @@ export default /* wgsl */ `
     [4, 3],
     [4, 4],
   ]
-    .map((d, i) => {
+    .map((d) => {
       const type = `mat${d[0]}x${d[1]}f`;
       const _i = `${d[0]}x${d[1]}`;
       const postfix = `_${_i}`;

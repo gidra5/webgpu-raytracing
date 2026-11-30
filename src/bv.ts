@@ -1,7 +1,8 @@
 import { vec3 } from 'gl-matrix';
-import { Face } from './scene';
-import { Iterator } from 'iterator-js';
-import { store } from './store';
+import { Face } from './scene/geometry';
+export const BVH_MAX_DEPTH = 32;
+export type BVHOptions = { maxDepth: number; leafSoftMaxSize: number };
+const defaults: BVHOptions = { maxDepth: 32, leafSoftMaxSize: 4 };
 
 export enum Axis {
   X,
@@ -40,15 +41,10 @@ export const facesBV = (faces: Face[], vertices: vec3[]): BoundingVolume => {
   );
 
   for (const face of faces) {
-    const points = Array.from({ length: 3 }, () => vec3.create());
-    vec3.copy(points[0], vertices[face.points[0].position]);
-    vec3.copy(points[1], vertices[face.points[1].position]);
-    vec3.copy(points[2], vertices[face.points[2].position]);
-
-    // calculate min/max for root AABB bounding volume
-    for (const p of points) {
-      vec3.min(min, min, p);
-      vec3.max(max, max, p);
+    for (const point of face.points) {
+      const position = vertices[point.position];
+      vec3.min(min, min, position);
+      vec3.max(max, max, position);
     }
   }
 
@@ -68,22 +64,24 @@ export const facesBVH = (
   faces: Face[],
   vertices: vec3[],
   bvh: BoundingVolumeHierarchy = [],
-  depth = 0
+  depth = 0,
+  options: BVHOptions = defaults
 ): BoundingVolumeHierarchy => {
   if (faces.length === 0) return bvh;
 
   const bv = facesBV(faces, vertices);
   bvh.push(bv);
 
-  subdivide(faces, vertices, bvh, depth);
+  subdivide(faces, vertices, bvh, depth, options);
   return bvh;
 };
 
-const axisMidpoint = (axis: Axis, f: Face): number => {
+const axisMidpoint = (axis: Axis, f: Face, vertices: vec3[]): number => {
   return (
-    Iterator.iter(f.points)
-      .map((p) => p.position[axis])
-      .sum() / 3
+    (vertices[f.points[0].position][axis] +
+      vertices[f.points[1].position][axis] +
+      vertices[f.points[2].position][axis]) /
+    3
   );
 };
 
@@ -92,22 +90,23 @@ const splitAcross = (
   faces: Face[],
   vertices: vec3[],
   bvh: BoundingVolumeHierarchy,
-  depth: number
+  depth: number,
+  options: BVHOptions = defaults
 ): BoundingVolume[] => {
   const parent = bvh[bvh.length - 1];
   const sorted = faces.toSorted((a, b) => {
-    return axisMidpoint(axis, a) - axisMidpoint(axis, b);
+    return axisMidpoint(axis, a, vertices) - axisMidpoint(axis, b, vertices);
   });
   const mid = Math.floor(sorted.length / 2);
   const left = sorted.slice(0, mid);
   const right = sorted.slice(mid);
 
   if (left.length > 0) {
-    facesBVH(left, vertices, bvh, depth);
+    facesBVH(left, vertices, bvh, depth, options);
   }
   if (right.length > 0) {
     parent.rightIdx = bvh.length;
-    facesBVH(right, vertices, bvh, depth);
+    facesBVH(right, vertices, bvh, depth, options);
   }
 
   return bvh;
@@ -117,14 +116,15 @@ export const subdivide = (
   faces: Face[],
   vertices: vec3[],
   bvh: BoundingVolumeHierarchy,
-  depth: number
+  depth: number,
+  options: BVHOptions = defaults
 ) => {
   const parent = bvh[bvh.length - 1];
   depth++;
 
   if (
-    faces.length <= store.bvh.leafSoftMaxSize ||
-    depth >= store.bvh.maxDepth
+    faces.length <= options.leafSoftMaxSize ||
+    depth >= Math.min(BVH_MAX_DEPTH, options.maxDepth)
   ) {
     for (let i = 0; i < faces.length; i++) {
       parent.faces.push(faces[i].idx);
@@ -136,10 +136,10 @@ export const subdivide = (
   vec3.sub(d, parent.max, parent.min);
   const largestDelta = Math.max(...d);
   if (largestDelta === d[0]) {
-    return splitAcross(Axis.X, faces, vertices, bvh, depth);
+    return splitAcross(Axis.X, faces, vertices, bvh, depth, options);
   } else if (largestDelta === d[1]) {
-    return splitAcross(Axis.Y, faces, vertices, bvh, depth);
+    return splitAcross(Axis.Y, faces, vertices, bvh, depth, options);
   } else {
-    return splitAcross(Axis.Z, faces, vertices, bvh, depth);
+    return splitAcross(Axis.Z, faces, vertices, bvh, depth, options);
   }
 };

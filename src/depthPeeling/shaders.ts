@@ -8,7 +8,8 @@ export const depthBinVertexWGSL = /* wgsl */ `
 export const depthBinFragmentWGSL = (
   layers: number,
   bindings: string,
-  epsilon = 1e-5
+  epsilon = 1e-5,
+  materialAware = false
 ) => {
   const outputLocations = Array.from(
     { length: layers },
@@ -34,6 +35,7 @@ export const depthBinFragmentWGSL = (
 
     struct FragmentInput {
       @builtin(position) fragmentPosition: vec4f,
+      ${materialAware ? '@location(0) uv:vec2f, @location(1) @interpolate(flat) material:u32, @builtin(front_facing) front:bool,' : ''}
     }
 
     struct FragmentOutput {
@@ -42,6 +44,7 @@ export const depthBinFragmentWGSL = (
 
     @fragment
     fn main(input: FragmentInput) -> FragmentOutput {
+      ${materialAware ? 'let material=materials[input.material];if !input.front && material.doubleSided==0u {discard;} if material.alphaCutoff>=0.0 && material.opacity*materialTexture(material,0u,input.uv).a<material.alphaCutoff {discard;}' : ''}
       let pixel = vec2u(input.fragmentPosition.xy);
       let depth = clamp(input.fragmentPosition.z, 0.0, 1.0);
 

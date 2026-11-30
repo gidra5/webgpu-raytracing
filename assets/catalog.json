@@ -1,0 +1,98 @@
+[
+  {
+    "id": "reference",
+    "name": "Reference room"
+  },
+  {
+    "id": "bistro-exterior",
+    "name": "Bistro exterior",
+    "source": "bistro",
+    "entry": "Bistro_v5_2/BistroExterior.fbx",
+    "environment": "san_giuseppe_bridge_4k.hdr",
+    "environmentIntensity": 10
+  },
+  {
+    "id": "bistro-interior",
+    "name": "Bistro interior",
+    "source": "bistro",
+    "entry": "Bistro_v5_2/BistroInterior.fbx"
+  },
+  {
+    "id": "emerald-day",
+    "name": "Emerald Square day",
+    "source": "emerald",
+    "entry": "EmeraldSquare_v4_1/EmeraldSquare_Day.fbx",
+    "environment": "symmetrical_garden_4k.hdr",
+    "exposure": 0.0001,
+    "environmentIntensity": 10000
+  },
+  {
+    "id": "emerald-dusk",
+    "name": "Emerald Square dusk",
+    "source": "emerald",
+    "entry": "EmeraldSquare_v4_1/EmeraldSquare_Dusk.fbx",
+    "environment": "night_sky.hdr",
+    "exposure": 8,
+    "environmentIntensity": 1000,
+    "emissiveMultiplier": 5
+  },
+  {
+    "id": "sponza",
+    "name": "Sponza",
+    "source": "sponza",
+    "camera": {
+      "name": "Courtyard",
+      "position": [-4, 1.8, 0],
+      "target": [8, 2.5, 0]
+    },
+    "exposure": 64,
+    "environment": "qwantani_afternoon_puresky_4k.exr",
+    "environmentSource": "bundled",
+    "environmentIntensity": 1
+  },
+  {
+    "id": "bunny",
+    "name": "Bunny",
+    "source": "bunny",
+    "entry": "bunny/reconstruction/bun_zipper.ply",
+    "exposure": 0.5
+  },
+  {
+    "id": "dragon",
+    "name": "Dragon",
+    "source": "dragon",
+    "entry": "dragon_recon/dragon_vrip.ply",
+    "exposure": 0.5
+  },
+  {
+    "id": "buddha",
+    "name": "Happy Buddha",
+    "source": "buddha",
+    "entry": "happy_recon/happy_vrip.ply",
+    "exposure": 0.5
+  },
+  {
+    "id": "armadillo",
+    "name": "Armadillo",
+    "source": "armadillo",
+    "entry": "Armadillo.ply",
+    "exposure": 0.5,
+    "viewDirection": [-0.5, 0.25, -2.2],
+    "sunDirection": [-1, 1, -1]
+  },
+  {
+    "id": "animated-cube",
+    "name": "Animated cube",
+    "source": "animated-cube"
+  },
+  {
+    "id": "fox",
+    "name": "Animated fox",
+    "source": "fox"
+  },
+  {
+    "id": "morph-cube",
+    "name": "Morph cube",
+    "source": "morph-cube"
+  }
+]

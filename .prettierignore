@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.cache/
+research/
+assets/*
+!assets/*.json
+public/assets/
+tests/__screenshots__/
+package-lock.json

@@ -8,7 +8,7 @@ const phi = (d: number) => {
 };
 const alpha = (d: number) => {
   const g = phi(d);
-  const a = Array.from({ length: d }, (_, i) => 0);
+  const a = Array<number>(d).fill(0);
   for (let i = 0; i < d; i++) a[i] = Math.pow(1 / g, i + 1);
   return a;
 };

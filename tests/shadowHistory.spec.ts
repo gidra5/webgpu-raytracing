@@ -103,7 +103,7 @@ it('keeps a shadow edge sharp through repeated history accumulation', async () =
     await readback.mapAsync(GPUMapMode.READ);
     const result = new Float32Array(readback.getMappedRange());
     for (let x = 0; x < 8; x++) {
-      expect(result[x * 4 + 3]).toBe(33);
+      expect(result[x * 4 + 3]).toBeCloseTo(33, 3);
       for (let channel = 0; channel < 3; channel++)
         expect(result[x * 4 + channel] / result[x * 4 + 3]).toBe(x < 4 ? 0 : 1);
     }

@@ -1,254 +1,796 @@
+import { createSignal, createEffect, For, Show, type JSX } from 'solid-js';
 import {
+  appState,
+  ProjectionType,
   FovOrientation,
   LensShape,
-  ProjectionType,
-  setBlitView,
-  setDepthLayer,
-  setCircleOfConfusion,
-  setDebugBVH,
-  setDebugReprojection,
-  setFocusDistance,
-  setFov,
-  setFovOrientation,
-  setLensShape,
-  setJitterStrength,
-  setProjectionType,
-  setReprojectionRate,
-  setScale,
-  setShadingType,
   NormalsType,
-  store,
-  setResolutionScale,
-  ReprojectionFiltering,
-  setReprojectionFiltering,
+  Tonemapping,
   SkyboxType,
-  setStore,
   BlitView,
+  ReprojectionFiltering,
+  type SettingsPatch,
+  type RendererSettings,
 } from './store';
-import { useSmoothedValue } from './utils';
+import type { SceneCamera } from './scene/gltf';
+import './ui.css';
 
-const App: Component = () => {
-  const smoothing = () =>
-    0.1 +
-    0.2 * (2 / (1 + Math.exp(-4e-7 * Math.pow(1e3 * store.timings.dt, 3))) - 1);
-  const renderTime = useSmoothedValue(() => store.timings.dt * 1000, smoothing);
-  const gpuTime = useSmoothedValue(
-    () => store.timings.render.gpu / 1000,
-    smoothing
-  );
-  const jsTime = useSmoothedValue(() => store.timings.render.js, smoothing);
-
-  return (
-    <div class="flex flex-col bg-black/30 p-4 gap-2 min-w-[200px] max-w-[400px] m-1">
-      <div class="text-white text-sm">
-        Update-time: {renderTime().toFixed(2)} ms
-      </div>
-
-      <div class="text-white text-sm">GPU-time: {gpuTime().toFixed(2)} µs</div>
-
-      <div class="text-white text-sm">JS-time: {jsTime().toFixed(2)} ms</div>
-      <label class="flex gap-1 text-white text-sm items-baseline">
-        <input
-          class="m-0"
-          type="checkbox"
-          checked={store.debugBVH}
-          onChange={(e) => setDebugBVH(e.target.checked)}
-        />
-        Debug BVH
-      </label>
-      <label class="flex gap-1 text-white text-sm items-baseline">
-        <input
-          class="m-0"
-          type="checkbox"
-          checked={store.reprojection.debug}
-          onChange={(e) => setDebugReprojection(e.target.checked)}
-        />
-        Debug Reprojection
-      </label>
-      <label class="flex gap-1 text-white text-sm items-baseline">
-        Reprojection rate
-        <input
-          class="m-0"
-          type="number"
-          value={store.reprojection.rate}
-          onChange={(e) => setReprojectionRate(Number(e.target.value))}
-        />
-      </label>
-      <label class="flex gap-1 text-white text-sm items-baseline">
-        Blit view
-        <select
-          value={store.blitView}
-          onChange={(e) => setBlitView(e.target.value as any)}
-        >
-          <option value={BlitView.Image}>Image</option>
-          <option value={BlitView.Image2}>Image 2</option>
-          <option value={BlitView.Image3}>Image 3</option>
-          <option value={BlitView.PrevImage}>Prev Image</option>
-          <option value={BlitView.PrevImage2}>Prev Image 2</option>
-          <option value={BlitView.PrevImage3}>Prev Image 3</option>
-          <option value={BlitView.Depth}>Depth</option>
-          <option value={BlitView.PrevDepth}>Prev Depth</option>
-          <option value={BlitView.DepthDelta}>Depth Delta</option>
-          <option value={BlitView.Normals}>Normals</option>
-          <option value={BlitView.Reproject}>Reproject</option>
-        </select>
-      </label>
-      <label class="flex gap-1 text-white text-sm items-baseline">
-        Depth layer
-        <input
-          class="m-0"
-          type="number"
-          min="0"
-          max={Math.max(0, store.gBuffer.layers - 1)}
-          value={store.depthLayer}
-          onChange={(e) => setDepthLayer(Number(e.target.value))}
-        />
-      </label>
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Reprojection filtering
-        <select
-          value={store.reprojection.filtering}
-          onChange={(e) => setReprojectionFiltering(Number(e.target.value))}
-        >
-          <option value={ReprojectionFiltering.Average}>Average</option>
-          <option value={ReprojectionFiltering.Bilateral}>Bilateral</option>
-          <option value={ReprojectionFiltering.ExponentialAverage}>
-            Exponential Average
-          </option>
-          <option value={ReprojectionFiltering.ErrorWeighted}>
-            Distance Weighted
-          </option>
-        </select>
-      </label>
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Normals type
-        <select
-          value={store.normalsType}
-          onChange={(e) => setShadingType(Number(e.target.value))}
-        >
-          <option value={NormalsType.Flat}>Flat</option>
-          <option value={NormalsType.Interpolated}>Interpolated</option>
-        </select>
-      </label>
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Skybox type
-        <select
-          value={store.skybox}
-          onChange={(e) => setStore('skybox', Number(e.target.value))}
-        >
-          <option value={SkyboxType.None}>None</option>
-          <option value={SkyboxType.Plain}>Plain</option>
-          <option value={SkyboxType.Exr}>Exr</option>
-        </select>
-      </label>
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Projection type
-        <select
-          value={store.projectionType}
-          onChange={(e) => setProjectionType(Number(e.target.value))}
-        >
-          <option value={ProjectionType.Fisheye}>Fisheye</option>
-          <option value={ProjectionType.Panini}>Panini</option>
-          <option value={ProjectionType.Perspective}>Perspective</option>
-          <option value={ProjectionType.Orthographic}>Orthographic</option>
-        </select>
-      </label>
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        FoV orientation
-        <select
-          value={store.fovOrientation}
-          onChange={(e) => setFovOrientation(Number(e.target.value))}
-        >
-          <option value={FovOrientation.Horizontal}>Horizontal</option>
-          <option value={FovOrientation.Vertical}>Vertical</option>
-          <option value={FovOrientation.Diagonal}>Diagonal</option>
-        </select>
-      </label>
-
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Field of view
-        <input
-          class="m-0"
-          type="number"
-          value={Math.round((store.fov * 180) / Math.PI)}
-          onChange={(e) => setFov((Number(e.target.value) * Math.PI) / 180)}
-        />
-      </label>
-
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Jitter strength
-        <input
-          class="m-0"
-          type="number"
-          value={store.jitterStrength}
-          onChange={(e) => setJitterStrength(Number(e.target.value))}
-        />
-      </label>
-
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Circle of confusion
-        <input
-          class="m-0"
-          type="number"
-          value={store.circleOfConfusion}
-          onChange={(e) => setCircleOfConfusion(Number(e.target.value))}
-        />
-      </label>
-
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Focus distance
-        <input
-          class="m-0"
-          type="number"
-          value={store.focusDistance}
-          onChange={(e) => setFocusDistance(Number(e.target.value))}
-        />
-      </label>
-
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Lens shape
-        <select
-          value={store.lensShape}
-          onChange={(e) => setLensShape(Number(e.target.value))}
-        >
-          <option value={LensShape.Circle}>Circle</option>
-          <option value={LensShape.Square}>Square</option>
-        </select>
-      </label>
-
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Scale
-        <input
-          class="m-0"
-          type="number"
-          value={store.scale}
-          onChange={(e) => setScale(Number(e.target.value))}
-        />
-      </label>
-
-      <label class="flex gap-2 text-white text-sm items-baseline">
-        Resolution scale
-        <input
-          class="m-0"
-          type="number"
-          value={store.resolutionScale}
-          onChange={(e) => setResolutionScale(Number(e.target.value))}
-        />
-      </label>
-
-      <div class="text-white">
-        Left click to lock mouse, right click to unlock.
-      </div>
-      <div class="text-white">
-        Then you can move with WASD, arrow keys, Space and left Ctrl.
-      </div>
-      <div class="text-white">
-        You can also move camera while mouse is locked.
-      </div>
-    </div>
-  );
+export type UIActions = {
+  selectScene: (id: string, profile?: 'full' | 'preview') => Promise<void>;
+  quality?: () => 'full' | 'preview';
+  setQuality?: (quality: 'full' | 'preview') => Promise<void>;
+  scenes: () => { id: string; name: string; available: boolean }[];
+  resetCamera: () => void;
+  resetSettings: () => void;
+  defaults: () => RendererSettings;
+  cameras: () => SceneCamera[];
 };
-
-export default App;
-
-
+const tabs = ['Scene', 'Camera', 'Render', 'Debug'];
+export default function UI(props: { actions: UIActions }) {
+  const { store, runtime, setRuntime, setSettings } = appState;
+  const [tab, setTab] = createSignal('Scene'),
+    [collapsed, setCollapsed] = createSignal(false);
+  const [bvh, setBvh] = createSignal({ ...store.bvh });
+  createEffect(() =>
+    setBvh({
+      maxDepth: store.bvh.maxDepth,
+      leafSoftMaxSize: store.bvh.leafSoftMaxSize,
+    })
+  );
+  const [textures, setTextures] = createSignal({
+    textureMaxSize: store.textureMaxSize,
+    textureBudgetMiB: store.textureBudgetMiB,
+  });
+  createEffect(() =>
+    setTextures({
+      textureMaxSize: store.textureMaxSize,
+      textureBudgetMiB: store.textureBudgetMiB,
+    })
+  );
+  const change = (patch: SettingsPatch) => {
+    try {
+      setSettings(patch);
+      setRuntime('error', '');
+    } catch (e) {
+      setRuntime('error', String(e));
+    }
+  };
+  const get = (path: string): any =>
+    path.split('.').reduce((obj, key) => obj[key], store);
+  const set = (path: string, value: unknown) => {
+    const [a, b] = path.split('.');
+    change({ [a]: b ? { [b]: value } : value } as SettingsPatch);
+  };
+  const field = (label: string, child: JSX.Element) => (
+    <label class="field">
+      <span>{label}</span>
+      {child}
+    </label>
+  );
+  const number = (
+    label: string,
+    path: string,
+    min?: number,
+    max?: number,
+    step: number | string = 'any',
+    factor = 1
+  ) =>
+    field(
+      label,
+      <input
+        type="number"
+        value={get(path) * factor}
+        min={min}
+        max={max}
+        step={step}
+        onChange={(e) => {
+          if (e.currentTarget.value !== '' && e.currentTarget.validity.valid)
+            set(path, e.currentTarget.valueAsNumber / factor);
+          else e.currentTarget.value = String(get(path) * factor);
+        }}
+      />
+    );
+  const check = (label: string, path: string) =>
+    field(
+      label,
+      <input
+        type="checkbox"
+        checked={get(path)}
+        onChange={(e) => set(path, e.currentTarget.checked)}
+      />
+    );
+  const select = (
+    label: string,
+    path: string,
+    values: Record<string, string | number>
+  ) =>
+    field(
+      label,
+      <select
+        value={get(path)}
+        onChange={(e) => set(path, Number(e.currentTarget.value))}
+      >
+        <For
+          each={Object.entries(values).filter(([k]) => Number.isNaN(Number(k)))}
+        >
+          {([k, v]) => (
+            <option value={v}>
+              {k === 'Exr'
+                ? 'HDR environment'
+                : k.replace(/([a-z])([A-Z])/g, '$1 $2')}
+            </option>
+          )}
+        </For>
+      </select>
+    );
+  const group = (
+    title: string,
+    children: JSX.Element,
+    open = false,
+    keys: string[] = []
+  ) => (
+    <details open={open}>
+      <summary>{title}</summary>
+      <div class="group-body">
+        {children}
+        <Show when={keys.length}>
+          <button
+            class="reset"
+            onClick={() => {
+              for (const key of keys) {
+                const [a, b] = key.split('.');
+                const defaults = props.actions.defaults();
+                set(key, b ? defaults[a][b] : defaults[a]);
+              }
+            }}
+          >
+            Reset {title.toLowerCase()}
+          </button>
+        </Show>
+      </div>
+    </details>
+  );
+  return (
+    <aside class="settings-panel" aria-label="Renderer settings">
+      <header>
+        <div>
+          <strong>{runtime.sceneTitle}</strong>
+          <small>
+            {runtime.loadingTitle ??
+              `${runtime.timings.dt ? (1 / runtime.timings.dt).toFixed(1) : '—'} fps · ${runtime.timings.render.js.toFixed(1)} ms · ${runtime.counter} frames`}
+          </small>
+        </div>
+        <button
+          aria-label={collapsed() ? 'Expand settings' : 'Collapse settings'}
+          aria-expanded={!collapsed()}
+          onClick={() => setCollapsed(!collapsed())}
+        >
+          {collapsed() ? '+' : '−'}
+        </button>
+      </header>
+      <div hidden={collapsed()}>
+        <nav role="tablist" aria-label="Settings categories">
+          <For each={tabs}>
+            {(name) => (
+              <button
+                id={`tab-${name}`}
+                role="tab"
+                aria-selected={tab() === name}
+                aria-controls={`panel-${name}`}
+                tabIndex={tab() === name ? 0 : -1}
+                onClick={() => setTab(name)}
+                onKeyDown={(e) => {
+                  if (
+                    ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)
+                  ) {
+                    e.preventDefault();
+                    const index =
+                      e.key === 'Home'
+                        ? 0
+                        : e.key === 'End'
+                          ? tabs.length - 1
+                          : (tabs.indexOf(name) +
+                              (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) %
+                            tabs.length;
+                    setTab(tabs[index]);
+                    document.getElementById(`tab-${tabs[index]}`)?.focus();
+                  }
+                }}
+              >
+                {name}
+              </button>
+            )}
+          </For>
+        </nav>
+        <div class="settings-scroll">
+          <Show when={runtime.error}>
+            <p role="alert" class="error">
+              {runtime.error}
+            </p>
+            <Show
+              when={/device.*lost|context.*configured/i.test(runtime.error)}
+            >
+              <button onClick={() => location.reload()}>Reload renderer</button>
+            </Show>
+          </Show>
+          <section
+            id="panel-Scene"
+            role="tabpanel"
+            aria-labelledby="tab-Scene"
+            hidden={tab() !== 'Scene'}
+          >
+            {group(
+              'Scene',
+              <>
+                {field(
+                  'Scene',
+                  <select
+                    value={runtime.sceneId}
+                    disabled={!!runtime.loadingTitle}
+                    onChange={(e) =>
+                      void props.actions.selectScene(e.currentTarget.value)
+                    }
+                  >
+                    <For each={props.actions.scenes()}>
+                      {(s) => (
+                        <option value={s.id}>
+                          {s.name}
+                          {s.available ? '' : ' · download needed'}
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                )}
+                <Show when={props.actions.setQuality}>
+                  {field(
+                    'Asset detail',
+                    <select
+                      value={props.actions.quality?.() ?? 'full'}
+                      disabled={!!runtime.loadingTitle}
+                      onChange={(e) =>
+                        void props.actions.setQuality?.(
+                          e.currentTarget.value as 'full' | 'preview'
+                        )
+                      }
+                    >
+                      <option value="full">Source geometry</option>
+                      <option value="preview">Reduced preview</option>
+                    </select>
+                  )}
+                  <p class="hint">
+                    Loaded:{' '}
+                    {runtime.sceneProfile === 'preview'
+                      ? 'reduced preview'
+                      : 'source geometry'}
+                    . Texture limits are in Render.
+                  </p>
+                </Show>
+                <button onClick={props.actions.resetCamera}>
+                  Reset camera
+                </button>
+                <button onClick={props.actions.resetSettings}>
+                  Restore scene defaults
+                </button>
+                <Show when={props.actions.cameras().length}>
+                  {field(
+                    'Camera preset',
+                    <select
+                      onChange={(e) => {
+                        const c =
+                          props.actions.cameras()[
+                            Number(e.currentTarget.value)
+                          ];
+                        appState.setCamera(
+                          c.position,
+                          'orientation' in c ? c.orientation : undefined
+                        );
+                      }}
+                    >
+                      <For each={props.actions.cameras()}>
+                        {(c, i) => <option value={i()}>{c.name}</option>}
+                      </For>
+                    </select>
+                  )}
+                </Show>
+              </>,
+              true
+            )}
+            {group(
+              'Environment and lighting',
+              <>
+                {select('Environment', 'skybox', SkyboxType)}
+                <Show when={store.skybox !== SkyboxType.None}>
+                  {number('Environment intensity', 'environmentIntensity', 0)}
+                </Show>
+                <Show when={store.skybox === SkyboxType.Plain}>
+                  {number('Sun intensity', 'sunIntensity', 0)}
+                  <For each={['X', 'Y', 'Z']}>
+                    {(axis, i) =>
+                      field(
+                        `Sun direction ${axis}`,
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={store.sunDirection[i()]}
+                          onChange={(e) => {
+                            const value = [...store.sunDirection];
+                            value[i()] = e.currentTarget.valueAsNumber;
+                            if (
+                              value.every(Number.isFinite) &&
+                              value.some((v) => v !== 0)
+                            )
+                              change({ sunDirection: value });
+                          }}
+                        />
+                      )
+                    }
+                  </For>
+                </Show>
+              </>,
+              true,
+              ['skybox', 'environmentIntensity', 'sunIntensity', 'sunDirection']
+            )}
+            {group(
+              'Animation',
+              <Show
+                when={runtime.clips.length}
+                fallback={<p>No animation clips in this scene.</p>}
+              >
+                {field(
+                  'Clip',
+                  <select
+                    value={runtime.animation.clip}
+                    onChange={(e) => {
+                      setRuntime(
+                        'animation',
+                        'clip',
+                        Number(e.currentTarget.value)
+                      );
+                      setRuntime('animation', 'time', 0);
+                      setRuntime(
+                        'animation',
+                        'followCamera',
+                        runtime.clips[Number(e.currentTarget.value)]?.camera ??
+                          false
+                      );
+                    }}
+                  >
+                    <For each={runtime.clips}>
+                      {(clip, i) => <option value={i()}>{clip.name}</option>}
+                    </For>
+                  </select>
+                )}
+                <button
+                  onClick={() => setRuntime('animation', 'playing', (v) => !v)}
+                >
+                  {runtime.animation.playing ? 'Pause' : 'Play'}
+                </button>
+                <Show
+                  when={
+                    props.actions.cameras().length &&
+                    runtime.sceneId !== 'reference'
+                  }
+                >
+                  {field(
+                    'Follow scene camera',
+                    <input
+                      type="checkbox"
+                      checked={runtime.animation.followCamera}
+                      onChange={(e) =>
+                        setRuntime(
+                          'animation',
+                          'followCamera',
+                          e.currentTarget.checked
+                        )
+                      }
+                    />
+                  )}
+                </Show>
+                {field(
+                  'Loop',
+                  <input
+                    type="checkbox"
+                    checked={runtime.animation.loop}
+                    onChange={(e) =>
+                      setRuntime('animation', 'loop', e.currentTarget.checked)
+                    }
+                  />
+                )}
+                {field(
+                  'Speed',
+                  <input
+                    type="number"
+                    min="0.1"
+                    max="4"
+                    step="0.1"
+                    value={runtime.animation.speed}
+                    onChange={(e) => {
+                      if (e.currentTarget.validity.valid)
+                        setRuntime(
+                          'animation',
+                          'speed',
+                          e.currentTarget.valueAsNumber
+                        );
+                    }}
+                  />
+                )}
+                {field(
+                  'Time (s)',
+                  <input
+                    type="range"
+                    min="0"
+                    max={runtime.clips[runtime.animation.clip]?.duration ?? 0}
+                    step="0.01"
+                    value={runtime.animation.time}
+                    onInput={(e) =>
+                      setRuntime(
+                        'animation',
+                        'time',
+                        e.currentTarget.valueAsNumber
+                      )
+                    }
+                  />
+                )}
+                <output>{runtime.animation.time.toFixed(2)} s</output>
+              </Show>,
+              true
+            )}
+          </section>
+          <section
+            id="panel-Camera"
+            role="tabpanel"
+            aria-labelledby="tab-Camera"
+            hidden={tab() !== 'Camera'}
+          >
+            {group(
+              'Projection',
+              <>
+                {select('Projection', 'projectionType', ProjectionType)}
+                {select('Field-of-view axis', 'fovOrientation', FovOrientation)}
+                <Show
+                  when={store.projectionType !== ProjectionType.Orthographic}
+                  fallback={number(
+                    'Orthographic span',
+                    'orthographicSize',
+                    0.001,
+                    10000
+                  )}
+                >
+                  {number('Field of view (°)', 'fov', 1, 178, 1, 180 / Math.PI)}
+                </Show>
+                {number('Near clip', 'near', 0.0001)}
+                {number('Far clip', 'far', 0.001)}
+                <Show when={store.projectionType === ProjectionType.Panini}>
+                  {number('Panini distance', 'paniniDistance', 0, 10)}
+                  {number(
+                    'Vertical compression',
+                    'verticalCompression',
+                    0,
+                    1,
+                    0.05
+                  )}
+                </Show>
+              </>,
+              true,
+              [
+                'projectionType',
+                'fov',
+                'fovOrientation',
+                'orthographicSize',
+                'near',
+                'far',
+                'paniniDistance',
+                'verticalCompression',
+              ]
+            )}
+            {group(
+              'Lens and focus',
+              <>
+                {number('Aperture radius', 'circleOfConfusion', 0, 100)}
+                <Show when={store.circleOfConfusion > 0}>
+                  {number('Focus distance', 'focusDistance', 0.001)}
+                  {select('Lens shape', 'lensShape', LensShape)}
+                </Show>
+              </>,
+              false,
+              ['circleOfConfusion', 'focusDistance', 'lensShape']
+            )}
+            {group(
+              'Movement',
+              <>
+                {number('Movement speed', 'speed', 0.001)}
+                {number('Run multiplier', 'runSpeed', 1, 100)}
+                {number(
+                  'Mouse sensitivity',
+                  'sensitivity',
+                  0.0001,
+                  0.1,
+                  0.0001
+                )}
+              </>,
+              false,
+              ['speed', 'runSpeed', 'sensitivity']
+            )}
+          </section>
+          <section
+            id="panel-Render"
+            role="tabpanel"
+            aria-labelledby="tab-Render"
+            hidden={tab() !== 'Render'}
+          >
+            {group(
+              'Quality and sampling',
+              <>
+                {number('Resolution scale', 'resolutionScale', 0.1, 2, 0.1)}
+                {number('Bounces', 'bouncesDepth', 1, 16, 1)}
+                {number('Samples per frame', 'samplesPerBounce', 1, 16, 1)}
+                {number('Jitter strength', 'jitterStrength', 0, 2, 0.1)}
+                {select('Surface normals', 'normalsType', NormalsType)}
+              </>,
+              true,
+              [
+                'resolutionScale',
+                'bouncesDepth',
+                'samplesPerBounce',
+                'jitterStrength',
+                'normalsType',
+              ]
+            )}
+            {group(
+              'Texture quality',
+              <>
+                {field(
+                  'Texture limit (px)',
+                  <select
+                    value={textures().textureMaxSize}
+                    onChange={(e) =>
+                      setTextures({
+                        ...textures(),
+                        textureMaxSize: Number(e.currentTarget.value),
+                      })
+                    }
+                  >
+                    <For each={[256, 512, 1024, 2048, 4096]}>
+                      {(size) => <option value={size}>{size}</option>}
+                    </For>
+                  </select>
+                )}
+                {field(
+                  'Texture budget (MiB)',
+                  <input
+                    type="number"
+                    min="64"
+                    max="4096"
+                    step="64"
+                    value={textures().textureBudgetMiB}
+                    onChange={(e) => {
+                      if (e.currentTarget.validity.valid)
+                        setTextures({
+                          ...textures(),
+                          textureBudgetMiB: e.currentTarget.valueAsNumber,
+                        });
+                    }}
+                  />
+                )}
+                <button
+                  disabled={!!runtime.loadingTitle}
+                  onClick={() => change(textures())}
+                >
+                  Apply texture quality
+                </button>
+                <p class="hint">
+                  Uploaded texture array: {runtime.textureResolution || '—'} px.
+                  The memory budget can lower the selected limit.
+                </p>
+              </>,
+              false,
+              ['textureMaxSize', 'textureBudgetMiB']
+            )}
+            {group(
+              'Display',
+              <>
+                {number('Exposure multiplier', 'exposure', 0.00001)}
+                {select('Tone mapping', 'tonemapping', Tonemapping)}
+              </>,
+              true,
+              ['exposure', 'tonemapping']
+            )}
+            {group(
+              'Reprojection',
+              <>
+                {number(
+                  'History update interval (0 = off)',
+                  'reprojection.rate',
+                  0,
+                  1000,
+                  1
+                )}
+                <Show when={store.reprojection.rate > 0}>
+                  <fieldset
+                    disabled={
+                      store.projectionType !== ProjectionType.Perspective
+                    }
+                  >
+                    <p class="hint">
+                      Temporal reprojection is supported for perspective
+                      projection.
+                    </p>
+                    {select(
+                      'Filtering',
+                      'reprojection.filtering',
+                      ReprojectionFiltering
+                    )}
+                    <Show
+                      when={
+                        store.reprojection.filtering >=
+                        ReprojectionFiltering.ExponentialAverage
+                      }
+                    >
+                      {number(
+                        'History retention',
+                        'reprojection.filteringRate',
+                        0,
+                        0.9999,
+                        0.01
+                      )}
+                    </Show>
+                    {number(
+                      'Surface tolerance',
+                      'reprojection.pointAccuracy',
+                      1e-8,
+                      1
+                    )}
+                  </fieldset>
+                </Show>
+              </>,
+              false,
+              [
+                'reprojection.rate',
+                'reprojection.filtering',
+                'reprojection.filteringRate',
+                'reprojection.pointAccuracy',
+              ]
+            )}
+          </section>
+          <section
+            id="panel-Debug"
+            role="tabpanel"
+            aria-labelledby="tab-Debug"
+            hidden={tab() !== 'Debug'}
+          >
+            {group(
+              'Diagnostic views',
+              <>
+                {select('View', 'blitView', BlitView)}
+                {number(
+                  'Depth layer',
+                  'depthLayer',
+                  0,
+                  store.gBuffer.layers - 1,
+                  1
+                )}
+                {check('Show instance BVH', 'debugBVH')}
+                {check('Reprojection debug', 'reprojection.debug')}
+              </>,
+              true,
+              ['blitView', 'depthLayer', 'debugBVH', 'reprojection.debug']
+            )}
+            {group(
+              'Precision · experimental',
+              <>
+                {check('Split-float projection', 'reprojection.doubleAccuracy')}
+                {check(
+                  'Second projection correction',
+                  'reprojection.doubleReprojectErrorCorrection'
+                )}
+                {check(
+                  'Gradient correction',
+                  'reprojection.gradientErrorCorrection'
+                )}
+                {check(
+                  'Identity correction',
+                  'reprojection.identityErrorCorrection'
+                )}
+              </>,
+              false,
+              [
+                'reprojection.doubleAccuracy',
+                'reprojection.doubleReprojectErrorCorrection',
+                'reprojection.gradientErrorCorrection',
+                'reprojection.identityErrorCorrection',
+              ]
+            )}
+            {group(
+              'History buffers',
+              <>
+                {number('Depth layers', 'gBuffer.layers', 1, 4, 1)}
+                {number('Buffered frames', 'gBuffer.frames', 2, 4, 1)}
+                <p class="hint">Changing these reallocates history textures.</p>
+              </>,
+              false,
+              ['gBuffer.layers', 'gBuffer.frames']
+            )}
+            {group(
+              'Acceleration structure',
+              <>
+                {field(
+                  'Maximum depth',
+                  <input
+                    type="number"
+                    min="2"
+                    max="32"
+                    step="1"
+                    value={bvh().maxDepth}
+                    onChange={(e) =>
+                      setBvh({
+                        ...bvh(),
+                        maxDepth: e.currentTarget.valueAsNumber,
+                      })
+                    }
+                  />
+                )}
+                {field(
+                  'Triangles per leaf',
+                  <input
+                    type="number"
+                    min="1"
+                    max="64"
+                    step="1"
+                    value={bvh().leafSoftMaxSize}
+                    onChange={(e) =>
+                      setBvh({
+                        ...bvh(),
+                        leafSoftMaxSize: e.currentTarget.valueAsNumber,
+                      })
+                    }
+                  />
+                )}
+                <button onClick={() => change({ bvh: bvh() })}>
+                  Apply and rebuild BVH
+                </button>
+              </>
+            )}
+            {group(
+              'Measurements',
+              <>
+                <dl>
+                  <dt>Frame submission and GPU wait</dt>
+                  <dd>{runtime.timings.render.js.toFixed(2)} ms</dd>
+                  <dt>GPU passes</dt>
+                  <dd>
+                    {runtime.timestampSupported
+                      ? (runtime.timings.render.gpu / 1e6).toFixed(2) + ' ms'
+                      : 'Unavailable'}
+                  </dd>
+                  <dt>GPU adapter</dt>
+                  <dd class="gpu-description">
+                    {runtime.gpuDescription || '—'}
+                  </dd>
+                  <dt>Tracked GPU memory</dt>
+                  <dd>{(runtime.memoryBytes / 1048576).toFixed(1)} MiB</dd>
+                  <dt>Scene load</dt>
+                  <dd>{runtime.loadMs.toFixed(0)} ms</dd>
+                </dl>
+                {number(
+                  'Random seed (0 = random)',
+                  'randomSeed',
+                  0,
+                  0xffffffff,
+                  1
+                )}
+              </>
+            )}
+          </section>
+          {group(
+            'Help',
+            <p>
+              Click the canvas to capture the mouse. Escape or right click
+              releases it. Move with WASD or arrow keys, Space and Ctrl; hold
+              Shift to move faster. Pause animation to let the image converge.
+            </p>
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}
