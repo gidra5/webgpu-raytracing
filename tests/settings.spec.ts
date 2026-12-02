@@ -4,14 +4,188 @@ import {
   normalizeSettings,
   defaultSettings,
   classifySettings,
+  TransportMethod,
+  TransportCorrectness,
+  ShadingModel,
+  BlitView,
+  ProjectionType,
+  FovOrientation,
+  validateCameraProjection,
 } from '../src/store';
 describe('settings changes', () => {
+  it('rejects folded or nonfinite nonlinear projection domains before GPU allocation', () => {
+    const camera = {
+      ...defaultSettings.camera,
+      projectionType: ProjectionType.Fisheye,
+      fovOrientation: FovOrientation.Vertical,
+    };
+    expect(() => validateCameraProjection(camera, 1920, 1080)).not.toThrow();
+    expect(() =>
+      validateCameraProjection({ ...camera, fov: Math.PI * 0.9 }, 1920, 1080)
+    ).toThrow('folds');
+    expect(() =>
+      validateCameraProjection(
+        {
+          ...camera,
+          projectionType: ProjectionType.Panini,
+          fov: Math.PI * 0.9,
+          paniniDistance: 0,
+        },
+        1920,
+        1080
+      )
+    ).toThrow('finite forward branch');
+    expect(() =>
+      validateCameraProjection(
+        {
+          ...camera,
+          fov: Math.PI * 0.9,
+          fovOrientation: FovOrientation.Diagonal,
+        },
+        1920,
+        1080
+      )
+    ).not.toThrow();
+  });
+  it('groups camera and GI settings and accepts legacy capture keys only at the boundary', () => {
+    const state = createAppState();
+    try {
+      state.setRuntime('counter', 12);
+      const revision = state.runtime.historyRevision;
+      state.setSettings({
+        gi: { samplesPerBounce: 3 },
+        pixelRenderProbability: 0.25,
+      });
+      expect(state.store.gi.samplesPerBounce).toBe(3);
+      expect(state.runtime.historyRevision).toBe(revision);
+      expect(state.runtime.counter).toBe(12);
+      expect(classifySettings({ camera: { circleOfConfusion: 0.1 } })).toBe(
+        'resources'
+      );
+      expect(classifySettings({ gi: { samplesPerBounce: 4 } })).toBe('display');
+      expect(
+        normalizeSettings(defaultSettings, { pixelRenderProbability: -1 })
+          .pixelRenderProbability
+      ).toBe(0);
+      expect(
+        normalizeSettings(defaultSettings, { pixelRenderProbability: 2 })
+          .pixelRenderProbability
+      ).toBe(1);
+      expect(() => state.setSettings({ pixelRenderProbability: NaN })).toThrow(
+        'finite'
+      );
+      state.setSettings(
+        JSON.parse(
+          '{"fov":1,"speed":3,"bouncesDepth":2,"samplesPerBounce":4,"camera":{"fov":1.2}}'
+        )
+      );
+      expect(state.store.camera.fov).toBe(1.2);
+      expect(state.store.camera.speed).toBe(3);
+      expect(state.store.gi.bouncesDepth).toBe(2);
+      expect(state.store.gi.samplesPerBounce).toBe(4);
+      for (const key of ['fov', 'speed', 'bouncesDepth', 'samplesPerBounce'])
+        expect(key in state.store).toBe(false);
+    } finally {
+      state.disposeState();
+    }
+  });
+  it('keeps renderer settings and defaults independent across instances', () => {
+    const defaults = structuredClone(defaultSettings);
+    const first = createAppState(),
+      second = createAppState();
+    try {
+      first.setSettings({
+        resolutionScale: 0.25,
+        gi: { enabled: !defaults.gi.enabled },
+      });
+      expect(second.store.resolutionScale).toBe(defaults.resolutionScale);
+      expect(second.store.gi.enabled).toBe(defaults.gi.enabled);
+      expect(defaultSettings).toEqual(defaults);
+      const third = createAppState();
+      expect(third.store.resolutionScale).toBe(defaults.resolutionScale);
+      expect(third.store.gi.enabled).toBe(defaults.gi.enabled);
+      third.disposeState();
+    } finally {
+      first.disposeState();
+      second.disposeState();
+    }
+  });
+  it('validates experimental transport transactionally and preserves records for pause/display edits', () => {
+    const state = createAppState();
+    try {
+      state.setSettings({ gi: { enabled: true } });
+      expect(state.store.transport.method).toBe(TransportMethod.Off);
+      expect(classifySettings({ gi: { enabled: true } })).toBe('resources');
+      const giRevision = state.runtime.historyRevision;
+      state.setRuntime('counter', 12);
+      state.setSettings({
+        gi: { gain: 0.5, layerProbability: 1, paused: true },
+      });
+      expect(state.runtime.counter).toBe(12);
+      expect(state.runtime.historyRevision).toBe(giRevision);
+      expect(classifySettings({ gi: { progressive: false } })).toBe('history');
+      state.setSettings({ gi: { progressive: false } });
+      expect(state.runtime.counter).toBe(0);
+      expect(state.runtime.historyRevision).toBeGreaterThan(giRevision);
+      expect(classifySettings({ gi: { cacheSize: 4 } })).toBe('resources');
+      state.setSettings({ gi: { cacheSize: 4 } });
+      expect(state.runtime.counter).toBe(0);
+      state.setSettings({ gi: { gain: 1, paused: false } });
+      state.setSettings({
+        transport: { method: TransportMethod.Deterministic },
+      });
+      state.setSettings({ blitView: BlitView.TransportResidual });
+      state.setSettings({ transport: { method: TransportMethod.Off } });
+      expect(state.store.gi.enabled).toBe(true);
+      expect(state.store.blitView).toBe(BlitView.Image);
+      state.setSettings({ gi: { enabled: false } });
+      expect(() =>
+        state.setSettings({
+          transport: { method: TransportMethod.Deterministic, verification: 0 },
+        })
+      ).toThrow('verification');
+      expect(state.store.transport.method).toBe(TransportMethod.Off);
+      state.setSettings({
+        transport: { method: TransportMethod.Deterministic },
+      });
+      const revision = state.runtime.historyRevision;
+      state.setSettings({ transport: { paused: true } });
+      state.setSettings({ exposure: 2 });
+      expect(state.runtime.historyRevision).toBe(revision);
+      state.setSettings({ transport: { step: 0.002, verification: 0.5 } });
+      expect(state.runtime.historyRevision).toBe(revision);
+      expect(() =>
+        state.setSettings({ shadingModel: ShadingModel.MetallicRoughness })
+      ).toThrow('diffuse');
+      expect(state.store.shadingModel).toBe(ShadingModel.Diffuse);
+      state.setSettings({
+        transport: {
+          correctness: TransportCorrectness.Consistency,
+          verification: 0,
+        },
+      });
+      expect(state.runtime.historyRevision).toBeGreaterThan(revision);
+      expect(
+        classifySettings({
+          transport: { method: TransportMethod.Off },
+          bvh: { maxDepth: 8 },
+        })
+      ).toBe('acceleration');
+    } finally {
+      state.disposeState();
+    }
+  });
   it('validates numbers and structural constraints', () => {
     expect(() => normalizeSettings(defaultSettings, { exposure: NaN })).toThrow(
       'finite'
     );
     expect(() =>
-      normalizeSettings(defaultSettings, { camera: { near: 10, far: 1 } })
+      normalizeSettings(defaultSettings, {
+        camera: {
+          near: 10,
+          far: 1,
+        },
+      })
     ).toThrow('Near');
     expect(
       normalizeSettings(defaultSettings, {
@@ -28,9 +202,22 @@ describe('settings changes', () => {
     state.setSettings({ exposure: 2 });
     expect(state.store.gBuffer).toBe(buffers);
     expect(state.runtime.counter).toBe(12);
-    state.setSettings({ camera: { speed: 4 } });
+    state.setSettings({
+      gi: { coherentSampling: !defaultSettings.gi.coherentSampling },
+    });
+    expect(state.store.gBuffer).toBe(buffers);
     expect(state.runtime.counter).toBe(12);
-    state.setSettings({ bouncesDepth: 5 });
+    state.setSettings({
+      camera: {
+        speed: 4,
+      },
+    });
+    expect(state.runtime.counter).toBe(12);
+    state.setSettings({
+      gi: {
+        bouncesDepth: 5,
+      },
+    });
     expect(state.runtime.counter).toBe(0);
     state.disposeState();
     expect(classifySettings({ gBuffer: { layers: 3 } })).toBe('resources');
@@ -54,5 +241,32 @@ describe('settings changes', () => {
     expect(state.store.exposure).toBe(2);
     expect([...state.runtime.position]).toEqual([1, 2, 3]);
     state.disposeState();
+  });
+  it('projects camera-space points back to their original pixels', () => {
+    const state = createAppState();
+    state.setSettings({
+      camera: { fov: Math.PI / 2, fovOrientation: FovOrientation.Horizontal },
+    });
+    state.setView([640, 360]);
+    const m = state.viewProjectionMatrix(),
+      p = [-0.5, -0.3, -2, 1];
+    const projected = Array.from(
+      { length: 4 },
+      (_, row) =>
+        m[row] * p[0] +
+        m[4 + row] * p[1] +
+        m[8 + row] * p[2] +
+        m[12 + row] * p[3]
+    );
+    expect((projected[0] / projected[3] + 1) * 320).toBeCloseTo(240);
+    expect((projected[1] / projected[3] + 1) * 180).toBeCloseTo(132);
+    state.disposeState();
+  });
+  it('rejects the removed diagnostic ID without renumbering saved views', () => {
+    expect(BlitView.SampleVariance).toBe(8);
+    expect(BlitView.TransportWeight).toBe(9);
+    expect(() =>
+      normalizeSettings(defaultSettings, JSON.parse('{"blitView":7}'))
+    ).toThrow('Invalid setting: blitView');
   });
 });

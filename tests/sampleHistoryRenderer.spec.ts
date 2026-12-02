@@ -2,8 +2,8 @@ import { expect, it } from 'vitest';
 import { vec3 } from 'gl-matrix';
 import { facesBVH } from '../src/bv';
 import { createRenderer } from '../src/render';
+import { createTestState as createAppState } from './support/appState';
 import {
-  createAppState,
   SampleRetention,
   ShadingModel,
   SkyboxType,
@@ -11,7 +11,6 @@ import {
   ProjectionType,
 } from '../src/store';
 import { createFace, type Model } from '../src/scene/geometry';
-
 function quad(z: number, left = -10, right = 10, materialIdx = 0): Model {
   const vertices = [
     [left, -10, z],
@@ -45,7 +44,6 @@ function quad(z: number, left = -10, right = 10, materialIdx = 0): Model {
     bvh: facesBVH(faces, vertices),
   };
 }
-
 it('caps real records, replaces oldest or freezes first, and preserves positions when samples change pixels/layers', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:64px;height:36px';
@@ -54,8 +52,10 @@ it('caps real records, replaces oldest or freezes first, and preserves positions
   state.setSettings({
     randomSeed: 123,
     skybox: SkyboxType.None,
-    bouncesDepth: 1,
     gBuffer: { layers: 2, samples: 4 },
+    gi: {
+      bouncesDepth: 1,
+    },
   });
   const renderer = await createRenderer(canvas, state);
   const frame = () => renderer.renderFrame(performance.now());
@@ -103,7 +103,6 @@ it('caps real records, replaces oldest or freezes first, and preserves positions
     );
     expect(state.runtime.historyRevision).toBe(debugRevision);
     state.setSettings({ reprojection: { debug: false } });
-
     state.setSettings({ gBuffer: { policy: SampleRetention.KeepFirst } });
     for (let i = 0; i < 6; i++) await frame();
     const before = await renderer.inspectSamples(32, 18);
@@ -131,7 +130,6 @@ it('caps real records, replaces oldest or freezes first, and preserves positions
     expect(back.mean).toEqual([1, 0, 0]);
     // Sampling continues independently on newly exposed pixels and empty lists.
     expect(front.samples.length).toBeGreaterThan(0);
-
     // Returning to the original view must preserve the same record, without drift.
     for (let i = 0; i < 4; i++) {
       state.setRuntime('position', [0, 0, 0]);
@@ -151,7 +149,6 @@ it('caps real records, replaces oldest or freezes first, and preserves positions
         )
       ).toEqual(sample);
     }
-
     state.setSettings({ exposure: 2 });
     await frame();
     expect(state.runtime.historyRevision).toBe(revision);
@@ -176,7 +173,6 @@ it('caps real records, replaces oldest or freezes first, and preserves positions
     canvas.remove();
   }
 }, 60000);
-
 it('reconstructs color and variance from retained observations and supports orthographic reprojection', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:64px;height:36px';
@@ -186,8 +182,10 @@ it('reconstructs color and variance from retained observations and supports orth
     randomSeed: 321,
     skybox: SkyboxType.None,
     tonemapping: Tonemapping.None,
-    bouncesDepth: 1,
     gBuffer: { layers: 1, samples: 16, policy: SampleRetention.KeepFirst },
+    gi: {
+      bouncesDepth: 1,
+    },
   });
   const renderer = await createRenderer(canvas, state);
   const frame = () => renderer.renderFrame(performance.now());
@@ -226,7 +224,6 @@ it('reconstructs color and variance from retained observations and supports orth
         Math.round(linearToSrgb(retained.mean[c]) * 255),
         0
       );
-
     state.setSettings({
       gBuffer: { samples: 3 },
       camera: {

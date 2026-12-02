@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createRenderer } from '../src/render';
 import { BlitView } from '../src/store';
-import { createAppState } from '../src/store';
+import { createTestState as createAppState } from './support/appState';
 import { loadReferenceScene } from '../src/scene/presets';
 
 it('keeps diagnostics out of history, recovers from failed loads, and releases replaced resources', async () => {

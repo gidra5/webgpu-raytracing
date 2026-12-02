@@ -1,15 +1,16 @@
 import { expect, it } from 'vitest';
 import { render } from 'solid-js/web';
 import UI from '../src/UI';
-import MemoryReport from '../src/MemoryReport';
+import { testSettings as defaultSettings } from './support/appState';
 import { validateSampleHistoryAllocation } from '../src/shaders/sampleHistory';
+import MemoryReport from '../src/MemoryReport';
 import {
   appState,
-  defaultSettings,
   ProjectionType,
   SampleRetention,
+  TransportMethod,
+  TransportCorrectness,
 } from '../src/store';
-
 it('shows allocation shares separately from real device limits without inventing total VRAM', () => {
   const host = document.createElement('div');
   const report = {
@@ -106,14 +107,45 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(tab('Camera').getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(tab('Camera'));
     expect(host.textContent).not.toContain('Panini distance');
-    appState.setSettings({ camera: { projectionType: ProjectionType.Panini } });
+    appState.setSettings({
+      camera: {
+        projectionType: ProjectionType.Panini,
+      },
+    });
     expect(input('Panini distance')).toBeTruthy();
     edit('Aperture radius', '0.1');
     expect(input('Focus distance')).toBeTruthy();
     tab('Render').click();
+    expect(host.textContent).not.toContain('Split-float projection');
+    expect(host.querySelector('#panel-Debug')?.textContent).not.toContain(
+      'Depth bins'
+    );
+    for (const name of [
+      'Depth layers',
+      'Retained samples per pixel / layer (N)',
+    ])
+      expect(input(name).closest('[role="tabpanel"]')?.id).toBe('panel-Render');
+    edit('Samples per frame', '3');
+    expect(appState.store.gi.samplesPerBounce).toBe(3);
+    expect(
+      input('Samples per frame').closest('details')?.querySelector('summary')
+        ?.textContent
+    ).toBe('GI accumulation');
+    expect(input('Bounces').closest('details')).toBe(
+      input('Samples per frame').closest('details')
+    );
+    const probabilityRevision = appState.runtime.historyRevision;
+    edit('Pixel rendering probability', '0.25');
+    expect(appState.store.pixelRenderProbability).toBe(0.25);
+    expect(appState.runtime.historyRevision).toBe(probabilityRevision);
+    edit('Pixel rendering probability', '-0.1');
+    expect(appState.store.pixelRenderProbability).toBe(0.25);
+    edit('Pixel rendering probability', '0.01');
+    expect(input('Pixel rendering probability').validity.valid).toBe(true);
+    expect(appState.store.pixelRenderProbability).toBe(0.01);
     disclosure('Reprojection').open = true;
     expect(disclosure('Reprojection').querySelector('fieldset')!.disabled).toBe(
-      true
+      false
     );
     edit('Retained samples per pixel / layer (N)', '12');
     expect(appState.store.gBuffer.samples).toBe(12);
@@ -164,9 +196,11 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       .click();
     expect(appState.store.exposure).toBe(2);
     edit('Bounces', '17');
-    expect(appState.store.bouncesDepth).toBe(defaultSettings.bouncesDepth);
+    expect(appState.store.gi.bouncesDepth).toBe(
+      defaultSettings.gi.bouncesDepth
+    );
     edit('Bounces', '6');
-    expect(appState.store.bouncesDepth).toBe(6);
+    expect(appState.store.gi.bouncesDepth).toBe(6);
     expect(appState.runtime.counter).toBe(0);
     tab('Scene').click();
     tab('Render').click();
@@ -179,5 +213,135 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     host.remove();
     appState.setSettings(structuredClone(defaultSettings));
     appState.setRuntime('sceneId', 'reference');
+  }
+});
+it('exposes conditional transport controls, restores rejected edits and resets the experimental section', () => {
+  appState.setSettings(structuredClone(defaultSettings));
+  const host = document.createElement('div');
+  document.body.append(host);
+  const dispose = render(
+    () => (
+      <UI
+        actions={{
+          selectScene: async () => {},
+          scenes: () => [],
+          resetCamera: () => {},
+          resetSettings: () => {},
+          defaults: () => structuredClone(defaultSettings),
+          cameras: () => [],
+        }}
+      />
+    ),
+    host
+  );
+  const label = (name: string) =>
+    [...host.querySelectorAll('label')].find(
+      (e) => e.querySelector('span')?.textContent === name
+    );
+  const choose = (name: string, value: number) => {
+    const element = label(name)!.querySelector('select')!;
+    element.value = String(value);
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+    return element;
+  };
+  try {
+    host.querySelector<HTMLButtonElement>('#tab-Render')!.click();
+    const section = [...host.querySelectorAll('details')].find(
+      (e) =>
+        e.querySelector('summary')?.textContent ===
+        'Sample transport (experimental)'
+    )!;
+    expect(section.open).toBe(false);
+    const giSection = [...host.querySelectorAll('details')].find(
+      (e) => e.querySelector('summary')?.textContent === 'GI accumulation'
+    )!;
+    expect(giSection.open).toBe(false);
+    expect(label('Shared indirect lighting')!.closest('details')).toBe(
+      giSection
+    );
+    const independentGI = label('Shared indirect lighting')!.querySelector(
+      'input'
+    )!;
+    expect(independentGI.disabled).toBe(false);
+    independentGI.click();
+    expect(appState.store.gi.enabled).toBe(true);
+    expect(appState.store.transport.method).toBe(TransportMethod.Off);
+    expect(label('Indirect coverage')).toBeUndefined();
+    expect(label('Layer connection probability')).toBeDefined();
+    expect(label('Visibility neighbors/sample')).toBeDefined();
+    const progressive = label(
+      'Progressive cached bounces (experimental)'
+    )!.querySelector('input')!;
+    expect(progressive.checked).toBe(true);
+    const coherent = label('Coherent GI rays')!.querySelector('input')!;
+    expect(coherent.checked).toBe(true);
+    const coherenceRevision = appState.runtime.historyRevision;
+    coherent.click();
+    expect(appState.store.gi.coherentSampling).toBe(false);
+    expect(appState.runtime.historyRevision).toBe(coherenceRevision);
+    expect(label('Pair preconditioner strength')).toBeUndefined();
+    progressive.click();
+    expect(appState.store.gi.progressive).toBe(false);
+    expect(label('Coherent GI rays')).toBeUndefined();
+    expect(label('Pair preconditioner strength')).toBeDefined();
+    progressive.click();
+    expect(label('Coherent GI rays')!.querySelector('input')!.checked).toBe(
+      false
+    );
+    expect(label('Verification probability')).toBeUndefined();
+    const resolution = label('Resolution scale')!.querySelector('input')!;
+    resolution.value = '0.25';
+    expect(resolution.validity.valid).toBe(true);
+    resolution.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.resolutionScale).toBe(0.25);
+    expect(label('Step gain')!.querySelector('input')!.validity.valid).toBe(
+      true
+    );
+    section.open = true;
+    expect(
+      label('Movement method')!
+        .querySelector('select')!
+        .getAttribute('aria-label')
+    ).toBe('Movement method');
+    choose('Movement method', TransportMethod.Deterministic);
+    expect(label('Movement step')).toBeUndefined();
+    expect(label('Verification probability')).toBeDefined();
+    let probability = label('Verification probability')!.querySelector(
+      'input'
+    )!;
+    probability.value = '0';
+    probability.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.transport.verification).toBe(0.25);
+    expect(probability.value).toBe('0.25');
+    choose('Correctness', TransportCorrectness.Consistency);
+    probability = label('Verification probability')!.querySelector('input')!;
+    probability.value = '0';
+    probability.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.transport.verification).toBe(0);
+    const select = choose('Correctness', TransportCorrectness.FiniteCorrect);
+    expect(select.value).toBe(String(TransportCorrectness.Consistency));
+    const gi = label('Shared indirect lighting')!.querySelector('input')!;
+    gi.click();
+    expect(appState.store.gi.enabled).toBe(false);
+    expect(label('Indirect coverage')).toBeUndefined();
+    expect(label('Bounces')).toBeDefined();
+    expect(label('Samples per frame')).toBeDefined();
+    gi.click();
+    expect(label('Indirect coverage')).toBeDefined();
+    expect(label('Bounces')).toBeDefined();
+    appState.setSettings({ gi: { enabled: true, bouncesDepth: 6 } });
+    giSection.querySelector<HTMLButtonElement>('.reset')!.click();
+    expect(appState.store.gi.enabled).toBe(defaultSettings.gi.enabled);
+    expect(appState.store.gi.bouncesDepth).toBe(
+      defaultSettings.gi.bouncesDepth
+    );
+    expect(appState.store.transport.method).toBe(TransportMethod.Deterministic);
+    section.querySelector<HTMLButtonElement>('.reset')!.click();
+    expect(appState.store.transport.method).toBe(TransportMethod.Off);
+    expect(document.pointerLockElement).toBeNull();
+  } finally {
+    dispose();
+    host.remove();
+    appState.setSettings(structuredClone(defaultSettings));
   }
 });

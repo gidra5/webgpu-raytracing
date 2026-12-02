@@ -1,6 +1,5 @@
 import { quat, vec3 } from 'gl-matrix';
 import { appState, type AppState } from './store';
-
 /** Input listeners belong to the canvas lifecycle; form controls never capture movement. */
 export function createControls(
   canvas: HTMLCanvasElement,
@@ -10,7 +9,11 @@ export function createControls(
   const keys = new Set<string>();
   let inputTime = performance.now();
   let pending:
-    | { position: vec3; orientation: quat; revision: number }
+    | {
+        position: vec3;
+        orientation: quat;
+        revision: number;
+      }
     | undefined;
   const discardObsoleteInput = () => {
     if (pending && pending.revision !== state.runtime.cameraRevision)

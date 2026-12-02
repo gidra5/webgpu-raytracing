@@ -1,6 +1,5 @@
 import type { RendererSettings } from '../store';
 import { FovOrientation, LensShape, ProjectionType } from '../store';
-
 export default (store: RendererSettings) => /* wgsl */ `
   const cameraFovAngle = ${store.camera.fov};
   const cameraFovDistance = ${store.camera.orthographicSize / 2};
@@ -11,6 +10,7 @@ export default (store: RendererSettings) => /* wgsl */ `
   const projectionType = ${store.camera.projectionType};
   const verticalCompression = ${store.camera.verticalCompression};
   const fovOrientation = ${store.camera.fovOrientation};
+  var<private> cameraLens:vec2f;
 
   fn pinholeRayDirection(pixel: vec2f) -> vec3f {
     return normalize(vec3(pixel, cameraRayZ));
@@ -44,9 +44,9 @@ export default (store: RendererSettings) => /* wgsl */ `
     let angle = pixel * clampedHalfFOV;
 
     return normalize(vec3(
-      -sin(angle.x), 
-      -sin(angle.y) * cos(angle.x), 
-      cos(angle.y) * cos(angle.x)
+      sin(angle.x),
+      sin(angle.y) * cos(angle.x),
+      -cos(angle.y) * cos(angle.x)
     ));
   }
 
@@ -55,6 +55,7 @@ export default (store: RendererSettings) => /* wgsl */ `
   }
 
   fn thinLensRay(dir: vec3f, uv: vec2f) -> Ray {
+    if circleOfConfusionRadius==0.0&&dir.z>=0.0{return Ray(vec3f(0),dir);}
     let pos = vec3(uv * circleOfConfusionRadius, 0.f);
     let focusPoint = -dir * lensFocusDistance / dir.z;
     return Ray(
@@ -122,7 +123,8 @@ export default (store: RendererSettings) => /* wgsl */ `
 
     let rayDirection = cameraRayDirection(uv);
     
-    var ray = thinLensRay(rayDirection, sampleLens());
+    cameraLens=sampleLens();
+    var ray = thinLensRay(rayDirection, cameraLens);
     ray.pos += cameraRayPosition(uv);
     return ray_transform(ray, view);
   }

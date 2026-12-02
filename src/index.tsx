@@ -139,6 +139,8 @@ function App() {
   return (
     <UI
       actions={{
+        inspectTransport: async () => renderer?.inspectTransport(),
+        inspectGI: async () => renderer?.inspectGI(),
         selectScene,
         quality,
         setQuality: async (profile) => {

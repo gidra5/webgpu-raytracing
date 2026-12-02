@@ -4,7 +4,6 @@ import { loadReferenceScene, referenceCameras } from './presets';
 import { instanceBounds } from './acceleration';
 import { mat4, quat, vec3 } from 'gl-matrix';
 import { defaultSettings, type AppState } from '../store';
-
 export const sceneCatalog = catalog;
 export const assetBase =
   import.meta.env.VITE_SCENE_ASSET_BASE ??
@@ -143,14 +142,16 @@ export function sceneCamera(scene: SceneAsset, direction = [0.5, 0.25, 2.2]) {
   return {
     name: 'Overview',
     movementSpeed: Math.min(100, Math.max(0.01, radius * 0.5)),
+    focusDistance: vec3.distance(position, center),
     position: Array.from(position),
     orientation: Array.from(mat4.getRotation(quat.create(), world)),
     yfov: Math.PI / 3,
-    focusDistance: vec3.distance(position, center),
   };
 }
 export function resourcePreferences(settings: AppState['store']) {
   return {
+    gi: { ...settings.gi },
+    transport: { ...settings.transport },
     resolutionScale: settings.resolutionScale,
   };
 }
@@ -178,20 +179,28 @@ export function settingsForScene(
   id: string,
   resources?: ReturnType<typeof resourcePreferences>
 ) {
+  const gi = {
+    ...defaultSettings.gi,
+    ...resources?.gi,
+    // Coherence is a scene preference; the other GI controls stay global.
+    coherentSampling:
+      id !== 'reference' &&
+      scene.models.reduce(
+        (count, model) => count + (model.source ?? model).faces.length,
+        0
+      ) > 100000,
+  };
   if (id === 'reference')
-    return { ...structuredClone(defaultSettings), ...resources };
+    return { ...structuredClone(defaultSettings), ...resources, gi };
   const camera = sceneCamera(scene);
   const preset = sceneCatalog.find((s) => s.id === id) as
-    | { exposure?: number; sunDirection?: number[] }
+    | {
+        exposure?: number;
+        sunDirection?: number[];
+      }
     | undefined;
   return {
     ...structuredClone(defaultSettings),
-    gBuffer: { ...defaultSettings.gBuffer, layers: 1 },
-    skybox: scene.environmentURL ? 2 : 1,
-    environmentIntensity: scene.environmentIntensity ?? 1,
-    exposure: preset?.exposure ?? 1,
-    sunDirection: preset?.sunDirection ?? defaultSettings.sunDirection,
-    ...resources,
     camera: {
       ...defaultSettings.camera,
       fov: camera.yfov ?? Math.PI / 3,
@@ -201,5 +210,12 @@ export function settingsForScene(
       jitterStrength: 1,
       fovOrientation: 1,
     },
+    gBuffer: { ...defaultSettings.gBuffer, layers: 1 },
+    skybox: scene.environmentURL ? 2 : 1,
+    environmentIntensity: scene.environmentIntensity ?? 1,
+    exposure: preset?.exposure ?? 1,
+    sunDirection: preset?.sunDirection ?? defaultSettings.sunDirection,
+    ...resources,
+    gi,
   };
 }

@@ -1,30 +1,26 @@
-import type { GPUMemoryReport } from './gpuMemory';
 import { mat4, quat, vec2, vec3 } from 'gl-matrix';
 import { batch, createRoot, createMemo, type Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
+import type { GPUMemoryReport } from './gpuMemory';
 export enum NormalsType {
   Flat,
   Interpolated,
 }
-
 export enum ProjectionType {
   Fisheye,
   Panini,
   Perspective,
   Orthographic,
 }
-
 export enum FovOrientation {
   Horizontal,
   Vertical,
   Diagonal,
 }
-
 export enum LensShape {
   Circle,
   Square,
 }
-
 export enum Tonemapping {
   Reinhard,
   Filmic,
@@ -32,24 +28,34 @@ export enum Tonemapping {
   Lottes,
   None,
 }
-
 export enum SkyboxType {
   None,
   Plain,
   Exr,
 }
-
 export enum SampleRetention {
   ReplaceOldest,
   UniformReservoir,
   KeepFirst,
 }
-
 export enum ShadingModel {
   Diffuse,
   MetallicRoughness,
 }
-
+export enum TransportMethod {
+  Off,
+  ScoreMixture,
+  Deterministic,
+  Metropolis,
+}
+export enum TransportCorrectness {
+  FiniteCorrect,
+  Consistency,
+}
+export enum TransportCoverage {
+  FullScene,
+  RetainedLayers,
+}
 export enum BlitView {
   Image,
   PrevImage,
@@ -58,12 +64,16 @@ export enum BlitView {
   DepthDelta,
   Normals,
   HistorySamples,
+  // Keep serialized diagnostic IDs stable.
   SampleVariance = 8,
+  TransportWeight,
+  TransportResidual,
+  TransportVerification,
+  TransportDisplacement,
+  TransportAcceptance,
+  TransportCoverage,
 }
-
 export const defaultSettings = {
-  bouncesDepth: 4,
-  samplesPerBounce: 1,
   shadingModel: ShadingModel.Diffuse,
   randomSeed: 0,
   exposure: 1,
@@ -78,9 +88,38 @@ export const defaultSettings = {
     pointAccuracy: 1e-4,
     debug: false,
   },
-  gBuffer: { layers: 2, samples: 4, policy: SampleRetention.ReplaceOldest },
+  gBuffer: { layers: 2, samples: 4, policy: SampleRetention.KeepFirst },
   depthLayer: 0,
   resolutionScale: 1,
+  pixelRenderProbability: 0.01,
+  gi: {
+    enabled: false,
+    progressive: true,
+    coherentSampling: false,
+    coverage: TransportCoverage.FullScene,
+    layerProbability: 1,
+    cacheSize: 8,
+    walkDepth: 1,
+    referencesPerPath: 1,
+    coupling: 0.5,
+    gain: 1,
+    offset: 1,
+    exponent: 0.51,
+    paused: false,
+    bouncesDepth: 1,
+    samplesPerBounce: 1,
+  },
+  transport: {
+    method: TransportMethod.Off,
+    correctness: TransportCorrectness.FiniteCorrect,
+    spatial: true,
+    step: 0.001,
+    verification: 0.25,
+    adaptiveVerification: true,
+    guideBlend: 0.25,
+    refinements: 1,
+    paused: false,
+  },
   bvh: { maxDepth: 32, leafSoftMaxSize: 4 },
   debugBVH: false,
   blitView: BlitView.Image,
@@ -104,40 +143,94 @@ export const defaultSettings = {
 };
 export type RendererSettings = typeof defaultSettings;
 export type CameraSettings = RendererSettings['camera'];
+/** Nonlinear projections must stay on a finite, invertible branch for sample reuse. */
+export function validateCameraProjection(
+  camera: CameraSettings,
+  width: number,
+  height: number
+) {
+  const sensor =
+    camera.fovOrientation === FovOrientation.Vertical
+      ? height
+      : camera.fovOrientation === FovOrientation.Diagonal
+        ? Math.hypot(width, height)
+        : width;
+  const horizontal = ((width / sensor) * camera.fov) / 2;
+  const vertical = ((height / sensor) * camera.fov) / 2;
+  if (
+    camera.projectionType === ProjectionType.Fisheye &&
+    (horizontal >= Math.PI / 2 ||
+      vertical >= (camera.circleOfConfusion > 0 ? Math.PI / 2 : Math.PI))
+  )
+    throw new Error(
+      'Fisheye projection folds at this field of view and aspect ratio. Reduce the field of view or use the diagonal field-of-view axis. Lens rays must face the focal plane.'
+    );
+  if (camera.projectionType === ProjectionType.Panini) {
+    const half = camera.fov / 2;
+    const scale = Math.atan2(
+      Math.sin(half),
+      Math.cos(half) + camera.paniniDistance
+    );
+    if (
+      horizontal * scale >= Math.atan2(1, camera.paniniDistance) ||
+      vertical * scale >= Math.PI / 2
+    )
+      throw new Error(
+        'Panini projection leaves its finite forward branch at this field of view and aspect ratio. Reduce the field of view or use the diagonal field-of-view axis.'
+      );
+  }
+}
+/** Shared radiance records can be used with or without sample movement. */
+export function usesSampleField(settings: RendererSettings) {
+  return (
+    settings.gi.enabled || settings.transport.method !== TransportMethod.Off
+  );
+}
+export function usesTransportHistory(settings: RendererSettings) {
+  return settings.transport.method !== TransportMethod.Off;
+}
+export function usesLegacyGI(settings: RendererSettings) {
+  return settings.gi.enabled && !usesTransportHistory(settings);
+}
 export type SettingsPatch = {
   [K in keyof RendererSettings]?: RendererSettings[K] extends object
     ? Partial<RendererSettings[K]>
     : RendererSettings[K];
 };
-/** Accept older flat camera settings at the input boundary. */
+/** Accept old capture JSON at the boundary; application state only uses nested settings. */
 export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
   const next = { ...input } as Record<string, any>;
+  // Old capture files may contain the retired application allocation caps.
   for (const name of ['textureMaxSize', 'textureBudgetMiB', 'historyBudgetMiB'])
     delete next[name];
-  const camera = { ...next.camera };
-  for (const name of [
-    'fov',
-    'far',
-    'near',
-    'fovOrientation',
-    'focusDistance',
-    'orthographicSize',
-    'circleOfConfusion',
-    'paniniDistance',
-    'verticalCompression',
-    'projectionType',
-    'lensShape',
-    'jitterStrength',
-    'sensitivity',
-    'speed',
-    'runSpeed',
-  ]) {
-    if (name in next) {
-      camera[name] = next[name];
-      delete next[name];
-    }
+  for (const [group, names] of Object.entries({
+    camera: [
+      'fov',
+      'near',
+      'far',
+      'fovOrientation',
+      'focusDistance',
+      'orthographicSize',
+      'circleOfConfusion',
+      'paniniDistance',
+      'verticalCompression',
+      'projectionType',
+      'lensShape',
+      'jitterStrength',
+      'speed',
+      'runSpeed',
+      'sensitivity',
+    ],
+    gi: ['bouncesDepth', 'samplesPerBounce'],
+  })) {
+    const legacy: Record<string, unknown> = {};
+    for (const name of names)
+      if (name in next) {
+        legacy[name] = next[name];
+        delete next[name];
+      }
+    if (Object.keys(legacy).length) next[group] = { ...legacy, ...next[group] };
   }
-  if (Object.keys(camera).length) next.camera = camera;
   return next as SettingsPatch;
 }
 export type SettingsEffect =
@@ -147,8 +240,8 @@ export type SettingsEffect =
   | 'resources'
   | 'acceleration';
 const ranges: Record<string, [number, number, boolean?]> = {
-  bouncesDepth: [1, 16, true],
-  samplesPerBounce: [1, 16, true],
+  'gi.bouncesDepth': [1, 16, true],
+  'gi.samplesPerBounce': [1, 16, true],
   randomSeed: [0, 0xffffffff, true],
   'camera.fov': [Math.PI / 180, Math.PI * 0.99],
   'camera.near': [0.0001, 1000],
@@ -162,6 +255,7 @@ const ranges: Record<string, [number, number, boolean?]> = {
   environmentIntensity: [0, 10000],
   sunIntensity: [0, 10000],
   resolutionScale: [0.1, 2],
+  pixelRenderProbability: [0, 1],
   'camera.jitterStrength': [0, 1],
   'camera.sensitivity': [0.0001, 0.1],
   'camera.speed': [0.001, 10000],
@@ -169,6 +263,18 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'reprojection.pointAccuracy': [1e-8, 1],
   'gBuffer.layers': [1, 4, true],
   'gBuffer.samples': [1, 64, true],
+  'gi.layerProbability': [0, 1],
+  'gi.cacheSize': [0, 32, true],
+  'gi.walkDepth': [1, 16, true],
+  'gi.referencesPerPath': [1, 16, true],
+  'gi.coupling': [0, 1],
+  'gi.gain': [0.001, 1],
+  'gi.offset': [1, 1000],
+  'gi.exponent': [0.51, 1],
+  'transport.step': [0.000001, 1 / 32],
+  'transport.verification': [0, 1],
+  'transport.guideBlend': [0, 1],
+  'transport.refinements': [1, 64, true],
   depthLayer: [0, 3, true],
   'bvh.maxDepth': [2, 32, true],
   'bvh.leafSoftMaxSize': [1, 64, true],
@@ -213,62 +319,107 @@ export function normalizeSettings(
       'Sun direction must contain three finite values and cannot be zero.'
     );
   for (const [key, values] of Object.entries({
-    projectionType: ProjectionType,
-    fovOrientation: FovOrientation,
-    lensShape: LensShape,
     normalsType: NormalsType,
     tonemapping: Tonemapping,
     skybox: SkyboxType,
     shadingModel: ShadingModel,
     blitView: BlitView,
   }))
-    if (
-      !Object.values(values).includes(
-        key in next.camera ? next.camera[key] : next[key]
-      )
-    )
+    if (!Object.values(values).includes(next[key]))
       throw new Error('Invalid setting: ' + key);
+  for (const [key, values] of Object.entries({
+    projectionType: ProjectionType,
+    fovOrientation: FovOrientation,
+    lensShape: LensShape,
+  }))
+    if (!Object.values(values).includes(next.camera[key]))
+      throw new Error('Invalid camera setting: ' + key);
   if (!Object.values(SampleRetention).includes(next.gBuffer.policy))
     throw new Error('Invalid sample retention policy');
+  for (const [key, enumeration] of Object.entries({
+    method: TransportMethod,
+    correctness: TransportCorrectness,
+  }))
+    if (!Object.values(enumeration).includes(next.transport[key]))
+      throw new Error('Invalid transport ' + key);
+  if (!Object.values(TransportCoverage).includes(next.gi.coverage))
+    throw new Error('Invalid GI coverage');
+  if (usesSampleField(next)) {
+    if (next.shadingModel !== ShadingModel.Diffuse)
+      throw new Error(
+        'GI accumulation and sample transport currently require diffuse shading.'
+      );
+    if (
+      usesTransportHistory(next) &&
+      (next.camera.circleOfConfusion !== 0 ||
+        ![ProjectionType.Perspective, ProjectionType.Orthographic].includes(
+          next.camera.projectionType
+        ))
+    )
+      throw new Error(
+        'Sample transport requires a pinhole perspective or orthographic camera; standalone GI supports the other camera modes.'
+      );
+    if (
+      usesTransportHistory(next) &&
+      next.transport.correctness === TransportCorrectness.FiniteCorrect &&
+      next.transport.verification === 0
+    )
+      throw new Error(
+        'Finite-correct transport needs a verification probability greater than zero.'
+      );
+  }
   next.depthLayer = Math.min(next.depthLayer, next.gBuffer.layers - 1);
+  if (!usesTransportHistory(next) && next.blitView >= BlitView.TransportWeight)
+    next.blitView = BlitView.Image;
   return next;
 }
 export function classifySettings(patch: SettingsPatch): SettingsEffect {
   patch = migrateSettingsPatch(patch);
   const keys = Object.keys(patch);
-  if (
-    keys.length === 1 &&
-    keys[0] === 'reprojection' &&
-    Object.keys(patch.reprojection!).every((key) => key === 'debug')
-  )
-    return 'display';
   if (keys.includes('bvh')) return 'acceleration';
   if (
     keys.includes('resolutionScale') ||
+    (patch.camera && 'circleOfConfusion' in patch.camera) ||
+    (patch.gi && ('enabled' in patch.gi || 'cacheSize' in patch.gi)) ||
+    (patch.transport && 'method' in patch.transport) ||
     (patch.gBuffer && ('layers' in patch.gBuffer || 'samples' in patch.gBuffer))
   )
     return 'resources';
-  if (
-    keys.every((k) =>
-      [
-        'exposure',
-        'tonemapping',
-        'blitView',
-        'depthLayer',
-        'debugBVH',
-      ].includes(k)
-    )
-  )
-    return 'display';
-  if (
-    keys.length === 1 &&
-    patch.camera &&
-    Object.keys(patch.camera).every((k) =>
-      ['speed', 'runSpeed', 'sensitivity'].includes(k)
-    )
-  )
-    return 'controls';
-  return 'history';
+  const paths = Object.entries(patch).flatMap(([key, value]) =>
+    typeof value === 'object' && !Array.isArray(value)
+      ? Object.keys(value).map((name) => key + '.' + name)
+      : [key]
+  );
+  const controls = ['camera.speed', 'camera.runSpeed', 'camera.sensitivity'];
+  const preservesHistory = (path: string) =>
+    controls.includes(path) ||
+    [
+      'exposure',
+      'tonemapping',
+      'blitView',
+      'depthLayer',
+      'debugBVH',
+      'pixelRenderProbability',
+      'reprojection.debug',
+      'gi.paused',
+      'gi.coherentSampling',
+      'gi.layerProbability',
+      'gi.walkDepth',
+      'gi.referencesPerPath',
+      'gi.coupling',
+      'gi.gain',
+      'gi.offset',
+      'gi.exponent',
+      'gi.samplesPerBounce',
+      'transport.paused',
+      'transport.step',
+      'transport.verification',
+      'transport.adaptiveVerification',
+      'transport.guideBlend',
+      'transport.refinements',
+    ].includes(path);
+  if (!paths.every(preservesHistory)) return 'history';
+  return paths.some((path) => controls.includes(path)) ? 'controls' : 'display';
 }
 export function createAppState() {
   return createRoot((disposeState) => {
@@ -292,10 +443,15 @@ export function createAppState() {
       memoryBytes: 0,
       memory: null as GPUMemoryReport | null,
       historyBufferLimitBytes: 0,
+      transportTarget: '',
       gpuDescription: '',
       timestampSupported: false,
       loadMs: 0,
-      clips: [] as { name: string; duration: number; camera?: boolean }[],
+      clips: [] as {
+        name: string;
+        duration: number;
+        camera?: boolean;
+      }[],
       animation: {
         clip: 0,
         playing: false,
@@ -321,7 +477,10 @@ export function createAppState() {
     let settingsHeld = 0;
     let pendingSettings: RendererSettings | undefined;
     let pendingCamera:
-      | { position: number[]; orientation: number[] }
+      | {
+          position: number[];
+          orientation: number[];
+        }
       | undefined;
     const setSettings = (patch: SettingsPatch) => {
       patch = migrateSettingsPatch(patch);
@@ -421,11 +580,7 @@ export function createAppState() {
     const cameraMoved = () => {
       if (
         !store.reprojection.enabled ||
-        store.camera.circleOfConfusion > 0 ||
-        store.shadingModel !== ShadingModel.Diffuse ||
-        ![ProjectionType.Perspective, ProjectionType.Orthographic].includes(
-          store.camera.projectionType
-        )
+        store.shadingModel !== ShadingModel.Diffuse
       )
         resetCounter();
     };
@@ -475,7 +630,6 @@ export function createAppState() {
     };
   });
 }
-
 export type AppState = ReturnType<typeof createAppState>;
 export const appState = createAppState();
 export const {

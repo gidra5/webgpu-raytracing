@@ -10,19 +10,29 @@ import {
   BlitView,
   SampleRetention,
   ShadingModel,
+  TransportMethod,
+  TransportCorrectness,
+  TransportCoverage,
+  usesTransportHistory,
+  usesLegacyGI,
   type SettingsPatch,
   type RendererSettings,
 } from './store';
 import type { SceneCamera } from './scene/gltf';
 import './ui.css';
 import MemoryReport from './MemoryReport';
-import { sampleHistoryLayout } from './shaders/sampleHistory';
-
+import { sampleHistoryLayout, guideTileCount } from './shaders/sampleHistory';
 export type UIActions = {
+  inspectTransport?: () => Promise<unknown>;
+  inspectGI?: () => Promise<unknown>;
   selectScene: (id: string, profile?: 'full' | 'preview') => Promise<void>;
   quality?: () => 'full' | 'preview';
   setQuality?: (quality: 'full' | 'preview') => Promise<void>;
-  scenes: () => { id: string; name: string; available: boolean }[];
+  scenes: () => {
+    id: string;
+    name: string;
+    available: boolean;
+  }[];
   resetCamera: () => void;
   resetSettings: () => void;
   defaults: () => RendererSettings;
@@ -35,13 +45,56 @@ export default function UI(props: { actions: UIActions }) {
     const pixels = runtime.view[0] * runtime.view[1] * store.gBuffer.layers;
     return (
       (2 *
-        (sampleHistoryLayout(pixels, store.gBuffer.samples).bytes +
+        (sampleHistoryLayout(
+          pixels,
+          store.gBuffer.samples,
+          usesTransportHistory(store),
+          guideTileCount(
+            runtime.view[0],
+            runtime.view[1],
+            store.gBuffer.layers
+          ),
+          usesLegacyGI(store) ? store.gi : undefined,
+          store.camera.circleOfConfusion > 0
+        ).bytes +
           pixels * 16)) /
       1048576
     );
   };
   const [tab, setTab] = createSignal('Scene'),
     [collapsed, setCollapsed] = createSignal(false);
+  const [transportMetrics, setTransportMetrics] = createSignal('');
+  const [giMetrics, setGIMetrics] = createSignal('');
+  const readGIMetrics = async () => {
+    try {
+      const m = (await props.actions.inspectGI?.()) as
+        | Record<string, number>
+        | null
+        | undefined;
+      setGIMetrics(
+        m
+          ? `${m.referencePaths} observation paths · ${m.radianceCacheHits} radiance-cache hits · ${m.inViewCacheMisses} in-view misses (${m.sideMismatchCacheMisses} wrong side) · ${m.offscreenCacheMisses} outside-view misses · ${m.invalidUpdates} invalid updates · ${m.negativeRadiance} negative records · ${m.historyRetained} reprojected records · ${m.historyRetentionRejected} retention losses · ${m.historyVisibilityRejected} visibility rejections · ${m.historyOutOfView} left view · ${m.historyFreshPrimary} fresh primaries · ${m.pairUpdates} pair updates · ${m.cacheHits} visibility-cache hits · ${m.visibilityQueries} visibility rays · ${m.admittedHits} admitted hits`
+          : 'Render a GI frame to read statistics.'
+      );
+    } catch (e) {
+      setGIMetrics(String(e));
+    }
+  };
+  const readTransportMetrics = async () => {
+    try {
+      const value = (await props.actions.inspectTransport?.()) as
+        | Record<string, number>
+        | null
+        | undefined;
+      setTransportMetrics(
+        value
+          ? `${value.closestQueries.toLocaleString()} intersection queries · ${value.shadowQueries.toLocaleString()} visibility queries. ${value.verifications.toLocaleString()} / ${value.refinements.toLocaleString()} sample updates verified; ${value.cacheHits.toLocaleString()} / ${value.indirectEvaluations.toLocaleString()} indirect cache hits.`
+          : 'Render a frame to read statistics.'
+      );
+    } catch (error) {
+      setRuntime('error', String(error));
+    }
+  };
   const [bvh, setBvh] = createSignal({ ...store.bvh });
   createEffect(() =>
     setBvh({
@@ -101,7 +154,10 @@ export default function UI(props: { actions: UIActions }) {
       <input
         type="checkbox"
         checked={get(path)}
-        onChange={(e) => set(path, e.currentTarget.checked)}
+        onChange={(e) => {
+          if (!set(path, e.currentTarget.checked))
+            e.currentTarget.checked = Boolean(get(path));
+        }}
       />
     );
   const select = (
@@ -112,8 +168,12 @@ export default function UI(props: { actions: UIActions }) {
     field(
       label,
       <select
+        aria-label={label}
         value={get(path)}
-        onChange={(e) => set(path, Number(e.currentTarget.value))}
+        onChange={(e) => {
+          if (!set(path, Number(e.currentTarget.value)))
+            e.currentTarget.value = String(get(path));
+        }}
       >
         <For
           each={Object.entries(values).filter(([k]) => Number.isNaN(Number(k)))}
@@ -548,9 +608,17 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Quality and sampling',
               <>
-                {number('Resolution scale', 'resolutionScale', 0.1, 2, 0.1)}
-                {number('Bounces', 'bouncesDepth', 1, 16, 1)}
-                {number('Samples per frame', 'samplesPerBounce', 1, 16, 1)}
+                {number('Resolution scale', 'resolutionScale', 0.1, 2, 0.05)}
+                {number(
+                  'Pixel rendering probability',
+                  'pixelRenderProbability',
+                  0,
+                  1
+                )}
+                <p class="hint">
+                  Skipped pixels retain reprojected samples. 0 runs reprojection
+                  only; 1 samples every pixel.
+                </p>
                 {number('Pixel jitter', 'camera.jitterStrength', 0, 1, 0.1)}
                 {select('Shading model', 'shadingModel', ShadingModel)}
                 {select('Surface normals', 'normalsType', NormalsType)}
@@ -558,8 +626,7 @@ export default function UI(props: { actions: UIActions }) {
               true,
               [
                 'resolutionScale',
-                'bouncesDepth',
-                'samplesPerBounce',
+                'pixelRenderProbability',
                 'camera.jitterStrength',
                 'shadingModel',
                 'normalsType',
@@ -578,6 +645,7 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Sample history',
               <>
+                {number('Depth layers', 'gBuffer.layers', 1, 4, 1)}
                 {number(
                   'Retained samples per pixel / layer (N)',
                   'gBuffer.samples',
@@ -598,11 +666,255 @@ export default function UI(props: { actions: UIActions }) {
                 <p class="hint">
                   Each retained record keeps its own position and contribution.
                   Replace oldest keeps tracing; uniform reservoir retains
-                  random-priority samples; keep first stops tracing full lists.
+                  random-priority samples; keep first stops inserting into full
+                  lists. GI lighting updates continue, including during camera
+                  movement, until paused.
                 </p>
               </>,
               true,
-              ['gBuffer.samples', 'gBuffer.policy']
+              ['gBuffer.layers', 'gBuffer.samples', 'gBuffer.policy']
+            )}
+            {group(
+              'Sample transport (experimental)',
+              <>
+                {select('Movement method', 'transport.method', TransportMethod)}
+                <p class="hint">
+                  Transport records use more memory. Start at half resolution;
+                  per-buffer GPU limits still apply.
+                </p>
+                <Show when={store.transport.method !== TransportMethod.Off}>
+                  {select(
+                    'Correctness',
+                    'transport.correctness',
+                    TransportCorrectness
+                  )}
+                  {check('Move within pixels', 'transport.spatial')}
+                  {check('Pause refinement', 'transport.paused')}
+                  <fieldset
+                    disabled={
+                      store.gi.enabled &&
+                      store.gi.coverage === TransportCoverage.RetainedLayers &&
+                      store.transport.correctness ===
+                        TransportCorrectness.FiniteCorrect &&
+                      store.gi.bouncesDepth > 1
+                    }
+                  >
+                    {number(
+                      'Refinements per frame',
+                      'transport.refinements',
+                      1,
+                      64,
+                      1
+                    )}
+                  </fieldset>
+                  <Show
+                    when={
+                      store.transport.method !== TransportMethod.Deterministic
+                    }
+                  >
+                    {number(
+                      'Movement step',
+                      'transport.step',
+                      0.000001,
+                      1 / 32,
+                      0.000001
+                    )}
+                  </Show>
+                  {number(
+                    'Verification probability',
+                    'transport.verification',
+                    0,
+                    1,
+                    0.01
+                  )}
+                  {number(
+                    'Guide update fraction',
+                    'transport.guideBlend',
+                    0,
+                    1,
+                    0.05
+                  )}
+                  <Show when={store.transport.verification > 0}>
+                    {check(
+                      'Verify uncertain predictions',
+                      'transport.adaptiveVerification'
+                    )}
+                    <p class="hint">
+                      The verification probability is a minimum when this is
+                      enabled; missing or incompatible predictions are verified
+                      fully.
+                    </p>
+                  </Show>
+                  <p class="hint">
+                    {runtime.transportTarget}. Lighting predictions travel with
+                    samples; independent rays correct their errors. Requires
+                    diffuse shading and a pinhole camera.
+                  </p>
+                  <Show when={props.actions.inspectTransport}>
+                    <button onClick={() => void readTransportMetrics()}>
+                      Read transport statistics
+                    </button>
+                    <output class="hint">{transportMetrics()}</output>
+                  </Show>
+                  <Show
+                    when={
+                      store.transport.correctness ===
+                      TransportCorrectness.Consistency
+                    }
+                  >
+                    <p class="hint">
+                      Guide changes can cause mixing bias. Without verification,
+                      cache approximation error remains; extra frames alone do
+                      not guarantee physical convergence.
+                    </p>
+                  </Show>
+                </Show>
+              </>,
+              false,
+              [
+                'transport.method',
+                'transport.correctness',
+                'transport.spatial',
+                'transport.paused',
+                'transport.refinements',
+                'transport.step',
+                'transport.verification',
+                'transport.guideBlend',
+                'transport.adaptiveVerification',
+              ]
+            )}
+            {group(
+              'GI accumulation',
+              <>
+                {check('Shared indirect lighting', 'gi.enabled')}
+                {number('Bounces', 'gi.bouncesDepth', 1, 16, 1)}
+                {number('Samples per frame', 'gi.samplesPerBounce', 1, 16, 1)}
+                <Show when={store.gi.enabled}>
+                  <Show when={usesTransportHistory(store)}>
+                    {select(
+                      'Indirect coverage',
+                      'gi.coverage',
+                      TransportCoverage
+                    )}
+                  </Show>
+                  <Show when={store.transport.method === TransportMethod.Off}>
+                    {check(
+                      'Progressive cached bounces (experimental)',
+                      'gi.progressive'
+                    )}
+                    {check('Pause GI updates', 'gi.paused')}
+                    <Show when={store.gi.progressive}>
+                      {check('Coherent GI rays', 'gi.coherentSampling')}
+                      <p class="hint">
+                        Correlates nearby directions to speed traversal. Disable
+                        to compare independent ray noise.
+                      </p>
+                    </Show>
+                    {number(
+                      'Layer connection probability',
+                      'gi.layerProbability',
+                      0,
+                      1,
+                      0.05
+                    )}
+                    {number('Walk length', 'gi.walkDepth', 1, 16, 1)}
+                    {number(
+                      'Reference budget/path',
+                      'gi.referencesPerPath',
+                      1,
+                      16,
+                      1
+                    )}
+                    {number(
+                      'Visibility neighbors/sample',
+                      'gi.cacheSize',
+                      0,
+                      32,
+                      1
+                    )}
+                    <Show when={!store.gi.progressive}>
+                      {number(
+                        'Pair preconditioner strength',
+                        'gi.coupling',
+                        0,
+                        1,
+                        0.05
+                      )}
+                    </Show>
+                    {group(
+                      'GI step schedule',
+                      <>
+                        {number('Step gain', 'gi.gain', 0.001, 1, 0.001)}
+                        {number('Step offset', 'gi.offset', 1, 1000, 1)}
+                        {number('Step exponent', 'gi.exponent', 0.51, 1, 0.01)}
+                      </>,
+                      false,
+                      ['gi.gain', 'gi.offset', 'gi.exponent']
+                    )}
+                    <p class="hint">
+                      {store.gi.progressive
+                        ? 'Cached ray endpoints propagate indirect lighting across frames, even at one bounce. Bounces limits fresh tracing per update. Uncached endpoints receive fresh direct lighting; offscreen transport remains depth-limited. Surface reconstruction is approximate.'
+                        : 'Independent complete paths refine lighting at the selected bounce limit. At one bounce, indirect lighting is excluded. Connections precondition the updates.'}{' '}
+                      The reference budget is an average across visited points.
+                    </p>
+                    <Show when={props.actions.inspectGI}>
+                      <button onClick={() => void readGIMetrics()}>
+                        Read GI statistics
+                      </button>
+                      <output class="hint">{giMetrics()}</output>
+                    </Show>
+                  </Show>
+                  <button onClick={() => appState.resetCounter()}>
+                    Restart GI and samples
+                  </button>
+                </Show>
+                <p class="hint">
+                  Accumulates reflected radiance between surface samples,
+                  independently of sample movement. Depth layers and retained
+                  capacity control coverage.
+                </p>
+                <Show
+                  when={
+                    store.transport.method !== TransportMethod.Off &&
+                    !store.gi.enabled
+                  }
+                >
+                  <p class="hint">
+                    Direct lighting only; indirect propagation is disabled.
+                  </p>
+                </Show>
+                <Show
+                  when={
+                    usesTransportHistory(store) &&
+                    store.gi.enabled &&
+                    store.gi.coverage === TransportCoverage.RetainedLayers
+                  }
+                >
+                  <p class="hint">
+                    Layers-only indirect lighting omits uncached surfaces.
+                    Finite correction refreshes every record against the
+                    changing frozen operator.
+                  </p>
+                </Show>
+              </>,
+              false,
+              [
+                'gi.enabled',
+                'gi.progressive',
+                'gi.coherentSampling',
+                'gi.coverage',
+                'gi.paused',
+                'gi.layerProbability',
+                'gi.cacheSize',
+                'gi.walkDepth',
+                'gi.referencesPerPath',
+                'gi.coupling',
+                'gi.gain',
+                'gi.offset',
+                'gi.exponent',
+                'gi.bouncesDepth',
+                'gi.samplesPerBounce',
+              ]
             )}
             {group(
               'Reprojection',
@@ -611,12 +923,7 @@ export default function UI(props: { actions: UIActions }) {
                 <fieldset
                   disabled={
                     !store.reprojection.enabled ||
-                    store.shadingModel !== ShadingModel.Diffuse ||
-                    store.camera.circleOfConfusion > 0 ||
-                    ![
-                      ProjectionType.Perspective,
-                      ProjectionType.Orthographic,
-                    ].includes(store.camera.projectionType)
+                    store.shadingModel !== ShadingModel.Diffuse
                   }
                 >
                   {number(
@@ -628,10 +935,8 @@ export default function UI(props: { actions: UIActions }) {
                 </fieldset>
                 <p class="hint">
                   Positions are projected individually and visibility is checked
-                  after movement. Cross-view reuse currently requires diffuse
-                  shading, perspective or orthographic projection, and a pinhole
-                  lens. Other modes accumulate while stationary and reset on
-                  movement.
+                  after movement. Diffuse samples support all four projections
+                  and retain aperture coordinates for lens reprojection.
                 </p>
               </>,
               false,
@@ -647,7 +952,18 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Diagnostic views',
               <>
-                {select('View', 'blitView', BlitView)}
+                {select(
+                  'View',
+                  'blitView',
+                  Object.fromEntries(
+                    Object.entries(BlitView).filter(
+                      ([key, value]) =>
+                        Number.isNaN(Number(key)) &&
+                        (usesTransportHistory(store) ||
+                          Number(value) < BlitView.TransportWeight)
+                    )
+                  )
+                )}
                 {number(
                   'Depth layer',
                   'depthLayer',
@@ -660,19 +976,6 @@ export default function UI(props: { actions: UIActions }) {
               </>,
               true,
               ['blitView', 'depthLayer', 'debugBVH', 'reprojection.debug']
-            )}
-            {group(
-              'History buffers',
-              <>
-                {number('Depth layers', 'gBuffer.layers', 1, 4, 1)}
-                <p class="hint">
-                  Two GPU buffers alternate ownership. Capacity and depth layers
-                  determine sample memory; large configurations may require
-                  reduced resolution.
-                </p>
-              </>,
-              false,
-              ['gBuffer.layers']
             )}
             {group(
               'Acceleration structure',

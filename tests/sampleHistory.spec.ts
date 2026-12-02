@@ -29,21 +29,32 @@ it('validates histories against device limits without application budgets', () =
 
 it('matches GPU sample/history alignment, including odd viewport sizes', () => {
   for (const pixels of [1, 9, 64])
-    for (const capacity of [1, 4, 7]) {
-      const layout = sampleHistoryLayout(pixels, capacity);
-      const defs = makeShaderDataDefinitions(
-        structs + sampleHistoryTypes(pixels, capacity)
-      );
-      expect(defs.structs.HistorySample.size).toBe(SAMPLE_BYTES);
-      expect(defs.structs.SampleHistory.size).toBe(layout.bytes);
-      expect(defs.structs.SampleHistory.fields.samples.offset).toBe(
-        layout.samplesOffset
-      );
-      expect(defs.structs.SampleHistory.fields.heads.offset).toBe(
-        layout.headsOffset
-      );
-      expect(layout.samplesOffset % 256).toBe(0);
-    }
+    for (const capacity of [1, 4, 7])
+      for (const lens of [false, true]) {
+        const layout = sampleHistoryLayout(
+          pixels,
+          capacity,
+          false,
+          0,
+          undefined,
+          lens
+        );
+        const defs = makeShaderDataDefinitions(
+          structs +
+            sampleHistoryTypes(pixels, capacity, false, 0, undefined, lens)
+        );
+        expect(defs.structs.HistorySample.size).toBe(
+          SAMPLE_BYTES + (lens ? 16 : 0)
+        );
+        expect(defs.structs.SampleHistory.size).toBe(layout.bytes);
+        expect(defs.structs.SampleHistory.fields.samples.offset).toBe(
+          layout.samplesOffset
+        );
+        expect(defs.structs.SampleHistory.fields.heads.offset).toBe(
+          layout.headsOffset
+        );
+        expect(layout.samplesOffset % 256).toBe(0);
+      }
 });
 
 it('retains complete records deterministically with oldest, first, and uniform-priority policies', async () => {

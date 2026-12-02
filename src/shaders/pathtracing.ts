@@ -1,54 +1,194 @@
-import { SkyboxType, ShadingModel, type RendererSettings } from '../store';
+import {
+  SkyboxType,
+  ShadingModel,
+  usesLegacyGI,
+  type RendererSettings,
+} from '../store';
+import giSampling from './giSampling';
+/** One integrator; GI additionally records local suffixes and accepts a retained root. */
 export default (
   store: RendererSettings,
   emitterCount: number,
   environment = false
-) => /* wgsl */ `
-  fn tracePath(firstHit: ptr<function, BVHIntersectionResult>, initialRay: Ray) -> vec3f {
-
-      var ray = initialRay;
-      var throughput = vec3f(1);
-      var color = vec3f(0);
-      var previousBSDFPDF=0.0;
-      for (var bounce=0u; bounce<${store.bouncesDepth}u; bounce++) {
-        var hit = scene(ray, Interval(select(min_dist,${store.camera.near},bounce==0u),select(f32max,${store.camera.far},bounce==0u)));
-        if bounce==0u {for(var peel=0u;peel<layer;peel++){if !hit.hit{break;}hit=scene(ray,Interval(hit.barycentric.x+0.00001,${store.camera.far}));}}
-        if bounce == 0u { *firstHit = hit; }
-        if !hit.hit {
-          if bounce==0u && ${store.skybox === SkyboxType.Exr} {color+=throughput*sampleSkyboxBackground(ray.dir);}
-          if bounce>0u {
-            ${environment ? `let lightPDF=environmentPDF(ray.dir);let weight=previousBSDFPDF/max(1e-10,previousBSDFPDF+lightPDF);color+=throughput*sampleSkybox(ray.dir)*weight;` : `color+=throughput*sampleSkybox(ray.dir);`}
-          }
-          break;
-        }
-        let f = faces[hit.faceIdx];
-        surfaceLod=textureLOD(hit,ray);
-        var surface=surfaceAt(hit,ray);
-        ${store.shadingModel === ShadingModel.Diffuse ? 'surface.metallic=-1.0;' : ''}
-        let normal=surface.normal;
-        let inverse=models[hit.objectIdx].inverseWorld;
-        var geometric=normalize(transpose(mat3x3f(inverse[0].xyz,inverse[1].xyz,inverse[2].xyz))*f.plane.xyz);
-        if dot(geometric,ray.dir)>0.0 {geometric=-geometric;}
-        let p=offsetRay(ray.pos+ray.dir*hit.barycentric.x,geometric);
-        if bounce==0u || ${emitterCount}u==0u { color+=throughput*surface.emission; }
-        color+=throughput*directRadiance(surface,p,-ray.dir);
-        ${environment ? `let environmentSample=importanceSampleSkybox(random_2());let direction=uv_to_direction(environmentSample.xy);let cosine=max(0.0,dot(normal,direction));if cosine>0.0 && environmentSample.z>0.0 && !sceneAnyHit(Ray(p,direction),f32max){let lightPDF=environmentSample.z;let weight=select(1.0,lightPDF/max(1e-10,lightPDF+bsdfPDF(surface,-ray.dir,direction)),bounce+1u<${store.bouncesDepth}u);color+=throughput*brdf(surface,-ray.dir,direction)*sampleSkyboxTexture(environmentSample.xy)*cosine/lightPDF*weight;}` : ''}
-        if ${store.skybox === SkyboxType.Plain} {
-          let direction = normalize(vec3f(${store.sunDirection.join(',')}));
-          if !sceneAnyHit(Ray(p,direction),f32max) { color += throughput * brdf(surface,-ray.dir,direction) * PI * max(0.0,dot(normal,direction)) * ${store.sunIntensity}; }
-        }
-        let next=sampleBSDF(surface,-ray.dir);
-        throughput*=next.weight;
-        if !(next.pdf>0.0) || !all(abs(throughput)<vec3f(f32max)) || max(throughput.x,max(throughput.y,throughput.z))<1e-8 {break;}
-        previousBSDFPDF=next.pdf;
-        ray=Ray(p,next.direction);
-        if bounce >= 2u {
-          let survive=clamp(max(throughput.x,max(throughput.y,throughput.z)),0.05,0.95);
-          if random_1()>survive { break; }
-          throughput /= survive;
-        }
+) => {
+  const gi = usesLegacyGI(store);
+  const progressive = gi && store.gi.progressive;
+  const coherent = progressive && store.gi.coherentSampling;
+  const vertices = store.gi.bouncesDepth + Number(progressive);
+  const oneHop = progressive && store.gi.bouncesDepth === 1;
+  const recordSuffix = gi && !oneHop;
+  const recordVertex = /* wgsl */ `
+    var node:HistorySample;node.position=position;node.gi.flags=sunFlags;
+    node.faceIdx=hit.faceIdx;node.objectIdx=hit.objectIdx;node.birth=counter+1u;node.weight=1.0;
+    node.frontFace=u32(dot(worldNormalForGeometry(Geometry(node.position,1,hit.faceIdx,hit.objectIdx)),ray.dir)<0.0);
+  `;
+  const add = (value: string) =>
+    gi
+      ? `{let term=${value};giTraceLocal+=term;color+=throughput*term;}`
+      : `color+=throughput*${value};`;
+  return /* wgsl */ `
+  ${coherent ? giSampling : ''}
+  ${gi ? 'struct GITraceVertex {sample:HistorySample,local:vec3f,edge:vec3f} var<private> giTraceLocal:vec3f; var<private> giTraceSunFlags:u32;' : ''}
+  fn ${gi ? 'tracePathCore' : 'tracePath'}(
+    firstHit:ptr<function,BVHIntersectionResult>,initialRay:Ray
+    ${gi ? ',root:GIRecordSurface,overrideRoot:bool' : ''}
+    ${progressive ? ',reuseCached:bool' : ''}
+    ${coherent ? ',observationPixel:vec2u' : ''}
+  )->vec3f {
+    var ray=initialRay;var throughput=vec3f(1);var color=vec3f(0);var previousBSDFPDF=0.0;
+    ${gi ? 'giTraceSunFlags=0u;' : ''}
+    ${recordSuffix ? `var giVertices:array<GITraceVertex,${vertices}>;var giStored=0u;var giTerminal=vec3f(0);` : ''}
+    for(var bounce=0u;bounce<${vertices}u;bounce++) {
+      ${progressive ? `if bounce>=${store.gi.bouncesDepth}u&&!reuseCached{break;}` : ''}
+      ${gi ? 'giTraceLocal=vec3f(0);' : ''}
+      var hit:BVHIntersectionResult;
+      ${gi ? 'if bounce==0u&&overrideRoot{hit=root.hit;}else{' : ''}
+      hit=scene(ray,Interval(select(min_dist,${store.camera.near},bounce==0u),select(f32max,${store.camera.far},bounce==0u)));
+      ${gi ? '}' : ''}
+      if bounce==0u ${gi ? '&&!overrideRoot' : ''} {
+        for(var peel=0u;peel<layer;peel++){if !hit.hit{break;}hit=scene(ray,Interval(hit.barycentric.x+0.00001,${store.camera.far}));}
       }
+      if bounce==0u{*firstHit=hit;}
+      ${
+        progressive
+          ? `
+      // Only observation passes read the prepared, frozen population. Primary
+      // preparation and secondary initialization never read concurrent writes.
+      if reuseCached&&bounce>0u&&hit.hit {
+        let lookup=giLookupResult(hit,ray);let cached=lookup.slot;
+        if cached==0xffffffffu {
+          if lookup.reason==1u{atomicAdd(&currentHistory.giMetrics[17],1u);}
+          else{atomicAdd(&currentHistory.giMetrics[16],1u);if lookup.reason==3u{atomicAdd(&currentHistory.giMetrics[18],1u);}}
+        }
+        if cached!=0xffffffffu {
+          atomicAdd(&currentHistory.giMetrics[11],1u);
+          let sample=currentHistory.samples[cached];
+          var incoming=sample.contribution-giEmission(sample);
+          ${emitterCount === 0 ? 'surfaceLod=textureLOD(hit,ray);incoming+=surfaceAt(hit,ray).emission;' : ''}
+          color+=throughput*incoming;${recordSuffix ? 'giTerminal=incoming;' : ''}break;
+        }
+      }`
+          : ''
+      }
+      if !hit.hit {
+        if bounce==0u&&${store.skybox === SkyboxType.Exr}{${add('sampleSkyboxBackground(ray.dir)')}}
+        if bounce>0u {
+          ${
+            environment
+              ? `let lightPDF=environmentPDF(ray.dir);let weight=previousBSDFPDF/max(1e-10,previousBSDFPDF+lightPDF);${add('sampleSkybox(ray.dir)*weight')}`
+              : add('sampleSkybox(ray.dir)')
+          }
+        }
+        ${recordSuffix ? 'giTerminal=giTraceLocal;' : ''}break;
+      }
+      let face=faces[hit.faceIdx];
+      var surface:Surface;var geometric:vec3f;
+      ${gi ? 'if bounce==0u&&overrideRoot {surface=root.surface;geometric=root.geometric;}else{' : ''}
+      surfaceLod=textureLOD(hit,ray);surface=surfaceAt(hit,ray);
+      let inverse=models[hit.objectIdx].inverseWorld;
+      geometric=normalize(transpose(mat3x3f(inverse[0].xyz,inverse[1].xyz,inverse[2].xyz))*face.plane.xyz);
+      if dot(geometric,ray.dir)>0.0{geometric=-geometric;}
+      ${gi ? '}' : ''}
+      ${store.shadingModel === ShadingModel.Diffuse ? 'surface.metallic=-1.0;' : ''}
+      let normal=surface.normal;
+      var position=ray.pos+ray.dir*hit.barycentric.x;
+      ${gi ? 'if bounce==0u&&overrideRoot{position=root.position;}' : ''}
+      let point=offsetRay(position,geometric);
+      if bounce==0u||${emitterCount}u==0u{${add('surface.emission')}}
+      ${add('directRadiance(surface,point,-ray.dir)')}
+      ${
+        environment
+          ? `
+        var environmentUV=random_2();
+        ${coherent ? 'if reuseCached&&bounce==0u{environmentUV=giCoherent2(environmentUV,observationPixel,seed,layer,viewport,0x91e10da5u);}' : ''}
+        let environmentSample=importanceSampleSkybox(environmentUV);
+        let direction=uv_to_direction(environmentSample.xy);let cosine=max(0.0,dot(normal,direction));
+        if cosine>0.0&&environmentSample.z>0.0&&!sceneAnyHit(Ray(point,direction),f32max) {
+          let lightPDF=environmentSample.z;
+          let weight=select(1.0,lightPDF/max(1e-10,lightPDF+bsdfPDF(surface,-ray.dir,direction)),bounce+1u<${store.gi.bouncesDepth}u${progressive ? `||(reuseCached&&bounce<${store.gi.bouncesDepth}u)` : ''});
+          ${add('brdf(surface,-ray.dir,direction)*sampleSkyboxTexture(environmentSample.xy)*cosine/lightPDF*weight')}
+        }`
+          : ''
+      }
+      ${gi ? 'var sunFlags=0u;' : ''}
+      if ${store.skybox === SkyboxType.Plain} {
+        let direction=normalize(vec3f(${store.sunDirection.join(',')}));
+        var visible=false;
+        ${
+          gi
+            ? `
+        // The sun is a deterministic directional source. Geometry/lighting edits
+        // reset history, so its visibility at an exact retained point is stable.
+        if bounce==0u&&overrideRoot&&(root.flags&GI_SUN_KNOWN)!=0u {
+          visible=(root.flags&GI_SUN_VISIBLE)!=0u;
+        }else{visible=!sceneAnyHit(Ray(point,direction),f32max);}
+        sunFlags=GI_SUN_KNOWN|select(0u,GI_SUN_VISIBLE,visible);
+        if bounce==0u{giTraceSunFlags=sunFlags;}
+        `
+            : 'visible=!sceneAnyHit(Ray(point,direction),f32max);'
+        }
+        if visible{${add(`brdf(surface,-ray.dir,direction)*PI*max(0.0,dot(normal,direction))*${store.sunIntensity}`)}}
+      }
+      ${
+        recordSuffix
+          ? `
+        ${recordVertex}
+        giVertices[bounce]=GITraceVertex(node,giTraceLocal,vec3f(0));giStored=bounce+1u;`
+          : oneHop
+            ? `
+        // With one secondary vertex, its suffix is just the local observation;
+        // queue it directly instead of allocating and walking a private array.
+        if bounce>0u {
+          ${recordVertex}
+          giQueue(node,giTraceLocal);
+        }`
+            : ''
+      }
+      ${progressive ? `if bounce==${store.gi.bouncesDepth}u{atomicAdd(&currentHistory.giMetrics[12],1u);break;}` : ''}
+      ${
+        coherent
+          ? `
+      var bsdfUV=random_2();
+      if reuseCached&&bounce==0u{bsdfUV=giCoherent2(bsdfUV,observationPixel,seed,layer,viewport,0x735a2d97u);}
+      let next=sampleBSDFWithUV(surface,-ray.dir,bsdfUV);
+      `
+          : 'let next=sampleBSDF(surface,-ray.dir);'
+      }
+      ${recordSuffix ? 'giVertices[bounce].edge=next.weight;' : ''}
+      throughput*=next.weight;
+      if !(next.pdf>0.0)||!all(abs(throughput)<vec3f(f32max))||max(throughput.x,max(throughput.y,throughput.z))<1e-8{break;}
+      previousBSDFPDF=next.pdf;ray=Ray(point,next.direction);
+      if bounce>=2u {
+        let survive=clamp(max(throughput.x,max(throughput.y,throughput.z)),0.05,0.95);
+        if random_1()>survive{${recordSuffix ? 'giVertices[bounce].edge=vec3f(0);' : ''}break;}
+        throughput/=survive;${recordSuffix ? 'giVertices[bounce].edge/=survive;' : ''}
+      }
+    }
+    ${
+      recordSuffix
+        ? `
+      var suffix=giTerminal;
+      for(var n=giStored;n>0u;n--) {
+        let vertex=giVertices[n-1u];suffix=vertex.local+vertex.edge*suffix;
+        if n>1u{giQueue(vertex.sample,suffix);}
+      }`
+        : ''
+    }
     return color;
   }
-
-`;
+  ${
+    gi
+      ? `
+    fn tracePath(firstHit:ptr<function,BVHIntersectionResult>,ray:Ray)->vec3f {
+      var root:GIRecordSurface;return tracePathCore(firstHit,ray,root,false${progressive ? ',false' : ''}${coherent ? ',vec2u(0)' : ''});
+    }
+    fn tracePathFromSurface(firstHit:ptr<function,BVHIntersectionResult>,root:GIRecordSurface)->vec3f {
+      return tracePathCore(firstHit,root.ray,root,true${progressive ? ',false' : ''}${coherent ? ',vec2u(0)' : ''});
+    }
+    fn traceGIFromSurface(firstHit:ptr<function,BVHIntersectionResult>,root:GIRecordSurface,pixel:vec2u)->vec3f {
+      return tracePathCore(firstHit,root.ray,root,true${progressive ? ',true' : ''}${coherent ? ',pixel' : ''});
+    }`
+      : ''
+  }
+  `;
+};

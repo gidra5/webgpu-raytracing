@@ -19,6 +19,8 @@
     "assets:prepare": "node --max-old-space-size=8192 scripts/assets.mjs prepare",
     "assets:serve": "node scripts/serve-assets.mjs",
     "capture": "node scripts/capture.mjs",
+    "benchmark:transport": "node scripts/benchmark-transport.mjs",
+    "benchmark:gi": "node scripts/benchmark-gi.mjs",
     "assets:verify": "node scripts/verify-scenes.mjs",
     "verify:app": "node scripts/verify-app.mjs",
     "test:unit": "vitest --run tests/animation.spec.ts tests/scene.spec.ts tests/settings.spec.ts tests/ui.spec.tsx tests/environment.spec.ts"

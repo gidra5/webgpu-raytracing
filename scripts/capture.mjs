@@ -2,7 +2,6 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-
 const scene = process.argv[2] ?? 'reference',
   frames = Number(process.env.CAPTURE_FRAMES ?? 64);
 const directory = resolve(process.env.CAPTURE_OUTPUT ?? '.cache/captures');
@@ -55,7 +54,10 @@ try {
           (renderer.memoryBytes / 1048576).toFixed(0) +
           ' MiB GPU allocations'
       );
-      state.setSettings({ randomSeed: 20250802 });
+      state.setSettings({
+        randomSeed: 20250802,
+        pixelRenderProbability: settings.pixelRenderProbability ?? 1,
+      });
       const frameMs = [];
       for (let i = 0; i < frames; i++) {
         const now = performance.now();
@@ -83,8 +85,10 @@ try {
           Math.floor((frames - 2) / 2)
         ],
         framesRendered: state.runtime.counter,
-        samplesPerFrame: state.store.samplesPerBounce,
+        samplesPerFrame: state.store.gi.samplesPerBounce,
         retainedCapacity: state.store.gBuffer.samples,
+        transportMetrics: await renderer.inspectTransport(),
+        giMetrics: await renderer.inspectGI(),
         retainedSampleProbe: await renderer.inspectSamples(
           Math.floor(state.runtime.view[0] / 2),
           Math.floor(state.runtime.view[1] / 2),

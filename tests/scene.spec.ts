@@ -3,6 +3,8 @@ import { describe, it, expect } from 'vitest';
 import { Document, WebIO } from '@gltf-transform/core';
 import { encodeAcceleration } from '../src/scene/accelerationCache';
 import { MESH_BVH_BUILDER } from '../src/bv';
+import { defaultSettings } from '../src/store';
+import { resourcePreferences, settingsForScene } from '../src/scene/catalog';
 import { mat4, vec3 } from 'gl-matrix';
 import { sceneFromDocument, loadGLTF } from '../src/scene/gltf';
 import {
@@ -10,6 +12,39 @@ import {
   buildInstanceBVH,
   refitInstances,
 } from '../src/scene/acceleration';
+
+it('selects scene coherence defaults while preserving the other GI preferences', () => {
+  const scene = sceneFromDocument(document().doc);
+  const resources = resourcePreferences({
+    ...structuredClone(defaultSettings),
+    gi: {
+      ...defaultSettings.gi,
+      enabled: true,
+      bouncesDepth: 3,
+      coherentSampling: false,
+    },
+  });
+  const large = {
+    ...scene,
+    models: Array.from({ length: 100001 }, () => scene.models[0]),
+    cameras: [{ name: 'Test', position: [0, 0, 3], orientation: [0, 0, 0, 1] }],
+  };
+  const selected = settingsForScene(large, 'sponza', resources);
+  expect(selected.gi).toMatchObject({
+    enabled: true,
+    bouncesDepth: 3,
+    coherentSampling: true,
+  });
+  const reference = settingsForScene(scene, 'reference', {
+    ...resources,
+    gi: { ...resources.gi, coherentSampling: true },
+  });
+  expect(reference.gi).toMatchObject({
+    enabled: true,
+    bouncesDepth: 3,
+    coherentSampling: false,
+  });
+});
 
 function document() {
   const doc = new Document(),

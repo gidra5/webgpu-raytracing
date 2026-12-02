@@ -19,9 +19,30 @@ try {
   });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto('http://127.0.0.1:3103/webgpu-raytracing/?capture&manual=1');
+  page.on('console', (message) => {
+    if (message.text().startsWith('[WebGPU validation]'))
+      errors.push(message.text());
+  });
+  if (process.env.VERIFY_GPU_STAGES)
+    page.on('console', (message) => {
+      if (message.text().startsWith('[capture]')) console.log(message.text());
+    });
+  await page.goto(
+    'http://127.0.0.1:3103/webgpu-raytracing/?capture&manual=1' +
+      (process.env.VERIFY_GPU_STAGES ? '&gpu-stages=1' : '')
+  );
   await page.waitForFunction(() => window.rendererTest, undefined, {
     timeout: 60000,
+  });
+  await page.evaluate(() => {
+    window.rendererTest.renderer.debugGPU.device.addEventListener(
+      'uncapturederror',
+      (event) => console.error('[WebGPU validation] ' + event.error.message)
+    );
+    window.rendererTest.state.setSettings({
+      randomSeed: 20250802,
+      pixelRenderProbability: 1,
+    });
   });
   await page.getByRole('tab', { name: 'Scene', exact: true }).focus();
   await page.keyboard.press('ArrowRight');
@@ -34,9 +55,9 @@ try {
   await page.getByLabel('Field of view (°)', { exact: true }).fill('75');
   await page.keyboard.press('Tab');
   const editing = await page.evaluate(() => ({
+    fov: window.rendererTest.state.store.camera.fov,
     position: [...window.rendererTest.state.runtime.position],
     locked: !!document.pointerLockElement,
-    camera: { fov: window.rendererTest.state.store.camera.fov },
   }));
   assert.ok(Math.abs(editing.fov - (75 * Math.PI) / 180) < 1e-6);
   assert.equal(editing.locked, false);
@@ -121,31 +142,333 @@ try {
       );
     }
     await page.getByRole('tab', { name: 'Render', exact: true }).click();
+    const transportSection = page.locator('details').filter({
+      has: page.locator('summary', {
+        hasText: 'Sample transport (experimental)',
+      }),
+    });
+    if (!(await transportSection.evaluate((e) => e.open))) {
+      await transportSection.locator(':scope > summary').focus();
+      await page.keyboard.press('Enter');
+    }
+    await page.getByLabel('Resolution scale', { exact: true }).fill('0.25');
+    await page.keyboard.press('Tab');
+    assert.equal(
+      await page.evaluate(
+        () => window.rendererTest.state.store.resolutionScale
+      ),
+      0.25
+    );
+    const giSection = page.locator('details').filter({
+      has: page.locator('summary', { hasText: /^GI accumulation$/ }),
+    });
+    if (!(await giSection.evaluate((e) => e.open))) {
+      await giSection.locator(':scope > summary').focus();
+      await page.keyboard.press('Enter');
+    }
+    await page.getByLabel('Shared indirect lighting', { exact: true }).check();
+    assert.equal(
+      await page
+        .getByLabel('Progressive cached bounces (experimental)', {
+          exact: true,
+        })
+        .isChecked(),
+      true
+    );
+    await page.getByLabel('Bounces', { exact: true }).fill('1');
+    await page.keyboard.press('Tab');
+    const samplesControl = page.getByLabel('Samples per frame', {
+      exact: true,
+    });
+    await samplesControl.fill('2');
+    await page.keyboard.press('Tab');
+    assert.equal(
+      await page.evaluate(
+        () => window.rendererTest.state.store.gi.samplesPerBounce
+      ),
+      2
+    );
+    // Keep the two-sample workload by default; allow isolation at other counts.
+    await samplesControl.fill(process.env.VERIFY_SAMPLES_PER_FRAME ?? '2');
+    await page.keyboard.press('Tab');
+    for (const label of [
+      'Depth layers',
+      'Retained samples per pixel / layer (N)',
+      'Retention policy',
+    ]) {
+      assert.equal(
+        await page
+          .getByLabel(label, { exact: true })
+          .evaluate((e) => e.closest('[role="tabpanel"]').id),
+        'panel-Render'
+      );
+    }
     const memorySection = page
       .locator('details')
       .filter({ has: page.locator('summary', { hasText: /^GPU memory$/ }) });
     if (!(await memorySection.evaluate((e) => e.open)))
       await memorySection.locator(':scope > summary').click();
-    const memory = await page.evaluate(() => ({
-      report: window.rendererTest.renderer.memoryReport,
-      displayed: window.rendererTest.state.runtime.memory.totalBytes,
-    }));
-    assert.equal(memory.report.totalBytes, memory.displayed);
+    await page
+      .getByRole('meter', { name: 'Largest buffer usage', exact: true })
+      .waitFor();
+    assert.equal(
+      await page.getByLabel('History budget (MiB)', { exact: true }).count(),
+      0
+    );
+    assert.equal(
+      await page.getByLabel('Texture budget (MiB)', { exact: true }).count(),
+      0
+    );
+    assert.equal(
+      await page.getByLabel('Texture limit (px)', { exact: true }).count(),
+      0
+    );
+    const memory = await page.evaluate(() => {
+      const renderer = window.rendererTest.renderer;
+      return {
+        report: renderer.memoryReport,
+        displayedBytes: window.rendererTest.state.runtime.memory.totalBytes,
+        requestedLimits: renderer.debugGPU.requestedLimits,
+      };
+    });
     assert.equal(memory.report.totalAvailableBytes, null);
+    assert.equal(memory.displayedBytes, memory.report.totalBytes);
+    assert.ok(memory.report.totalBytes > 0);
     assert.equal(
       memory.report.categories.reduce((sum, row) => sum + row.bytes, 0),
       memory.report.totalBytes
     );
+    assert.equal(
+      memory.report.limits.maxBufferSize,
+      memory.requestedLimits.maxBufferSize
+    );
+    const memoryBox = await memorySection.boundingBox();
+    assert.ok(memoryBox.width <= viewport.width);
+    await memorySection.locator(':scope > summary').scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: '.cache/captures/ui-memory-' + viewport.width + '.png',
+    });
+    await page
+      .getByRole('meter', {
+        name: 'Most texture array layers usage',
+        exact: true,
+      })
+      .scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: '.cache/captures/ui-memory-limits-' + viewport.width + '.png',
+    });
+    assert.equal(
+      await page.getByLabel('Movement method', { exact: true }).inputValue(),
+      '0'
+    );
+    const giMetrics = await page.evaluate(async () => {
+      const t = window.rendererTest;
+      await t.renderer.renderFrame(performance.now());
+      return await t.renderer.inspectGI();
+    });
+    assert.ok(giMetrics.closestQueries > 0, JSON.stringify(giMetrics));
+    assert.ok(giMetrics.referencePaths > 0);
+    assert.ok(giMetrics.radianceCacheHits > 0);
+    assert.equal(giMetrics.invalidUpdates, 0);
+    assert.equal(giMetrics.negativeRadiance, 0);
+    const coherenceBefore = await page.evaluate(() => ({
+      value: window.rendererTest.state.store.gi.coherentSampling,
+      revision: window.rendererTest.state.runtime.historyRevision,
+    }));
+    await page
+      .getByLabel('Coherent GI rays', { exact: true })
+      .setChecked(!coherenceBefore.value);
+    const coherenceAfter = await page.evaluate(async () => {
+      const t = window.rendererTest;
+      await t.renderer.renderFrame(performance.now());
+      return {
+        value: t.state.store.gi.coherentSampling,
+        revision: t.state.runtime.historyRevision,
+        metrics: await t.renderer.inspectGI(),
+      };
+    });
+    assert.equal(coherenceAfter.value, !coherenceBefore.value);
+    assert.equal(coherenceAfter.revision, coherenceBefore.revision);
+    assert.ok(coherenceAfter.metrics.referencePaths > 0);
+    assert.equal(coherenceAfter.metrics.invalidUpdates, 0);
+    assert.equal(coherenceAfter.metrics.negativeRadiance, 0);
+    assert.ok(giMetrics.inViewCacheMisses >= 0);
+    assert.ok(giMetrics.historyRetained >= 0);
+    const probabilityControl = page.getByLabel('Pixel rendering probability', {
+      exact: true,
+    });
+    await probabilityControl.fill('0');
+    await page.keyboard.press('Tab');
+    const reprojectionOnly = await page.evaluate(async () => {
+      const t = window.rendererTest,
+        revision = t.state.runtime.historyRevision;
+      const before = await t.renderer.inspectSamples(20, 20);
+      await t.renderer.renderFrame(performance.now());
+      return {
+        before,
+        after: await t.renderer.inspectSamples(20, 20),
+        metrics: await t.renderer.inspectGI(),
+        revision,
+        afterRevision: t.state.runtime.historyRevision,
+      };
+    });
+    assert.deepEqual(reprojectionOnly.after, reprojectionOnly.before);
+    assert.equal(reprojectionOnly.metrics.referencePaths, 0);
+    assert.equal(reprojectionOnly.metrics.historyFreshPrimary, 0);
+    assert.equal(reprojectionOnly.afterRevision, reprojectionOnly.revision);
+    await probabilityControl.fill('1');
+    await page.keyboard.press('Tab');
+    await page
+      .getByLabel('Layer connection probability', { exact: true })
+      .fill('0.75');
+    await page.keyboard.press('Tab');
+    assert.equal(
+      await page.evaluate(
+        () => window.rendererTest.state.store.gi.layerProbability
+      ),
+      0.75
+    );
+    await page
+      .getByRole('button', { name: 'Read GI statistics', exact: true })
+      .click();
+    await page.waitForFunction(() =>
+      document
+        .querySelector('.settings-panel')
+        ?.textContent?.includes('radiance-cache hits')
+    );
+    await page.screenshot({
+      path: '.cache/captures/ui-gi-' + viewport.width + '.png',
+    });
+    await page.getByLabel('Movement method', { exact: true }).selectOption('2');
+    const selectedMethod = await page.evaluate(() => ({
+      method: window.rendererTest.state.store.transport.method,
+      error: window.rendererTest.state.runtime.error,
+    }));
+    assert.equal(selectedMethod.method, 2, JSON.stringify(selectedMethod));
+    assert.equal(
+      await page
+        .getByLabel('Shared indirect lighting', { exact: true })
+        .isChecked(),
+      true
+    );
+    assert.equal(
+      await page.getByLabel('Indirect coverage', { exact: true }).inputValue(),
+      '0'
+    );
+    await page.evaluate(async () => {
+      await window.rendererTest.renderer.renderFrame(performance.now());
+    });
+    assert.equal(
+      await page.getByLabel('Movement method', { exact: true }).inputValue(),
+      '2'
+    );
+    assert.equal(
+      await page
+        .getByLabel('Verification probability', { exact: true })
+        .inputValue(),
+      '0.25'
+    );
+    await page
+      .getByRole('button', { name: 'Read transport statistics', exact: true })
+      .click();
+    await page.waitForFunction(() =>
+      document
+        .querySelector('.settings-panel')
+        ?.textContent?.includes('intersection queries')
+    );
+    const transportSize = await page
+      .locator('.settings-panel')
+      .evaluate((e) => ({
+        right: e.getBoundingClientRect().right,
+        bottom: e.getBoundingClientRect().bottom,
+        scroll: document.documentElement.scrollWidth,
+      }));
+    assert.ok(
+      transportSize.right <= viewport.width &&
+        transportSize.bottom <= viewport.height &&
+        transportSize.scroll <= viewport.width
+    );
+    assert.equal(
+      await page.evaluate(() => !!document.pointerLockElement),
+      false
+    );
+    await page.screenshot({
+      path: '.cache/captures/ui-transport-' + viewport.width + '.png',
+    });
+    await page.getByLabel('Movement method', { exact: true }).selectOption('0');
+    assert.equal(
+      await page
+        .getByLabel('Shared indirect lighting', { exact: true })
+        .isChecked(),
+      true
+    );
+    await page
+      .getByLabel('Shared indirect lighting', { exact: true })
+      .uncheck();
+    await page.getByLabel('Resolution scale', { exact: true }).fill('1');
+    await page.keyboard.press('Tab');
     await page.screenshot({
       path: '.cache/captures/ui-' + viewport.width + '.png',
     });
     results.push({
       viewport,
+      memory,
       settingsPanel: 'fits',
       tabs: 'keyboard and mouse',
+      transport: 'keyboard disclosure, settings, statistics, viewport fit',
     });
   }
   await page.setViewportSize({ width: 640, height: 360 });
+  const lensReuse = await page.evaluate(async () => {
+    const t = window.rendererTest;
+    t.state.setSettings({
+      resolutionScale: 0.25,
+      camera: { projectionType: 1, circleOfConfusion: 0.08 },
+      gi: { enabled: false, samplesPerBounce: 2 },
+      gBuffer: { layers: 1, samples: 16, policy: 2 },
+      pixelRenderProbability: 1,
+    });
+    t.renderer.resize();
+    await t.renderer.renderFrame(performance.now());
+    const x = Math.floor(t.state.runtime.view[0] / 2),
+      y = Math.floor(t.state.runtime.view[1] / 2);
+    const before = (await t.renderer.inspectSamples(x, y)).samples;
+    const revision = t.state.runtime.historyRevision;
+    t.state.setSettings({ pixelRenderProbability: 0 });
+    t.state.setRuntime('position', [
+      t.state.runtime.position[0] + 0.01,
+      t.state.runtime.position[1],
+      t.state.runtime.position[2],
+    ]);
+    t.state.cameraMoved();
+    await t.renderer.renderFrame(performance.now());
+    const after = [];
+    for (let py = y - 1; py <= y + 1; py++)
+      for (let px = x - 1; px <= x + 1; px++)
+        after.push(...(await t.renderer.inspectSamples(px, py)).samples);
+    return {
+      before,
+      retained: before.map((s) =>
+        after.find((v) => v.birth === s.birth && v.identity === s.identity)
+      ),
+      revision,
+      afterRevision: t.state.runtime.historyRevision,
+    };
+  });
+  assert.equal(lensReuse.before.length, 2);
+  assert.ok(lensReuse.before.every((s) => s.lens.length === 2 && !s.gi));
+  assert.deepEqual(lensReuse.retained, lensReuse.before);
+  assert.equal(lensReuse.afterRevision, lensReuse.revision);
+  results.push({
+    baselineLensReprojection:
+      'Panini with GI disabled preserves complete lens records during motion',
+  });
+  await page.evaluate(() =>
+    window.rendererTest.state.setSettings({
+      camera: { projectionType: 2, circleOfConfusion: 0 },
+      pixelRenderProbability: 1,
+    })
+  );
   for (const id of [
     'animated-cube',
     'fox',

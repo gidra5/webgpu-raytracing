@@ -1,12 +1,8 @@
 import { it, expect } from 'vitest';
 import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
-import {
-  createAppState,
-  SkyboxType,
-  Tonemapping,
-  ShadingModel,
-} from '../src/store';
+import { createTestState as createAppState } from './support/appState';
+import { SkyboxType, Tonemapping, ShadingModel } from '../src/store';
 import {
   createFace,
   type Model,
@@ -14,7 +10,6 @@ import {
   type TextureData,
 } from '../src/scene/geometry';
 import { facesBVH } from '../src/bv';
-
 function triangle(z: number, materialIdx = 0): Model {
   const vertices = [
     vec3.fromValues(-3, -3, z),
@@ -66,7 +61,6 @@ const material = (patch: Partial<Material> = {}): Material => ({
   emission: vec3.create(),
   ...patch,
 });
-
 it('keeps environment energy consistent when combining light and BSDF sampling', async () => {
   const header = new TextEncoder().encode(
     '#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n'
@@ -85,9 +79,11 @@ it('keeps environment energy consistent when combining light and BSDF sampling',
   state.setSettings({
     skybox: SkyboxType.Exr,
     tonemapping: Tonemapping.None,
-    samplesPerBounce: 16,
     randomSeed: 42,
     gBuffer: { layers: 1, samples: 64 },
+    gi: {
+      samplesPerBounce: 16,
+    },
   });
   const renderer = await createRenderer(canvas, state);
   try {
@@ -97,8 +93,20 @@ it('keeps environment energy consistent when combining light and BSDF sampling',
       materials: [material({ color: vec3.fromValues(0.5, 0.25, 0.125) })],
       environmentURL: url,
     });
-    for (const bouncesDepth of [1, 2]) {
-      state.setSettings({ bouncesDepth });
+    for (const [bouncesDepth, enabled] of [
+      [1, false],
+      [2, false],
+      [1, true],
+    ] as const) {
+      state.setSettings({
+        gi: {
+          enabled,
+          progressive: true,
+          walkDepth: 1,
+          cacheSize: 0,
+          bouncesDepth,
+        },
+      });
       renderer.debugGPU!.device.pushErrorScope('validation');
       for (let i = 0; i < 12; i++)
         await renderer.renderFrame(performance.now());
@@ -119,8 +127,7 @@ it('keeps environment energy consistent when combining light and BSDF sampling',
     canvas.remove();
     URL.revokeObjectURL(url);
   }
-}, 30000);
-
+}, 120000);
 it('renders texture color, cutout visibility/shadows, normal mapping and metallic roughness', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:32px;height:32px';
@@ -130,11 +137,15 @@ it('renders texture color, cutout visibility/shadows, normal mapping and metalli
     skybox: SkyboxType.None,
     shadingModel: ShadingModel.MetallicRoughness,
     tonemapping: Tonemapping.None,
-    bouncesDepth: 1,
     gBuffer: { layers: 1 },
     reprojection: { enabled: false },
     randomSeed: 42,
-    camera: { jitterStrength: 0 },
+    camera: {
+      jitterStrength: 0,
+    },
+    gi: {
+      bouncesDepth: 1,
+    },
   });
   const renderer = await createRenderer(canvas, state);
   const center = (frame: Awaited<ReturnType<typeof renderer.renderFrame>>) => {
@@ -251,7 +262,6 @@ it('renders texture color, cutout visibility/shadows, normal mapping and metalli
     canvas.remove();
   }
 }, 60000);
-
 it('covers partial edge tiles and preserves distant textures on large surfaces', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:257px;height:129px';
@@ -260,10 +270,14 @@ it('covers partial edge tiles and preserves distant textures on large surfaces',
   state.setSettings({
     skybox: SkyboxType.None,
     tonemapping: Tonemapping.None,
-    bouncesDepth: 1,
     gBuffer: { layers: 1 },
     randomSeed: 42,
-    camera: { jitterStrength: 0 },
+    camera: {
+      jitterStrength: 0,
+    },
+    gi: {
+      bouncesDepth: 1,
+    },
   });
   const renderer = await createRenderer(canvas, state);
   const model = triangle(-100);
@@ -336,7 +350,6 @@ it('covers partial edge tiles and preserves distant textures on large surfaces',
     canvas.remove();
   }
 }, 30000);
-
 it('lights double-sided surfaces without self-shadowing at positive and negative coordinates', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:16px;height:16px';
@@ -348,9 +361,11 @@ it('lights double-sided surfaces without self-shadowing at positive and negative
     sunIntensity: 0.25,
     sunDirection: [0, 0, 1],
     tonemapping: Tonemapping.None,
-    bouncesDepth: 2,
     gBuffer: { layers: 1 },
     randomSeed: 42,
+    gi: {
+      bouncesDepth: 2,
+    },
   });
   const renderer = await createRenderer(canvas, state);
   try {
@@ -376,7 +391,6 @@ it('lights double-sided surfaces without self-shadowing at positive and negative
     canvas.remove();
   }
 }, 30000);
-
 it('filters the visible HDR background independently of the lighting proposal', async () => {
   const header = new TextEncoder().encode(
       '#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n'
@@ -398,8 +412,10 @@ it('filters the visible HDR background independently of the lighting proposal', 
   state.setSettings({
     skybox: SkyboxType.Exr,
     tonemapping: Tonemapping.None,
-    bouncesDepth: 1,
     gBuffer: { layers: 1 },
+    gi: {
+      bouncesDepth: 1,
+    },
   });
   const renderer = await createRenderer(canvas, state);
   try {

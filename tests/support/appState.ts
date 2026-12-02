@@ -1,0 +1,28 @@
+import {
+  createAppState,
+  defaultSettings,
+  SampleRetention,
+  TransportMethod,
+} from '../../src/store';
+/** Fixtures declare their baseline independently of interactive app defaults. */
+export const testSettings = {
+  ...structuredClone(defaultSettings),
+  resolutionScale: 1,
+  pixelRenderProbability: 1,
+  gi: {
+    ...defaultSettings.gi,
+    enabled: false,
+    bouncesDepth: 4,
+    coherentSampling: true,
+  },
+  transport: { ...defaultSettings.transport, method: TransportMethod.Off },
+  gBuffer: {
+    ...defaultSettings.gBuffer,
+    policy: SampleRetention.ReplaceOldest,
+  },
+};
+export function createTestState() {
+  const state = createAppState();
+  state.setSettings(testSettings);
+  return state;
+}

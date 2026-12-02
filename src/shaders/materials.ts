@@ -107,7 +107,9 @@ const materialBody = /* wgsl */ ` fn worldNormalForGeometry(g:Geometry)->vec3f {
   }
   struct BSDFSample {direction:vec3f,weight:vec3f,pdf:f32}
   fn sampleBSDF(s:Surface,v:vec3f)->BSDFSample {
-    let u=random_2();
+    return sampleBSDFWithUV(s,v,random_2());
+  }
+  fn sampleBSDFWithUV(s:Surface,v:vec3f,u:vec2f)->BSDFSample {
     let probability=select(0.5,0.0,s.metallic<0.0);
     var direction=sample_cosine_weighted_hemisphere(u,1,s.normal);
     if random_1()<probability {
