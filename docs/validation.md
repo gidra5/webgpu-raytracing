@@ -243,6 +243,18 @@ Large assets take substantial time and browser memory to parse into the current 
 
 Preparation now checks PNG chunk integrity and verifies that image hashes survive the glTF round trip. Older prepared Emerald and Bistro files contained damaged image/JSON data. The static BVH cache is now a separate binary sidecar: Bistro’s JSON chunk fell from about 286 MiB to 1.6 MiB, with a 75 MiB BVH file. Checksums cover both prepared scene and acceleration downloads, and damaged data fails before upload. All 1,296 PNGs in the four prepared Bistro/Emerald source scenes were subsequently checked.
 
+## Shared-node and grazing-layer regressions (2026-12-02)
+
+The final browser run passed all **106 tests in 20 files**, including both new reprojection regressions and shared-node reduction. Type checking, production build, and formatting checks passed. The local full-suite log is `.cache/shared-gi-final-tests.log`.
+
+Original-path GI now resolves equal exact positions on the same oriented instance/triangle to one node. A controlled GPU test merges three initial estimates (two identical camera references and a different lens reference in another pixel), checks their weighted mean, applies concurrent observations with one shared counter increment, and verifies that reprojection preserves the estimate and counter. Ordinary/GI inspection no longer returns observation identities. Layout fixtures check optional lens/reservoir columns, odd sizes, the node hash, eight-byte neighbor entries, and staging offsets.
+
+A separate GI-disabled regression reproduces a deeper sloped surface entering an empty foreground bucket inside one mesh. The earlier curvature allowance used full candidate displacement, letting depth behind a grazing surface enlarge its own tolerance. The corrected check measures the footprint on the anchor tangent plane using the candidate's camera ray. The fixture fails before the correction and passes afterward, preserves the deeper layer, and refills the foreground with its correct material when sampling resumes. No extra visibility ray is required. Existing projection/lens and overlapping-layer fixtures also pass.
+
+That is distinct from missing reprojection coverage. A second GI-disabled fixture places two visible objects inside one pixel footprint. After a small movement, the jittered anchor switches objects while the old point stays visible in that pixel. Approximate object matching wrongly discarded it. Empty buckets now retry their candidates with exact layer checks; the fixture preserves the original point/radiance and rejects the deeper layer, even at rendering probability zero. Populated buckets retain the fast approximate path. Strict stochastic rendering still governs fresh observations.
+
+At 320×180, N=4, two layers, seed 20250802, eight fill frames and a translation of (0.08, 0.02, 0), the reference-room audit compared approximate gathering against exact visibility. The empty-bucket retry reduced empty primary pixels from 346 to 264. Of pixels that exact visibility could fill but approximate matching left empty, none remained empty after the retry. These counts are one deterministic view, not a guarantee of complete coverage under arbitrary motion; bounded searches, finite points, disocclusion, and genuine sampling gaps remain. Local audit output is `.cache/reprojection-coverage.json`.
+
 ## Practical limits
 
 Noise decreases through progressive sampling; increased geometry/texture detail does not remove Monte Carlo noise. Animation clears history whenever geometry or lighting changes and converges after pausing. Reduce resolution or use the explicit preview profile for interactive playback; no fixed real-time target is assumed.

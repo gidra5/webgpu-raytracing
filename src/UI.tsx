@@ -937,21 +937,21 @@ export default function UI(props: { actions: UIActions }) {
                     'Check cached sample visibility',
                     'reprojection.visibilityCheck'
                   )}
-                  <Show when={store.reprojection.visibilityCheck}>
-                    {number(
-                      'Visibility tolerance',
-                      'reprojection.pointAccuracy',
-                      1e-8,
-                      1
-                    )}
-                  </Show>
+                  {number(
+                    'Surface matching tolerance',
+                    'reprojection.pointAccuracy',
+                    1e-8,
+                    1
+                  )}
                 </fieldset>
                 <p class="hint">
                   Movement gathers nearby cached samples using the current
-                  surface depth. Extra visibility rays are off by default for
-                  faster reuse; overlapping surfaces can reuse stale lighting.
-                  Experimental sample transport retains its separate
-                  reprojection path.
+                  surface depth. The radius searches previous-frame pixels;
+                  samples stay inside their projected pixel and match the
+                  current layer's surface. Empty buckets retry exact visibility
+                  to recover missed subpixel surfaces. Enable the check to
+                  validate every candidate. Experimental sample transport
+                  retains its separate reprojection path.
                 </p>
               </>,
               false,

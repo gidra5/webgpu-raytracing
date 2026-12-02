@@ -62,7 +62,7 @@ export default (
         }
         if cached!=0xffffffffu {
           atomicAdd(&currentHistory.giMetrics[11],1u);
-          let sample=currentHistory.samples[cached];
+          let sample=loadCurrentSample(cached);
           var incoming=sample.contribution-giEmission(sample);
           ${emitterCount === 0 ? 'surfaceLod=textureLOD(hit,ray);incoming+=surfaceAt(hit,ray).emission;' : ''}
           color+=throughput*incoming;${recordSuffix ? 'giTerminal=incoming;' : ''}break;

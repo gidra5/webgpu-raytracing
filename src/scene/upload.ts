@@ -36,6 +36,10 @@ export function createSceneUploader(gpu: GPUContext) {
   ) {
     if (!instances.length)
       throw new Error('The scene contains no triangle meshes.');
+    if (instances.length >= 0x7fffffff)
+      throw new Error(
+        'The scene exceeds the packed history instance-ID range.'
+      );
     const meshes = [...new Set(instances.map((m) => m.source ?? m))];
     let faceCount = 0,
       normalCount = 0,

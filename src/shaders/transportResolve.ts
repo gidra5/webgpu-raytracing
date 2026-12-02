@@ -28,7 +28,7 @@ export default (
     settings.gi.coverage === TransportCoverage.RetainedLayers &&
     t.correctness === TransportCorrectness.FiniteCorrect;
   return /* wgsl */ `
-  ${sampleOrderWGSL(settings.gBuffer.policy)}
+  ${sampleOrderWGSL(settings.gBuffer.policy, true)}
   ${transportMath}
   ${transportLighting(settings, emitterCount, environment)}
   ${transportGI(settings)}
@@ -266,12 +266,12 @@ export default (
         currentHistory.samples[idx*SAMPLE_CAPACITY+index]=transportObservation(old,parent,u,base,weight,mass,pixel,guideIndex,accepted);
       }
     }
-    var sum=vec3f(0);var actual=0u;var geometry:Geometry;geometry.depth=1e8;
+    var sum=vec3f(0);var actual=0u;
     for(var j=0u;j<SAMPLE_CAPACITY;j++) {
       let s=currentHistory.samples[idx*SAMPLE_CAPACITY+j];
-      if s.birth!=0u {sum+=s.contribution*s.weight;actual++;if geometry.depth>=1e8 && s.objectIdx!=MISS_OBJECT{geometry=Geometry(s.position,distance(s.position,viewMatrix[3].xyz),s.faceIdx,s.objectIdx);}}
+      if s.birth!=0u {sum+=s.contribution*s.weight;actual++;}
     }
-    currentHistory.geometry[idx]=geometry;textureStore(imageTexture,pixel,layer,vec4f(sum,f32(actual)));
+    textureStore(imageTexture,pixel,layer,vec4f(sum,f32(actual)));
     atomicAdd(&currentHistory.metrics[0],transportQueries.x);atomicAdd(&currentHistory.metrics[1],transportQueries.y);
   }
   @compute @workgroup_size(16,16)

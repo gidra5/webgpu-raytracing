@@ -117,12 +117,16 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(input('Focus distance')).toBeTruthy();
     tab('Render').click();
     expect(input('Check cached sample visibility').checked).toBe(false);
-    expect(input('Gather radius (pixels)').value).toBe('1');
-    expect(host.textContent).not.toContain('Visibility tolerance');
+    expect(input('Gather radius (pixels)').value).toBe(
+      String(defaultSettings.reprojection.searchRadius)
+    );
+    edit('Gather radius (pixels)', '0.25');
+    expect(appState.store.reprojection.searchRadius).toBe(0.25);
+    expect(input('Surface matching tolerance')).toBeTruthy();
     const visibilityRevision = appState.runtime.historyRevision;
     input('Check cached sample visibility').click();
     expect(appState.store.reprojection.visibilityCheck).toBe(true);
-    expect(input('Visibility tolerance')).toBeTruthy();
+    expect(input('Surface matching tolerance')).toBeTruthy();
     expect(appState.runtime.historyRevision).toBe(visibilityRevision);
     input('Check cached sample visibility').click();
     expect(host.textContent).not.toContain('Split-float projection');

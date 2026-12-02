@@ -1,7 +1,7 @@
 import { SampleRetention } from '../store';
 
-export const SAMPLE_BYTES = 48;
-export const GEOMETRY_BYTES = 32;
+export const LOGICAL_SAMPLE_BYTES = 48;
+export const STORED_SAMPLE_BYTES = 36;
 export const TRANSPORT_BYTES = 272;
 export const GUIDE_BYTES = 784;
 export const LIGHT_FIELD_BYTES = 32;
@@ -12,56 +12,97 @@ export enum GISampleFlags {
   SunVisible = 4,
 }
 export type GIHistoryOptions = { cacheSize: number };
+const sampleColumns = (gi: boolean, lens: boolean, reservoir: boolean) => [
+  { name: 'births', stride: 4, type: 'u32', align: 4 },
+  ...(reservoir
+    ? [{ name: 'priorities', stride: 4, type: 'u32', align: 4 }]
+    : []),
+  { name: 'surfaces', stride: 8, type: 'vec2u', align: 8 },
+  { name: 'positions', stride: 12, type: 'PackedSampleVector', align: 4 },
+  { name: 'radiance', stride: 12, type: 'PackedSampleVector', align: 4 },
+  ...(gi ? [{ name: 'states', stride: 16, type: 'GIState', align: 4 }] : []),
+  ...(lens ? [{ name: 'lenses', stride: 8, type: 'vec2f', align: 8 }] : []),
+];
 export const guideTileCount = (width: number, height: number, layers: number) =>
   Math.ceil(width / 8) * Math.ceil(height / 8) * layers;
 
-/** Two frames carry individual records; heads and links only index those records. */
+/** Ordinary history is columnar; experimental transport retains its rich records. */
 export function sampleHistoryLayout(
   pixels: number,
   capacity: number,
   transport = false,
   guides = 0,
   gi?: GIHistoryOptions,
-  lens = false
+  lens = false,
+  reservoir = false
 ) {
   gi = transport ? undefined : gi;
   const slots = pixels * capacity;
-  const sampleBytes =
-    SAMPLE_BYTES +
+  const logicalSampleBytes =
+    LOGICAL_SAMPLE_BYTES +
     (transport ? TRANSPORT_BYTES : gi ? GI_STATE_BYTES : 0) +
     (lens ? 16 : 0);
-  // A separately bound sample range must start at a 256-byte-aligned offset.
-  const geometryBytes = Math.ceil(pixels / 8) * 8 * GEOMETRY_BYTES;
-  const samplesOffset = geometryBytes;
-  const headsOffset = samplesOffset + slots * sampleBytes;
-  const linksOffset = headsOffset + pixels * 4;
-  const fieldOffset = Math.ceil((linksOffset + slots * 4) / 16) * 16;
+  const sampleBytes = transport
+    ? logicalSampleBytes
+    : STORED_SAMPLE_BYTES +
+      (reservoir ? 4 : 0) +
+      (gi ? GI_STATE_BYTES : 0) +
+      (lens ? 8 : 0);
+  let arrayOffset = 0;
+  const sampleArrays = transport
+    ? []
+    : sampleColumns(Boolean(gi), lens, reservoir).map(
+        ({ name, stride, type, align }) => {
+          arrayOffset = Math.ceil(arrayOffset / align) * align;
+          const field = {
+            name,
+            stride,
+            offset: arrayOffset,
+            type,
+          };
+          arrayOffset += slots * field.stride;
+          return field;
+        }
+      );
+  const headsOffset = transport ? slots * sampleBytes : arrayOffset;
+  const linksOffset = headsOffset + (transport ? pixels * 4 : 0);
+  const fieldOffset = transport
+    ? Math.ceil((linksOffset + slots * 4) / 16) * 16
+    : linksOffset;
   const guideOffset =
     fieldOffset + (transport ? pixels * LIGHT_FIELD_BYTES : 0);
   guides = transport ? Math.max(1, guides) : 0;
   const metricsOffset = guideOffset + guides * GUIDE_BYTES;
-  const giAccumOffset = metricsOffset + (transport ? 64 : 0);
+  const nodeHashSlots = gi ? slots * 2 + 1 : 0;
+  const nodeHashOffset = metricsOffset + (transport ? 64 : 0);
+  const giAccumOffset = nodeHashOffset + nodeHashSlots * 4;
   const giNeighborOffset = giAccumOffset + (gi ? slots * 32 : 0);
   const giRemapOffset =
-    giNeighborOffset + (gi ? slots * Math.max(1, gi.cacheSize) * 16 : 0);
+    giNeighborOffset + (gi ? slots * Math.max(1, gi.cacheSize) * 8 : 0);
   const giCandidateOffset =
     Math.ceil((giRemapOffset + (gi ? slots * 4 : 0)) / 16) * 16;
-  const giCandidateBytes = 16 + sampleBytes;
+  const giCandidateBytes = gi ? (lens ? 72 : reservoir ? 60 : 56) : 0;
   const giMetricsOffset =
     giCandidateOffset + (gi ? pixels * giCandidateBytes : 0);
-  const bytes = gi ? giMetricsOffset + 128 : giAccumOffset;
+  const bytes = gi ? Math.ceil((giMetricsOffset + 128) / 8) * 8 : giAccumOffset;
   return {
     pixels,
     capacity,
     slots,
     sampleBytes,
+    logicalSampleBytes,
+    sampleArrays,
+    transport,
+    lens,
+    gi: Boolean(gi),
+    reservoir,
+    nodeHashOffset,
+    nodeHashSlots,
     giCandidateBytes,
     fieldOffset,
     guideOffset,
     guides,
     metricsOffset,
-    geometryBytes,
-    samplesOffset,
     headsOffset,
     linksOffset,
     bytes,
@@ -85,7 +126,8 @@ export function validateSampleHistoryAllocation(
   >,
   transport = false,
   gi?: GIHistoryOptions,
-  lens = false
+  lens = false,
+  reservoir = false
 ) {
   const pixels = width * height * layers;
   const layout = sampleHistoryLayout(
@@ -94,7 +136,8 @@ export function validateSampleHistoryAllocation(
     transport,
     guideTileCount(width, height, layers),
     gi,
-    lens
+    lens,
+    reservoir
   );
   if (Math.max(width, height) > limits.maxTextureDimension2D)
     throw new Error(
@@ -118,9 +161,12 @@ export function sampleHistoryTypes(
   transport = false,
   guides = 0,
   gi?: GIHistoryOptions,
-  lens = false
+  lens = false,
+  readOnly = false,
+  reservoir = false
 ) {
   gi = transport ? undefined : gi;
+  const word = readOnly ? 'u32' : 'atomic<u32>';
   return /* wgsl */ `
   // Baseline contributions are complete Monte Carlo observations.
   // GI contributions are updated local radiance; geometry positions are never averaged.
@@ -152,14 +198,17 @@ export function sampleHistoryTypes(
   }`
       : ''
   }
-  ${gi ? 'struct GIState {updates:u32,lastUpdate:u32,origin:u32,flags:u32}' : ''}
+  ${gi ? 'struct GIState {updates:u32,lastUpdate:u32,owner:u32,flags:u32}' : ''}
+  struct PackedSampleVector {x:f32,y:f32,z:f32}
+  // Logical register-local record, also used by the transport experiment.
+  // Ordinary GPU storage uses columns below: weight is implicit and side is one bit.
   struct HistorySample {
     position: vec3f,
     faceIdx: u32,
     contribution: vec3f,
     objectIdx: u32,
     birth: u32,
-    identity: u32,
+    ${transport ? 'identity' : 'priority'}: u32,
     weight: f32,
     frontFace: u32,
     ${transport ? 'transport: TransportState,' : ''}
@@ -169,18 +218,43 @@ export function sampleHistoryTypes(
   ${
     gi
       ? `
-    struct GIAccum {values:array<atomic<u32>,8>}
-    struct GINeighbor {slot:u32,birth:u32,identity:u32,valid:u32}
-    struct GICandidate {claimed:atomic<u32>,_padding:array<u32,3>,sample:HistorySample}
+    struct GIAccum {values:array<${word},8>}
+    struct GINeighbor {slot:u32,valid:u32}
+    struct CandidateSample {
+      position:PackedSampleVector,radiance:PackedSampleVector,
+      face:u32,object:u32,birth:u32,${reservoir ? 'priority:u32,' : ''}state:GIState,
+      ${lens ? 'lens:vec2f,' : ''}
+    }
+    struct GICandidate {claimed:${word},sample:CandidateSample}
   `
       : ''
   }
 
   struct SampleHistory {
-    geometry: array<Geometry, ${Math.ceil(pixels / 8) * 8}>,
-    samples: array<HistorySample, ${pixels * capacity}>,
-    heads: array<atomic<u32>, ${pixels}>,
-    links: array<u32, ${pixels * capacity}>,
+    ${
+      transport
+        ? `samples:array<HistorySample,${pixels * capacity}>,
+    heads:array<${word},${pixels}>,links:array<u32,${pixels * capacity}>,`
+        : `
+    ${(() => {
+      let end = 0;
+      return sampleHistoryLayout(
+        pixels,
+        capacity,
+        false,
+        0,
+        gi,
+        lens,
+        reservoir
+      )
+        .sampleArrays.map((field, i) => {
+          const padding = field.offset - end;
+          end = field.offset + pixels * capacity * field.stride;
+          return `${padding ? `_columnPad${i}:array<u32,${padding / 4}>,` : ''}${field.name}:array<${field.type},${pixels * capacity}>,`;
+        })
+        .join('\n');
+    })()}`
+    }
     ${
       transport
         ? `${(pixels + pixels * capacity) % 4 ? `_alignment:array<u32,${4 - ((pixels + pixels * capacity) % 4)}>,` : ''}
@@ -188,17 +262,30 @@ export function sampleHistoryTypes(
     guides:array<TransportGuide,${Math.max(1, guides)}>,`
         : ''
     }
-    ${transport ? 'metrics:array<atomic<u32>,16>,' : ''}
+    ${transport ? `metrics:array<${word},16>,` : ''}
     ${
       gi
         ? `
-      ${(pixels + pixels * capacity) % 4 ? `_giPreAlign:array<u32,${4 - ((pixels + pixels * capacity) % 4)}>,` : ''}
+      nodeHash:array<${word},${pixels * capacity * 2 + 1}>,
       giAccum:array<GIAccum,${pixels * capacity}>,
       giNeighbors:array<GINeighbor,${pixels * capacity * Math.max(1, gi.cacheSize)}>,
       giRemap:array<u32,${pixels * capacity}>,
-      ${(pixels * capacity) % 4 ? `_giAlign:array<u32,${4 - ((pixels * capacity) % 4)}>,` : ''}
+      ${(() => {
+        const l = sampleHistoryLayout(
+          pixels,
+          capacity,
+          false,
+          0,
+          gi,
+          lens,
+          reservoir
+        );
+        const padding =
+          (l.giCandidateOffset - l.giRemapOffset - pixels * capacity * 4) / 4;
+        return padding ? `_giAlign:array<u32,${padding}>,` : '';
+      })()}
       giCandidates:array<GICandidate,${pixels}>,
-      giMetrics:array<atomic<u32>,32>,
+      giMetrics:array<${word},32>,
     `
         : ''
     }
@@ -220,12 +307,153 @@ export function sampleHistoryTypes(
   `;
 }
 
-export function sampleOrderWGSL(policy: SampleRetention) {
+/** Register-local records stay convenient; storage reads touch separate columns. */
+export function sampleHistoryAccessors(
+  transport: boolean,
+  gi: boolean,
+  lens: boolean,
+  writable = true,
+  reservoir = false
+) {
+  const ownership =
+    gi && !transport
+      ? /* wgsl */ `
+    ${writable ? 'var<private> giNodesReady:bool=false;' : ''}
+    fn currentNodeSlot(slot:u32)->u32 {
+      ${writable ? 'if !giNodesReady{return slot;}' : ''}
+      let owner=currentHistory.states[slot].owner;
+      return select(slot,owner-1u,owner>0u);
+    }
+    fn previousNodeSlot(slot:u32)->u32 {
+      let owner=previousHistory.states[slot].owner;
+      return select(slot,owner-1u,owner>0u);
+    }
+  `
+      : '';
+  const readers = ['Current', 'Previous']
+    .map((name) => {
+      const history = name === 'Current' ? 'currentHistory' : 'previousHistory';
+      if (transport)
+        return `fn load${name}Sample(slot:u32)->HistorySample{return ${history}.samples[slot];}`;
+      return /* wgsl */ `
+    fn ${name.toLowerCase()}SampleBirth(slot:u32)->u32{return ${history}.births[slot];}
+    fn loadRaw${name}Radiance(slot:u32)->vec3f {
+      let p=${history}.radiance[slot];return vec3f(p.x,p.y,p.z);
+    }
+    fn load${name}Radiance(slot:u32)->vec3f {
+      return loadRaw${name}Radiance(${gi ? `${name.toLowerCase()}NodeSlot(slot)` : 'slot'});
+    }
+    fn load${name}Geometry(slot:u32)->HistorySample {
+      var s:HistorySample;let surface=${history}.surfaces[slot];
+      let p=${history}.positions[slot];s.position=vec3f(p.x,p.y,p.z);
+      s.birth=${history}.births[slot];${reservoir ? `s.priority=${history}.priorities[slot];` : ''}s.faceIdx=surface.x;
+      s.objectIdx=select(surface.y&0x7fffffffu,MISS_OBJECT,surface.y==0xffffffffu);
+      s.frontFace=select(surface.y>>31u,0u,surface.y==0xffffffffu);s.weight=1.0;
+      ${lens ? `s.lens=${history}.lenses[slot];` : ''}
+      return s;
+    }
+    fn load${name}Sample(slot:u32)->HistorySample {
+      var s=load${name}Geometry(slot);s.contribution=load${name}Radiance(slot);
+      ${gi ? `let node=${name.toLowerCase()}NodeSlot(slot);s.gi=${history}.states[node];s.gi.flags=${history}.states[slot].flags;` : ''}
+      return s;
+    }`;
+    })
+    .join('\n');
+  if (!writable) return ownership + readers;
+  const candidateCodec =
+    gi && !transport
+      ? /* wgsl */ `
+    fn packCandidate(s:HistorySample)->CandidateSample {
+      let object=select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==MISS_OBJECT);
+      return CandidateSample(PackedSampleVector(s.position.x,s.position.y,s.position.z),
+        PackedSampleVector(s.contribution.x,s.contribution.y,s.contribution.z),
+        s.faceIdx,object,s.birth,${reservoir ? 's.priority,' : ''}s.gi${lens ? ',s.lens' : ''});
+    }
+    fn unpackCandidate(c:CandidateSample)->HistorySample {
+      var s:HistorySample;s.position=vec3f(c.position.x,c.position.y,c.position.z);
+      s.contribution=vec3f(c.radiance.x,c.radiance.y,c.radiance.z);s.faceIdx=c.face;
+      s.objectIdx=select(c.object&0x7fffffffu,MISS_OBJECT,c.object==0xffffffffu);
+      s.frontFace=select(c.object>>31u,0u,c.object==0xffffffffu);
+      s.birth=c.birth;${reservoir ? 's.priority=c.priority;' : ''}s.weight=1.0;s.gi=c.state;
+      ${lens ? 's.lens=c.lens;' : ''}return s;
+    }
+  `
+      : '';
+  return (
+    ownership +
+    readers +
+    candidateCodec +
+    (transport
+      ? `fn storeCurrentSample(slot:u32,s:HistorySample){currentHistory.samples[slot]=s;}`
+      : /* wgsl */ `
+    fn storeCurrentSample(slot:u32,s:HistorySample) {
+      currentHistory.births[slot]=s.birth;
+      ${reservoir ? 'currentHistory.priorities[slot]=s.priority;' : ''}
+      let object=select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==MISS_OBJECT);
+      currentHistory.surfaces[slot]=vec2u(s.faceIdx,object);
+      currentHistory.positions[slot]=PackedSampleVector(s.position.x,s.position.y,s.position.z);
+      currentHistory.radiance[slot]=PackedSampleVector(s.contribution.x,s.contribution.y,s.contribution.z);
+      ${gi ? 'currentHistory.states[slot]=GIState(s.gi.updates,s.gi.lastUpdate,0u,s.gi.flags);atomicStore(&currentHistory.giAccum[slot].values[5],u32(max(1.0,s.weight)));' : ''}
+      ${lens ? 'currentHistory.lenses[slot]=s.lens;' : ''}
+    }
+    fn storeCurrentRadiance(slot:u32,value:vec3f) {
+      currentHistory.radiance[slot]=PackedSampleVector(value.x,value.y,value.z);
+    }
+  `)
+  );
+}
+
+/** Readback is explicit diagnostics only. Expand columns to the logical ABI on CPU. */
+export function unpackHistoryReadback(
+  data: ArrayBuffer,
+  layout: ReturnType<typeof sampleHistoryLayout>,
+  capacity: number
+) {
+  if (layout.transport) return data;
+  const raw = new Uint32Array(data);
+  const output = new ArrayBuffer(capacity * layout.logicalSampleBytes);
+  const u = new Uint32Array(output),
+    f = new Float32Array(output);
+  let offset = 0;
+  const fields = Object.fromEntries(
+    layout.sampleArrays.map((field) => {
+      const result = [
+        field.name,
+        { offset: offset / 4, stride: field.stride / 4 },
+      ];
+      offset += capacity * field.stride;
+      return result;
+    })
+  ) as Record<string, { offset: number; stride: number }>;
+  for (let i = 0; i < capacity; i++) {
+    const out = (i * layout.logicalSampleBytes) / 4;
+    const copy = (name: string, target: number, count: number) => {
+      const field = fields[name],
+        start = field.offset + i * field.stride;
+      u.set(raw.subarray(start, start + count), out + target);
+    };
+    copy('positions', 0, 3);
+    copy('radiance', 4, 3);
+    copy('births', 8, 1);
+    if (layout.reservoir) copy('priorities', 9, 1);
+    const surface = fields.surfaces.offset + i * 2,
+      packed = raw[surface + 1];
+    u[out + 3] = raw[surface];
+    u[out + 7] = packed === 0xffffffff ? 0xffffffff : packed & 0x7fffffff;
+    u[out + 11] = packed === 0xffffffff ? 0 : packed >>> 31;
+    f[out + 10] = 1;
+    if (layout.gi) copy('states', 12, 4);
+    if (layout.lens) copy('lenses', layout.logicalSampleBytes / 4 - 4, 2);
+  }
+  return output;
+}
+
+export function sampleOrderWGSL(policy: SampleRetention, transport = false) {
   return /* wgsl */ `
   // Stable random priorities make selection independent of atomic list order.
   // Keeping the N smallest keys is a uniform reservoir for a stationary bucket.
   fn samplePriority(s: HistorySample) -> u32 {
-    var x = s.identity ^ (s.birth * 747796405u + 2891336453u);
+    var x = s.${transport ? 'identity' : 'priority'} ^ (s.birth * 747796405u + 2891336453u);
     x = (x ^ (x >> 16u)) * 2246822519u;
     x = (x ^ (x >> 13u)) * 3266489917u;
     return x ^ (x >> 16u);
@@ -245,10 +473,10 @@ export function sampleOrderWGSL(policy: SampleRetention) {
       policy === SampleRetention.ReplaceOldest
         ? `
     if a.birth != b.birth { return a.birth > b.birth; }
-    return a.identity > b.identity;`
+    return ${transport ? 'a.identity > b.identity' : 'true'};`
         : `
     if a.birth != b.birth { return a.birth < b.birth; }
-    return a.identity < b.identity;`
+    return ${transport ? 'a.identity < b.identity' : 'true'};`
     }
   }
 
@@ -268,7 +496,6 @@ export function sampleRetentionWGSL(capacity: number, policy: SampleRetention) {
     var insertion = 0u;
     for (var i = 0u; i < *count; i++) {
       let previous = (*selected)[i];
-      if previous.birth == s.birth && previous.identity == s.identity { return; }
       if sampleBefore(previous, s) { insertion++; }
     }
     if insertion >= ${capacity}u { return; }

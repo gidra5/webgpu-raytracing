@@ -8,6 +8,7 @@ import {
   SkyboxType,
   BlitView,
   ShadingModel,
+  SampleRetention,
   usesTransportHistory,
   usesLegacyGI,
   usesSampleField,
@@ -41,6 +42,8 @@ import {
   validateSampleHistoryAllocation,
   guideTileCount,
   GISampleFlags,
+  sampleHistoryAccessors,
+  unpackHistoryReadback,
 } from './shaders/sampleHistory';
 import sampleResolve from './shaders/sampleResolve';
 import pixelSampling from './shaders/pixelSampling';
@@ -77,13 +80,15 @@ export type RetainedSample = {
   faceIdx: number;
   objectIdx: number;
   birth: number;
-  identity: number;
+  identity?: number;
+  priority?: number;
   weight: number;
   frontFace: number;
   gi?: {
     updates: number;
     lastUpdate: number;
     primary: boolean;
+    nodeSlot: number;
   };
   transport?: {
     coordinates: number[];
@@ -176,7 +181,8 @@ function validateFrameSize(
     gpu.device.limits,
     usesTransportHistory(settings),
     usesLegacyGI(settings) ? settings.gi : undefined,
-    settings.camera.circleOfConfusion > 0
+    settings.camera.circleOfConfusion > 0,
+    settings.gBuffer.policy === SampleRetention.UniformReservoir
   );
   return { width, height };
 }
@@ -272,7 +278,8 @@ function createFramePipeline(
       usesTransportHistory(store),
       guideTileCount(width, height, depthOrArrayLayers),
       usesLegacyGI(store) ? store.gi : undefined,
-      store.camera.circleOfConfusion > 0
+      store.camera.circleOfConfusion > 0,
+      store.gBuffer.policy === SampleRetention.UniformReservoir
     );
     return Array.from({ length: 2 }, (_, index) => ({
       imageTexture: gpu.tagResource(
@@ -308,16 +315,19 @@ function createFramePipeline(
       usesTransportHistory(store),
       guideTileCount(runtime.view[0], runtime.view[1], store.gBuffer.layers),
       usesLegacyGI(store) ? store.gi : undefined,
-      store.camera.circleOfConfusion > 0
+      store.camera.circleOfConfusion > 0,
+      store.gBuffer.policy === SampleRetention.UniformReservoir
     );
-  const historyTypes = () =>
+  const historyTypes = (readOnly = false) =>
     sampleHistoryTypes(
       historyLayout().pixels,
       store.gBuffer.samples,
       usesTransportHistory(store),
       historyLayout().guides,
       usesLegacyGI(store) ? store.gi : undefined,
-      store.camera.circleOfConfusion > 0
+      store.camera.circleOfConfusion > 0,
+      readOnly,
+      store.gBuffer.policy === SampleRetention.UniformReservoir
     );
   const [blitRenderBundle, setBlitRenderBundle] =
     createSignal<GPURenderBundle>();
@@ -330,6 +340,10 @@ function createFramePipeline(
   const previousViewInvBuffer = reactiveUniformBuffer(16, () =>
     mat4.invert(mat4.create(), prevView())
   );
+  const previousCameraBuffer = reactiveUniformBuffer(4, () => [
+    ...Array.from(prevView()).slice(12, 15),
+    0,
+  ]);
   const viewBuffer = reactiveUniformBuffer(
     16,
     viewMatrix,
@@ -450,16 +464,29 @@ function createFramePipeline(
       ${x.bindStorageTexture('imageTexture', 'read-only', imageTextureArray(), true)}
       ${x.bindStorageTexture('prevImageTexture', 'read-only', prevImageTextureArray(), true)}
       ${structs}
-      ${x.bindVarBuffer('read-only-storage', 'geometry: array<Geometry>', geometryBuffer(), { size: historyLayout().geometryBytes })}
-      ${historyTypes()}
-      ${x.bindVarBuffer('read-only-storage', 'retainedSamples: array<HistorySample>', geometryBuffer(), { offset: historyLayout().samplesOffset, size: historyLayout().slots * historyLayout().sampleBytes })}
-      ${x.bindVarBuffer('read-only-storage', 'previousGeometry: array<Geometry>', prevGeometryBuffer(), { size: historyLayout().geometryBytes })}
+      ${historyTypes(true)}
+      ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
+      ${x.bindVarBuffer('read-only-storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
+      ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
+      ${x.bindVarBuffer('uniform', 'previousCamera:vec4f', previousCameraBuffer)}
+      ${sampleHistoryAccessors(usesTransportHistory(store), usesLegacyGI(store), store.camera.circleOfConfusion > 0, false, store.gBuffer.policy === SampleRetention.UniformReservoir)}
       ${x.bindVarBuffer('read-only-storage', 'faces: array<Face>', facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models: array<Model>', modelsBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'normals: array<vec3f>', normalsBuffer)}
       fn depthColor(g:Geometry)->vec3f {
         if g.depth>=1e8 {return vec3f(0);}
         return vec3f(1.0/(1.0+max(0.0,g.depth)));
+      }
+      fn diagnosticGeometry(bucket:u32,previous:bool)->Geometry {
+        for(var i=0u;i<SAMPLE_CAPACITY;i++) {
+          var s:HistorySample;
+          if previous{s=${usesTransportHistory(store) ? 'loadPreviousSample' : 'loadPreviousGeometry'}(bucket*SAMPLE_CAPACITY+i);}else{s=${usesTransportHistory(store) ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+i);}
+          if s.birth!=0u&&s.objectIdx!=MISS_OBJECT {
+            let camera=select(viewMatrix[3].xyz,previousCamera.xyz,previous);
+            return Geometry(s.position,distance(s.position,camera),s.faceIdx,s.objectIdx);
+          }
+        }
+        return Geometry(vec3f(0),1e8,0u,0u);
       }
 
       const viewport = vec2u(${runtime.view[0]}, ${runtime.view[1]});
@@ -482,7 +509,7 @@ function createFramePipeline(
         if ${store.blitView >= BlitView.TransportWeight} {
           var count=0.0;var value=0.0;
           for(var j=0u;j<SAMPLE_CAPACITY;j++) {
-            let s=retainedSamples[(idx+layer*viewport.x*viewport.y)*SAMPLE_CAPACITY+j];if s.birth==0u{continue;}
+            let s=loadCurrentSample((idx+layer*viewport.x*viewport.y)*SAMPLE_CAPACITY+j);if s.birth==0u{continue;}
             count+=1.0;
             if ${store.blitView === BlitView.TransportWeight}{value+=abs(log2(max(s.weight,1e-20)));}
             if ${store.blitView === BlitView.TransportResidual}{value+=sqrt(max(0.0,s.transport.residualVariance));}
@@ -510,7 +537,7 @@ function createFramePipeline(
           let color = value.rgb / max(value.w, 1.0) * exposure;
           return imageColor(color);
         } else if ${store.blitView == BlitView.Normals} {
-          let g=geometry[idx+layer*viewport.x*viewport.y];
+          let g=diagnosticGeometry(idx+layer*viewport.x*viewport.y,false);
           if g.depth>=1e8 {return vec3f(0);}
           let f=faces[g.faceIdx];let m=models[g.objectIdx];
           let point=(m.inverseWorld*vec4f(g.position,1)).xyz;
@@ -527,14 +554,14 @@ function createFramePipeline(
           return vec3f(count / ${store.gBuffer.samples}.0);
         } else if ${store.blitView == BlitView.SampleVariance} {
           var count=0.0;var mean=0.0;var m2=0.0;
-          for(var j=0u;j<SAMPLE_CAPACITY;j++){let sample=retainedSamples[(idx+layer*viewport.x*viewport.y)*SAMPLE_CAPACITY+j];if sample.birth==0u{continue;}let luminance=dot(sample.contribution*sample.weight,vec3f(0.2126,0.7152,0.0722));count+=1.0;let delta=luminance-mean;mean+=delta/count;m2+=delta*(luminance-mean);}
+          for(var j=0u;j<SAMPLE_CAPACITY;j++){let sample=loadCurrentSample((idx+layer*viewport.x*viewport.y)*SAMPLE_CAPACITY+j);if sample.birth==0u{continue;}let luminance=dot(sample.contribution*sample.weight,vec3f(0.2126,0.7152,0.0722));count+=1.0;let delta=luminance-mean;mean+=delta/count;m2+=delta*(luminance-mean);}
           let variance=m2/max(1.0,count-1.0)*exposure*exposure;return vec3f(variance/(1.0+variance));
         } else if ${store.blitView == BlitView.Depth} {
-          return depthColor(geometry[idx+layer*viewport.x*viewport.y]);
+          return depthColor(diagnosticGeometry(idx+layer*viewport.x*viewport.y,false));
         } else if ${store.blitView == BlitView.PrevDepth} {
-          return depthColor(previousGeometry[idx+layer*viewport.x*viewport.y]);
+          return depthColor(diagnosticGeometry(idx+layer*viewport.x*viewport.y,true));
         } else if ${store.blitView == BlitView.DepthDelta} {
-          let delta=abs(depthColor(geometry[idx+layer*viewport.x*viewport.y])-depthColor(previousGeometry[idx+layer*viewport.x*viewport.y]));
+          let delta=abs(depthColor(diagnosticGeometry(idx+layer*viewport.x*viewport.y,false))-depthColor(diagnosticGeometry(idx+layer*viewport.x*viewport.y,true)));
           return delta*10.0;
         }
         return vec3f(0);
@@ -735,8 +762,12 @@ function createFramePipeline(
     const viewportf = vec2f(viewport);
     const jitter = vec2f(0);
   `;
-  const forwardHistoryPipeline = reactiveComputePipeline({
-    shader: (x) => /* wgsl */ `
+  const forwardHistoryPipeline = createMemo<TransportPipeline | undefined>(
+    (previous) =>
+      usesTransportHistory(store)
+        ? gpu.computePipeline(
+            {
+              shader: (x) => /* wgsl */ `
     ${structs}
     ${historyTypes()}
     ${x.bindVarBuffer('storage', 'currentHistory:SampleHistory', geometryBuffer())}
@@ -763,13 +794,18 @@ function createFramePipeline(
       previousHistory.links[slot]=atomicExchange(&currentHistory.heads[destination],slot+1u);
     }
   `,
-  });
+            },
+            previous?.pipeline
+          )
+        : undefined
+  );
   const computeShader = (x: PipelineBuilder) => /* wgsl */ `
     ${structs}
     ${historyTypes()}
     ${x.bindStorageTexture('imageTexture', 'write-only', imageTextureArray(), true)}
     ${x.bindVarBuffer('storage', 'currentHistory:SampleHistory', geometryBuffer())}
     ${x.bindVarBuffer('storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
+    ${sampleHistoryAccessors(usesTransportHistory(store), usesLegacyGI(store), store.camera.circleOfConfusion > 0, true, store.gBuffer.policy === SampleRetention.UniformReservoir)}
     ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
     ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', previousViewInvBuffer)}
     ${projectionBindings(x)}
@@ -1009,8 +1045,7 @@ function createFramePipeline(
     for (let tile = 0; tile < tiles.count * tiles.batches; tile++) {
       tileFloats[(tile * tiles.stride) / 4 + 7] = store.pixelRenderProbability;
       tiles.data[(tile * tiles.stride) / 4 + 8] = Number(
-        lastNeighborHistory === prevGeometryData() &&
-          (!motion || usesTransportHistory(store))
+        lastNeighborHistory === prevGeometryData()
       );
       tiles.data[(tile * tiles.stride) / 4] = runtime.counter;
       tiles.data[(tile * tiles.stride) / 4 + 1] = motion ? 1 : 0;
@@ -1060,6 +1095,11 @@ function createFramePipeline(
         layout.pixels * layout.giCandidateBytes
       );
       encoder.clearBuffer(geometryBuffer(), layout.giMetricsOffset, 128);
+      encoder.clearBuffer(
+        geometryBuffer(),
+        layout.nodeHashOffset,
+        layout.nodeHashSlots * 4
+      );
       if (usesGINeighbors(store))
         encoder.clearBuffer(
           prevGeometryBuffer(),
@@ -1083,7 +1123,7 @@ function createFramePipeline(
           ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
           : {},
         (pass) => {
-          const [pipeline, bindGroups] = forwardHistoryPipeline();
+          const { pipeline, bindGroups } = forwardHistoryPipeline()!;
           pass.setPipeline(pipeline);
           bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
           const groupsX = Math.min(
@@ -1281,7 +1321,7 @@ function createFramePipeline(
               }
             });
           }
-          if (boundedSubmissions) {
+          if (boundedSubmissions && pipeline.stage.fence) {
             await submitIntermediate();
             if (disposed || !gpu.isCurrent) return;
           }
@@ -1461,7 +1501,7 @@ function createFramePipeline(
           'uncachedEndpoints',
           'invalidUpdates',
           'negativeRadiance',
-          null, // Secondary identity allocator.
+          null, // Queued secondary candidate count (reserved diagnostic).
           'inViewCacheMisses',
           'offscreenCacheMisses',
           'sideMismatchCacheMisses',
@@ -1546,26 +1586,114 @@ function createFramePipeline(
       if (lastHistory && geometryData().includes(lastHistory)) {
         const index =
           x + y * runtime.view[0] + layer * runtime.view[0] * runtime.view[1];
-        const sampleBytes = historyLayout().sampleBytes;
-        const bytes = capacity * sampleBytes;
+        const layout = historyLayout();
+        const sampleBytes = layout.logicalSampleBytes;
+        const bytes = capacity * layout.sampleBytes;
         const readback = device.createBuffer({
           size: bytes,
           usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
         });
         try {
           const encoder = device.createCommandEncoder();
-          encoder.copyBufferToBuffer(
-            lastHistory.historyBuffer,
-            historyLayout().samplesOffset + index * capacity * sampleBytes,
-            readback,
-            0,
-            bytes
-          );
+          if (layout.transport)
+            encoder.copyBufferToBuffer(
+              lastHistory.historyBuffer,
+              index * capacity * sampleBytes,
+              readback,
+              0,
+              bytes
+            );
+          else {
+            let destination = 0;
+            for (const field of layout.sampleArrays) {
+              const size = capacity * field.stride;
+              encoder.copyBufferToBuffer(
+                lastHistory.historyBuffer,
+                field.offset + index * size,
+                readback,
+                destination,
+                size
+              );
+              destination += size;
+            }
+          }
           device.queue.submit([encoder.finish()]);
           await readback.mapAsync(GPUMapMode.READ);
-          const data = readback.getMappedRange();
+          const data = unpackHistoryReadback(
+            readback.getMappedRange(),
+            layout,
+            capacity
+          );
           const f = new Float32Array(data),
             u = new Uint32Array(data);
+          if (layout.gi) {
+            const first = index * capacity,
+              owners = new Set<number>();
+            for (let i = 0; i < capacity; i++) {
+              const o = (i * sampleBytes) / 4;
+              if (!u[o + 8]) continue;
+              const owner = u[o + 14] ? u[o + 14] - 1 : first + i;
+              if (owner >= layout.slots)
+                throw new Error('Invalid canonical GI node reference.');
+              if (owner < first || owner >= first + capacity) owners.add(owner);
+            }
+            const resolved = new Map<number, Uint32Array>();
+            if (owners.size) {
+              const nodes = Array.from(owners),
+                buffer = device.createBuffer({
+                  size: nodes.length * 28,
+                  usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+                });
+              try {
+                const encoder = device.createCommandEncoder(),
+                  radiance = layout.sampleArrays.find(
+                    (f) => f.name === 'radiance'
+                  )!,
+                  states = layout.sampleArrays.find(
+                    (f) => f.name === 'states'
+                  )!;
+                nodes.forEach((node, i) => {
+                  encoder.copyBufferToBuffer(
+                    lastHistory!.historyBuffer,
+                    radiance.offset + node * 12,
+                    buffer,
+                    i * 28,
+                    12
+                  );
+                  encoder.copyBufferToBuffer(
+                    lastHistory!.historyBuffer,
+                    states.offset + node * 16,
+                    buffer,
+                    i * 28 + 12,
+                    16
+                  );
+                });
+                device.queue.submit([encoder.finish()]);
+                await buffer.mapAsync(GPUMapMode.READ);
+                const values = new Uint32Array(buffer.getMappedRange());
+                nodes.forEach((node, i) =>
+                  resolved.set(node, values.slice(i * 7, i * 7 + 7))
+                );
+                buffer.unmap();
+              } finally {
+                buffer.destroy();
+              }
+            }
+            for (let i = 0; i < capacity; i++) {
+              const o = (i * sampleBytes) / 4;
+              if (!u[o + 8]) continue;
+              const owner = u[o + 14] ? u[o + 14] - 1 : first + i;
+              const remote = resolved.get(owner);
+              if (remote) {
+                u.set(remote.subarray(0, 3), o + 4);
+                u.set(remote.subarray(3, 5), o + 12);
+              } else {
+                const source = ((owner - first) * sampleBytes) / 4;
+                u.set(u.slice(source + 4, source + 7), o + 4);
+                u.set(u.slice(source + 12, source + 14), o + 12);
+              }
+            }
+          }
           for (let i = 0; i < capacity; i++) {
             const offset = (i * sampleBytes) / 4;
             if (!u[offset + 8]) continue;
@@ -1575,15 +1703,19 @@ function createFramePipeline(
               contribution: Array.from(f.slice(offset + 4, offset + 7)),
               objectIdx: u[offset + 7],
               birth: u[offset + 8],
-              identity: u[offset + 9],
               weight: f[offset + 10],
               frontFace: u[offset + 11],
             };
+            if (layout.transport) sample.identity = u[offset + 9];
+            else if (layout.reservoir) sample.priority = u[offset + 9];
             if (usesLegacyGI(store))
               sample.gi = {
                 updates: u[offset + 12],
                 lastUpdate: u[offset + 13],
                 primary: (u[offset + 15] & GISampleFlags.Secondary) === 0,
+                nodeSlot: u[offset + 14]
+                  ? u[offset + 14] - 1
+                  : index * capacity + i,
               };
             if (usesTransportHistory(store)) {
               const o = offset + 12;

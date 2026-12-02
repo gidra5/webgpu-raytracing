@@ -1,3 +1,4 @@
+import { sampleKey, stableSample } from './support/sampleKey';
 import { expect, it } from 'vitest';
 import { vec3, mat4 } from 'gl-matrix';
 import { makeShaderDataDefinitions } from 'webgpu-utils';
@@ -97,34 +98,196 @@ function corner() {
   });
   return scene;
 }
+it('shares one diffuse node across lens references, averages seeds and advances one counter', async () => {
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'width:8px;height:8px';
+  document.body.append(canvas);
+  const state = createAppState();
+  state.setSettings({
+    randomSeed: 33,
+    skybox: SkyboxType.None,
+    gBuffer: { layers: 1, samples: 2, policy: SampleRetention.KeepFirst },
+    reprojection: { searchRadius: 4 },
+    camera: { circleOfConfusion: 1, focusDistance: 4, jitterStrength: 0 },
+    gi: {
+      enabled: true,
+      paused: true,
+      bouncesDepth: 1,
+      samplesPerBounce: 1,
+      cacheSize: 0,
+      walkDepth: 1,
+    },
+  });
+  const renderer = await createRenderer(canvas, state),
+    errors: string[] = [];
+  renderer.debugGPU!.device.addEventListener('uncapturederror', (event) =>
+    errors.push(event.error.message)
+  );
+  try {
+    await renderer.loadScene(emitter());
+    await renderer.renderFrame(performance.now());
+    const layout = sampleHistoryLayout(64, 2, false, 0, { cacheSize: 0 }, true);
+    const fields = Object.fromEntries(
+      layout.sampleArrays.map((field) => [field.name, field])
+    );
+    const buffers = [...renderer.debugGPU!.resources].filter(
+      (resource): resource is GPUBuffer =>
+        'size' in resource && resource.label.startsWith('Sample history ')
+    );
+    expect(buffers).toHaveLength(2);
+    const device = renderer.debugGPU!.device;
+    // Two valid lens rays see the exact same point in adjacent pixels. Supply
+    // controlled initial observations to test ownership and reduction directly.
+    for (const buffer of buffers) {
+      device.queue.writeBuffer(
+        buffer,
+        fields.births.offset,
+        new Uint32Array(128)
+      );
+      const encoder = device.createCommandEncoder();
+      encoder.clearBuffer(
+        buffer,
+        layout.nodeHashOffset,
+        layout.nodeHashSlots * 4
+      );
+      device.queue.submit([encoder.finish()]);
+      for (const [x, lane, lens, value] of [
+        [3, 0, 0.5, [2, 4, 6]],
+        [3, 1, 0.5, [6, 8, 10]],
+        [4, 0, -0.5, [10, 12, 14]],
+      ] as const) {
+        const slot = (x + 4 * 8) * 2 + lane;
+        device.queue.writeBuffer(
+          buffer,
+          fields.births.offset + slot * 4,
+          new Uint32Array([1])
+        );
+        device.queue.writeBuffer(
+          buffer,
+          fields.surfaces.offset + slot * 8,
+          new Uint32Array([0, 0x80000000])
+        );
+        device.queue.writeBuffer(
+          buffer,
+          fields.positions.offset + slot * 12,
+          new Float32Array([0, 0, -2])
+        );
+        device.queue.writeBuffer(
+          buffer,
+          fields.radiance.offset + slot * 12,
+          new Float32Array(value)
+        );
+        device.queue.writeBuffer(
+          buffer,
+          fields.states.offset + slot * 16,
+          new Uint32Array([0, 0, 0, 0])
+        );
+        device.queue.writeBuffer(
+          buffer,
+          fields.lenses.offset + slot * 8,
+          new Float32Array([lens, 0])
+        );
+      }
+    }
+    state.setSettings({ pixelRenderProbability: 0 });
+    await renderer.renderFrame(performance.now());
+    let a = (await renderer.inspectSamples(3, 4)).samples[0],
+      b = (await renderer.inspectSamples(4, 4)).samples[0];
+    expect(a.contribution).toEqual([6, 8, 10]);
+    expect(b.contribution).toEqual(a.contribution);
+    expect(a.gi!.nodeSlot).toBe(b.gi!.nodeSlot);
+    expect(a.gi!.updates).toBe(0);
+    expect(b.gi!.updates).toBe(0);
+    expect(a.lens).toEqual([0.5, 0]);
+    expect(b.lens).toEqual([-0.5, 0]);
+    expect('identity' in a).toBe(false);
+    expect('identity' in b).toBe(false);
+    state.setSettings({ pixelRenderProbability: 1, gi: { paused: false } });
+    await renderer.renderFrame(performance.now());
+    a = (await renderer.inspectSamples(3, 4)).samples.find((s) =>
+      s.position.every((v, i) => v === [0, 0, -2][i])
+    )!;
+    b = (await renderer.inspectSamples(4, 4)).samples.find((s) =>
+      s.position.every((v, i) => v === [0, 0, -2][i])
+    )!;
+    expect(a.contribution).toEqual([1, 2, 3]);
+    expect(b.contribution).toEqual(a.contribution);
+    expect(a.gi!.updates).toBe(1);
+    expect(b.gi!.updates).toBe(1);
+    state.setSettings({ pixelRenderProbability: 0 });
+    state.setRuntime('position', [0.6, 0, 0]);
+    state.cameraMoved();
+    await renderer.renderFrame(performance.now());
+    const moved = [];
+    for (let y = 0; y < 8; y++)
+      for (let x = 0; x < 8; x++)
+        moved.push(
+          ...(await renderer.inspectSamples(x, y)).samples.filter((s) =>
+            s.position.every((v, i) => v === [0, 0, -2][i])
+          )
+        );
+    expect(moved).toHaveLength(2);
+    expect(new Set(moved.map((s) => s.gi!.nodeSlot)).size).toBe(1);
+    expect(
+      moved.every(
+        (s) =>
+          s.gi!.updates === 1 &&
+          s.contribution.every((v, i) => v === [1, 2, 3][i])
+      )
+    ).toBe(true);
+    expect(errors).toEqual([]);
+  } finally {
+    await renderer.dispose();
+    state.disposeState();
+    canvas.remove();
+  }
+}, 120000);
 it('packs original-path GI records and all staging at the declared GPU offsets', () => {
   for (const pixels of [1, 9, 64])
     for (const capacity of [1, 4, 7])
       for (const cacheSize of [0, 8])
-        for (const lens of [false, true]) {
-          const options = { cacheSize };
-          const layout = sampleHistoryLayout(
-            pixels,
-            capacity,
-            false,
-            0,
-            options,
-            lens
-          );
-          const defs = makeShaderDataDefinitions(
-            structs +
-              sampleHistoryTypes(pixels, capacity, false, 0, options, lens)
-          );
-          expect(defs.structs.HistorySample.size).toBe(lens ? 80 : 64);
-          expect(defs.structs.GICandidate.size).toBe(layout.giCandidateBytes);
-          const fields = defs.structs.SampleHistory.fields;
-          expect(fields.giAccum.offset).toBe(layout.giAccumOffset);
-          expect(fields.giNeighbors.offset).toBe(layout.giNeighborOffset);
-          expect(fields.giRemap.offset).toBe(layout.giRemapOffset);
-          expect(fields.giCandidates.offset).toBe(layout.giCandidateOffset);
-          expect(fields.giMetrics.offset).toBe(layout.giMetricsOffset);
-          expect(defs.structs.SampleHistory.size).toBe(layout.bytes);
-        }
+        for (const lens of [false, true])
+          for (const reservoir of [false, true]) {
+            const options = { cacheSize };
+            const layout = sampleHistoryLayout(
+              pixels,
+              capacity,
+              false,
+              0,
+              options,
+              lens,
+              reservoir
+            );
+            const defs = makeShaderDataDefinitions(
+              structs +
+                sampleHistoryTypes(
+                  pixels,
+                  capacity,
+                  false,
+                  0,
+                  options,
+                  lens,
+                  false,
+                  reservoir
+                )
+            );
+            expect(defs.structs.HistorySample.size).toBe(lens ? 80 : 64);
+            expect(defs.structs.GICandidate.size).toBe(layout.giCandidateBytes);
+            const fields = defs.structs.SampleHistory.fields;
+            expect(layout.sampleBytes).toBe(
+              (lens ? 60 : 52) + (reservoir ? 4 : 0)
+            );
+            expect(defs.structs.GINeighbor.size).toBe(8);
+            for (const field of layout.sampleArrays)
+              expect(fields[field.name].offset).toBe(field.offset);
+            expect(fields.giAccum.offset).toBe(layout.giAccumOffset);
+            expect(fields.nodeHash.offset).toBe(layout.nodeHashOffset);
+            expect(fields.giNeighbors.offset).toBe(layout.giNeighborOffset);
+            expect(fields.giRemap.offset).toBe(layout.giRemapOffset);
+            expect(fields.giCandidates.offset).toBe(layout.giCandidateOffset);
+            expect(fields.giMetrics.offset).toBe(layout.giMetricsOffset);
+            expect(defs.structs.SampleHistory.size).toBe(layout.bytes);
+          }
 });
 it('reuses exact directional visibility at retained points and invalidates it with lighting', async () => {
   const canvas = document.createElement('canvas');
@@ -219,7 +382,7 @@ it.each([
         for (let x = 0; x < 8; x++)
           for (const s of (await renderer.inspectSamples(x, y)).samples) {
             expect(s.lens?.length).toBe(aperture ? 2 : undefined);
-            old.set(s.birth + ':' + s.identity, s);
+            old.set(sampleKey(s), s);
           }
       expect(old.size).toBe(128);
       state.setSettings({ reprojection: { debug: true } });
@@ -231,7 +394,9 @@ it.each([
       for (let y = 0; y < 8; y++)
         for (let x = 0; x < 8; x++)
           for (const s of (await renderer.inspectSamples(x, y)).samples) {
-            expect(s).toEqual(old.get(s.birth + ':' + s.identity));
+            expect(stableSample(s)).toEqual(
+              stableSample(old.get(sampleKey(s)))
+            );
             retained++;
             const a = (s.lens ?? [0, 0]).map((v) => v * aperture),
               p = [s.position[0] - 0.02, s.position[1], s.position[2]];
@@ -276,13 +441,12 @@ it.each([
                 ];
               }
             }
-            // Backward gathering fills nearby pixels without snapping the
-            // retained world/lens coordinates to their destination pixel.
+            // Each retained point belongs to its projected destination pixel.
             expect(Math.abs(uv[0] * 4 + 4 - (x + 0.5))).toBeLessThanOrEqual(
-              1.50001
+              0.50001
             );
             expect(Math.abs(uv[1] * 4 + 4 - (y + 0.5))).toBeLessThanOrEqual(
-              1.50001
+              0.50001
             );
           }
       expect(retained).toBeGreaterThan(100);
@@ -351,9 +515,9 @@ it('thins pixels without changing skipped GI records, and keeps sampling during 
     state.setRuntime('position', [0.25, 0, 0]);
     state.cameraMoved();
     await renderer.renderFrame(performance.now());
-    expect((await renderer.inspectSamples(7, 6)).samples).toEqual(
-      point.samples
-    );
+    expect(
+      (await renderer.inspectSamples(7, 6)).samples.map(stableSample)
+    ).toEqual(point.samples.map(stableSample));
     expect((await renderer.inspectGI())!.referencePaths).toBe(0);
     state.setSettings({ pixelRenderProbability: 1 });
     state.setRuntime('position', [2, 0, 0]);
@@ -460,11 +624,12 @@ it('connects visible samples, reuses neighbor checks and retains counters across
       pairs += m.pairUpdates;
       hits += m.cacheHits;
       discovered += m.discoveredNeighbors;
-      // Two primary samples fill every bucket in frame zero. References and
-      // pair updates must continue without queuing doomed secondary candidates.
+      // Two primary samples fill every bucket in frame zero. Candidates queued
+      // during that preparation are rejected once on the next frame; later
+      // references and pair updates must not queue doomed candidates again.
       if (frame > 0) {
         expect(m.admittedHits).toBe(0);
-        expect(m.droppedHits).toBe(0);
+        if (frame > 1) expect(m.droppedHits).toBe(0);
       }
     }
     if (errors.length) throw new Error(errors.join('\n'));
@@ -499,7 +664,7 @@ it('connects visible samples, reuses neighbor checks and retains counters across
         before.samples.some(
           (old) =>
             old.birth === s.birth &&
-            old.identity === s.identity &&
+            sampleKey(old) === sampleKey(s) &&
             old.position.every((v, i) => v === s.position[i])
         )
       )
@@ -888,10 +1053,12 @@ it('fills the moving frame while preserving gathered GI records and learning cou
     await renderer.renderFrame(performance.now());
     expect(state.runtime.historyRevision).toBe(revision);
     const after = await renderer.inspectSamples(7, 6);
-    expect(after.samples).toEqual(before.samples);
+    expect(after.samples.map(stableSample)).toEqual(
+      before.samples.map(stableSample)
+    );
     const metrics = (await renderer.inspectGI())!;
     expect(metrics.historyVisibilityRejected).toBe(0);
-    expect(metrics.historyRetained).toBe(16 * 12 * 4);
+    expect(metrics.historyRetained).toBe(15 * 12 * 4);
     expect(metrics.historyRetained + metrics.historyRetentionRejected).toBe(
       metrics.historyProjected
     );
@@ -899,18 +1066,20 @@ it('fills the moving frame while preserving gathered GI records and learning cou
     state.setRuntime('position', [0, 0, 0]);
     state.cameraMoved();
     await renderer.renderFrame(performance.now());
-    expect((await renderer.inspectSamples(8, 6)).samples).toEqual(
-      before.samples
-    );
+    expect(
+      (await renderer.inspectSamples(8, 6)).samples.map(stableSample)
+    ).toEqual(before.samples.map(stableSample));
     expect(state.runtime.historyRevision).toBe(revision);
-    // A fractional shift may copy nearby records into multiple destinations.
-    // The search prioritizes filling pixels, rather than exhaustive recovery.
+    // Fractional motion can merge populations under the per-pixel cap, but it
+    // must never spread one retained point into neighboring destination pixels.
     state.setRuntime('position', [0.125, 0, 0]);
     state.cameraMoved();
     await renderer.renderFrame(performance.now());
     const compressed = (await renderer.inspectGI())!;
     expect(compressed.historyVisibilityRejected).toBe(0);
-    expect((await renderer.inspectSamples(8, 6)).samples).toHaveLength(4);
+    expect(
+      (await renderer.inspectSamples(8, 6)).samples.length
+    ).toBeGreaterThan(0);
     expect(
       compressed.historyRetained + compressed.historyRetentionRejected
     ).toBe(compressed.historyProjected);

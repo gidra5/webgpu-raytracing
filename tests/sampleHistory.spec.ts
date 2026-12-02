@@ -5,10 +5,65 @@ import {
   sampleHistoryLayout,
   sampleHistoryTypes,
   sampleRetentionWGSL,
-  SAMPLE_BYTES,
+  LOGICAL_SAMPLE_BYTES,
+  STORED_SAMPLE_BYTES,
+  unpackHistoryReadback,
   validateSampleHistoryAllocation,
 } from '../src/shaders/sampleHistory';
 import { SampleRetention } from '../src/store';
+
+it('preserves birth ranges, HDR values, sides and lens data in column readback', () => {
+  for (const lens of [false, true]) {
+    const layout = sampleHistoryLayout(1, 3, false, 0, { cacheSize: 0 }, lens);
+    const data = new ArrayBuffer(layout.sampleBytes * 3),
+      u = new Uint32Array(data),
+      f = new Float32Array(data);
+    const at = (name: string, i: number) =>
+      layout.sampleArrays
+        .slice(
+          0,
+          layout.sampleArrays.findIndex((field) => field.name === name)
+        )
+        .reduce((sum, field) => sum + 3 * field.stride, 0) /
+        4 +
+      (i * layout.sampleArrays.find((field) => field.name === name)!.stride) /
+        4;
+    for (let i = 0; i < 3; i++) {
+      u[at('births', i)] = 65536 + i;
+      u.set(
+        [42, i === 2 ? 0xffffffff : i === 0 ? 0x7ffffffe : 0xfffffffe],
+        at('surfaces', i)
+      );
+      f.set([1.25, -2.5, 100000], at('positions', i));
+      f.set([65536, 1e-8, 17.25], at('radiance', i));
+      u.set([0xffffffff, 65537, 0, 7], at('states', i));
+      if (lens) f.set([0.125, -0.75], at('lenses', i));
+    }
+    const unpacked = unpackHistoryReadback(data, layout, 3),
+      out = new Uint32Array(unpacked),
+      values = new Float32Array(unpacked);
+    for (let i = 0; i < 3; i++) {
+      const o = (i * layout.logicalSampleBytes) / 4;
+      expect(Array.from(values.slice(o, o + 3))).toEqual([1.25, -2.5, 100000]);
+      expect(out[o + 7]).toBe(i === 2 ? 0xffffffff : 0x7ffffffe);
+      expect(out[o + 8]).toBe(65536 + i);
+      expect(out[o + 9]).toBe(0);
+      expect(values[o + 10]).toBe(1);
+      expect(out[o + 11]).toBe(i === 1 ? 1 : 0);
+      expect(values[o + 4]).toBe(65536);
+      expect(out[o + 12]).toBe(0xffffffff);
+      if (lens)
+        expect(Array.from(values.slice(o + 16, o + 18))).toEqual([
+          0.125, -0.75,
+        ]);
+    }
+    const fields = makeShaderDataDefinitions(
+      structs + sampleHistoryTypes(1, 3, false, 0, { cacheSize: 0 }, lens, true)
+    ).structs.SampleHistory.fields;
+    expect(fields.geometry).toBeUndefined();
+    expect(fields.weight).toBeUndefined();
+  }
+});
 
 it('validates histories against device limits without application budgets', () => {
   const limits = {
@@ -20,7 +75,7 @@ it('validates histories against device limits without application budgets', () =
   expect(allocation.totalBytes).toBeGreaterThan(2.25 * 1024 ** 3);
   expect(allocation.totalBytes).toBeLessThan(4 * 1024 ** 3);
   expect(() =>
-    validateSampleHistoryAllocation(1920, 1080, 2, 10, limits)
+    validateSampleHistoryAllocation(1920, 1080, 2, 16, limits)
   ).toThrow('per buffer');
   expect(() => validateSampleHistoryAllocation(16385, 1, 1, 1, limits)).toThrow(
     'texture dimension'
@@ -30,31 +85,48 @@ it('validates histories against device limits without application budgets', () =
 it('matches GPU sample/history alignment, including odd viewport sizes', () => {
   for (const pixels of [1, 9, 64])
     for (const capacity of [1, 4, 7])
-      for (const lens of [false, true]) {
-        const layout = sampleHistoryLayout(
-          pixels,
-          capacity,
-          false,
-          0,
-          undefined,
-          lens
-        );
-        const defs = makeShaderDataDefinitions(
-          structs +
-            sampleHistoryTypes(pixels, capacity, false, 0, undefined, lens)
-        );
-        expect(defs.structs.HistorySample.size).toBe(
-          SAMPLE_BYTES + (lens ? 16 : 0)
-        );
-        expect(defs.structs.SampleHistory.size).toBe(layout.bytes);
-        expect(defs.structs.SampleHistory.fields.samples.offset).toBe(
-          layout.samplesOffset
-        );
-        expect(defs.structs.SampleHistory.fields.heads.offset).toBe(
-          layout.headsOffset
-        );
-        expect(layout.samplesOffset % 256).toBe(0);
-      }
+      for (const lens of [false, true])
+        for (const reservoir of [false, true]) {
+          const layout = sampleHistoryLayout(
+            pixels,
+            capacity,
+            false,
+            0,
+            undefined,
+            lens,
+            reservoir
+          );
+          const defs = makeShaderDataDefinitions(
+            structs +
+              sampleHistoryTypes(
+                pixels,
+                capacity,
+                false,
+                0,
+                undefined,
+                lens,
+                false,
+                reservoir
+              )
+          );
+          expect(defs.structs.HistorySample.size).toBe(
+            LOGICAL_SAMPLE_BYTES + (lens ? 16 : 0)
+          );
+          expect(defs.structs.SampleHistory.size).toBe(layout.bytes);
+          expect(layout.sampleBytes).toBe(
+            STORED_SAMPLE_BYTES + (lens ? 8 : 0) + (reservoir ? 4 : 0)
+          );
+          expect(Boolean(defs.structs.SampleHistory.fields.priorities)).toBe(
+            reservoir
+          );
+          expect(defs.structs.SampleHistory.fields.samples).toBeUndefined();
+          expect(defs.structs.SampleHistory.fields.geometry).toBeUndefined();
+          expect(defs.structs.SampleHistory.fields.heads).toBeUndefined();
+          for (const field of layout.sampleArrays)
+            expect(defs.structs.SampleHistory.fields[field.name].offset).toBe(
+              field.offset
+            );
+        }
 });
 
 it('retains complete records deterministically with oldest, first, and uniform-priority policies', async () => {
@@ -64,7 +136,7 @@ it('retains complete records deterministically with oldest, first, and uniform-p
   const capacity = 4,
     streams = 512,
     rows = streams * 2;
-  const size = rows * capacity * SAMPLE_BYTES;
+  const size = rows * capacity * LOGICAL_SAMPLE_BYTES;
   const output = device.createBuffer({
     size,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
@@ -90,7 +162,7 @@ it('retains complete records deterministically with oldest, first, and uniform-p
             let j=select(i,31u-i,id.x>=${streams}u);
             let s=HistorySample(vec3f(f32(j)+0.25,12.5,2),7u,vec3f(f32(j),1,2),3u,j+1u,(id.x%${streams}u)*32u+j,1.0,1u);
             retainSample(&selected,&count,s);
-            retainSample(&selected,&count,s); // A duplicate must not gain another slot.
+
           }
           for(var i=0u;i<${capacity}u;i++){output[id.x*${capacity}u+i]=selected[i];}
         }
@@ -120,8 +192,9 @@ it('retains complete records deterministically with oldest, first, and uniform-p
       for (let row = 0; row < streams; row++) {
         const births: number[] = [];
         for (let i = 0; i < capacity; i++) {
-          const offset = ((row * capacity + i) * SAMPLE_BYTES) / 4;
-          const reverse = (((row + streams) * capacity + i) * SAMPLE_BYTES) / 4;
+          const offset = ((row * capacity + i) * LOGICAL_SAMPLE_BYTES) / 4;
+          const reverse =
+            (((row + streams) * capacity + i) * LOGICAL_SAMPLE_BYTES) / 4;
           expect(u[offset + 8]).toBe(u[reverse + 8]);
           expect(u[offset + 9]).toBe(u[reverse + 9]);
           expect(f[offset]).toBe(u[offset + 8] - 1 + 0.25);

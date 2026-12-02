@@ -2,10 +2,73 @@
 
 The target is roughly 1.5–2× continuous one-bounce tracing at matched resolution,
 pixel probability, layers, retained capacity, and a one-observation update budget. The
-reference room and Sponza reach that range with Keep-first. Source Bistro is closer
+earlier reference-room and Sponza runs reached that range with Keep-first. Source Bistro was closer
 to the cost of an extra ordinary bounce. Continuous replacement additionally seeds
 new paths and secondary records; it is more expensive. This is not a universal 2×
-bound for arbitrary settings.
+bound for arbitrary settings; canonical-node indexing adds work in the current implementation.
+
+The historical measurements below precede the later fractional-radius,
+destination-pixel ownership, layer-surface matching, and shared-node changes.
+Their storage figures describe those earlier layouts.
+
+## Shared diffuse nodes (2026-12-02)
+
+Original-path GI now merges matching point references into one radiance estimate
+and update counter. Observation IDs are removed from ordinary/GI storage.
+Baseline records use 36 bytes, GI references 52; reservoir priorities add four
+bytes and an open lens adds eight. Eight-byte visibility entries replace the
+previous 16-byte identity-validated entries. Exact node lookup adds approximately
+eight hash-table bytes per capacity slot. See [GI accumulation](gi-accumulation.md).
+
+At 640×360, two layers, N=4, pinhole Keep-first history allocates 126.6 MiB
+with GI off and 611.7 MiB with GI on and eight visibility neighbors, including
+both ownership buffers. Those compare with 140.6 and 826.2 MiB in the preceding
+column layout. Display and scene allocations are separate. These savings are
+allocated capacity savings; merging references does not shrink buffers dynamically.
+
+A moving-camera run at 640×360, two layers, N=4, radius 1, 32 warmup and
+48 timed frames measured 18.7 ms for reference GI Keep-first versus 8.1 ms for
+continuous one-bounce tracing; Sponza measured 110.0 versus 36.4 ms. Both runs
+reported finite/nonnegative GI updates, preserved history revision, and no GPU
+errors. Shared-node indexing/ownership/initialization adds metadata passes; this
+change reduces storage and unifies learning rather than establishing a speedup.
+The local report/captures are `.cache/shared-gi-motion*`. These timings precede
+the subsequent empty-bucket reprojection retry and are not its performance measurement.
+
+## Compact sample columns (2026-12-02)
+
+The subsequent storage change splits ordinary history into keys, surface IDs,
+packed three-float positions/radiance, and optional GI/lens columns. It removes
+constant stored weights, packs surface side into the instance ID, derives debug
+geometry on demand, and omits unused ordinary-path forward heads/links.
+Positions and radiance remain full `f32`; birth and observation identity retain
+their complete 32-bit ranges. See [sample history](sample-history.md).
+
+The same moving-camera benchmark below was repeated with identical settings and
+the same full scenes. At 640×360, two layers and N=4, measured history allocations
+changed as follows (both ownership buffers included):
+
+| Mode                              | Previous layout | Compact layout |
+| --------------------------------- | --------------: | -------------: |
+| GI off                            |       214.5 MiB |      140.6 MiB |
+| GI on, eight visibility neighbors |       917.6 MiB |      826.2 MiB |
+
+This is a 34.4% baseline history reduction. For 2560×1440, two layers and N=4,
+baseline history scales from 3.35 GiB to 2.20 GiB. Frame images and scene resources
+are separate categories.
+
+Overall median frame times were essentially unchanged: reference Keep-first was
+4.7 ms with GI off and 12.4 ms with GI on; Sponza was 25.0 ms and 66.9 ms.
+The representative GI commit profile changed from 1.52 to 0.84 ms in the reference
+room and from 1.47 to 0.96 ms in Sponza, but full-frame tracing still dominates.
+These individual profiled frames are not a statistical stage-speedup estimate.
+
+All six captured images matched the previous benchmark byte-for-byte. Both GI
+runs reported zero invalid/negative updates and preserved history revision.
+The local report/captures are `.cache/compact-history-motion*`; the comparison
+uses `.cache/backward-gather-motion*`. Layout, full key ranges, HDR values, lens
+coordinates, derived normal/current/previous-depth views, double-sided materials,
+and transport resource switching are covered by the 101-test regression suite.
 
 ## Backward gathering during camera movement (2026-12-02)
 

@@ -52,7 +52,8 @@ export default (settings: RendererSettings) => /* wgsl */ `
 
   // One current-frame surface lookup per pixel/layer supplies the depth needed
   // for backward projection. Cached candidates need no rays unless requested.
-  fn historyAnchor(pixel:vec2u)->HistorySample {
+  struct ReprojectionAnchor {sample:HistorySample,normal:vec3f}
+  fn historyAnchor(pixel:vec2u)->ReprojectionAnchor {
     let film=vec2f(pixel)+vec2f(0.5)+(random_2()-0.5)*${settings.camera.jitterStrength};
     let ray=cameraRay(film,viewMatrix);
     var hit=scene(ray,Interval(${settings.camera.near},${settings.camera.far}));
@@ -64,8 +65,41 @@ export default (settings: RendererSettings) => /* wgsl */ `
     anchor.position=select(ray.dir,ray.pos+ray.dir*hit.barycentric.x,hit.hit);
     anchor.objectIdx=select(MISS_OBJECT,hit.objectIdx,hit.hit);
     anchor.faceIdx=select(layer,hit.faceIdx,hit.hit);
+    var normal=vec3f(0);
+    if hit.hit {
+      normal=worldNormalForGeometry(Geometry(anchor.position,1.0,hit.faceIdx,hit.objectIdx));
+      anchor.frontFace=u32(dot(normal,ray.dir)<0.0);
+      normal*=select(-1.0,1.0,anchor.frontFace!=0u);
+    }
     ${settings.camera.circleOfConfusion > 0 ? 'anchor.lens=cameraLens;' : ''}
-    return anchor;
+    return ReprojectionAnchor(anchor,normal);
+  }
+
+  // Pixel ownership alone cannot assign a depth layer. Reject a different
+  // surface inside the same instance using the already traced layer anchor.
+  // Neighboring triangles may form one smooth surface, so allow a normal wedge
+  // rather than requiring an identical triangle ID. No visibility ray is added.
+  fn matchesLayerSurface(s:HistorySample,layerAnchor:ReprojectionAnchor)->bool {
+    let anchor=layerAnchor.sample;
+    if s.objectIdx!=anchor.objectIdx{return false;}
+    if anchor.objectIdx==MISS_OBJECT{return true;}
+    if s.faceIdx==anchor.faceIdx{return s.frontFace==anchor.frontFace;}
+    let normal=worldNormalForGeometry(Geometry(s.position,1.0,s.faceIdx,s.objectIdx))*select(-1.0,1.0,s.frontFace!=0u);
+    let agreement=dot(normal,layerAnchor.normal);
+    if agreement<0.5{return false;}
+    let delta=s.position-anchor.position;
+    let tolerance=max(f32(${settings.reprojection.pointAccuracy}),2e-6*max(1.0,length(anchor.position)));
+    // Measure the footprint on the anchor's tangent plane, not the candidate's
+    // full displacement. Depth behind a grazing surface must not enlarge its
+    // own acceptance tolerance and admit another peeled layer of the same mesh.
+    let lens=${settings.camera.circleOfConfusion > 0 ? `s.lens*${settings.camera.circleOfConfusion}` : 'vec2f(0)'};
+    let origin=(viewMatrix*vec4f(lens+jitter/viewportf,0,1)).xyz;
+    let direction=${settings.camera.projectionType === ProjectionType.Orthographic ? `normalize((viewMatrix*vec4f(-lens,-${settings.camera.focusDistance},0)).xyz)` : 'normalize(s.position-origin)'};
+    let denominator=dot(direction,layerAnchor.normal);
+    if abs(denominator)<1e-6{return false;}
+    let onPlane=delta-direction*(dot(delta,layerAnchor.normal)/denominator);
+    let curvature=length(onPlane)*sqrt(max(0.0,1.0-agreement*agreement));
+    return abs(dot(delta,layerAnchor.normal))<=tolerance+curvature;
   }
 
   @compute @workgroup_size(${usesLegacyGI(settings) ? GI_WORKGROUP_SIZE : 16}, ${usesLegacyGI(settings) ? GI_WORKGROUP_SIZE : 16})
@@ -85,41 +119,58 @@ export default (settings: RendererSettings) => /* wgsl */ `
       if frame.motion==0u {
         for(var i=0u;i<SAMPLE_CAPACITY;i++) {
           let slot=idx*SAMPLE_CAPACITY+i;
-          var s=previousHistory.samples[slot];
+          if previousSampleBirth(slot)==0u {continue;}
+          var s=loadPreviousSample(slot);
           ${usesLegacyGI(settings) ? 'if s.birth!=0u&&!all(abs(s.contribution)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}' : ''}
-          ${usesLegacyGI(settings) ? 's.gi.origin=slot+1u;' : ''}
-          retainSample(&selected,&count,s);
+          ${usesLegacyGI(settings) ? 'giRetainReference' : 'retainSample'}(&selected,&count,s);
         }
+        ${usesLegacyGI(settings) ? 'giTryPending(&selected,&count,idx,pixel,layer);' : ''}
       }else{
-        let anchor=historyAnchor(pixel);
+        let layerAnchor=historyAnchor(pixel);
+        let anchor=layerAnchor.sample;
         let previous=projectHistorySampleInView(anchor,previousViewInvMatrix);
-        if previous.z>0.0&&all(previous.xy>=vec2f(-${settings.reprojection.searchRadius}.0))&&all(previous.xy<viewportf+vec2f(${settings.reprojection.searchRadius}.0)) {
+        let radius=f32(${settings.reprojection.searchRadius});
+        if previous.z>0.0&&all(previous.xy>=-vec2f(radius))&&all(previous.xy<viewportf+vec2f(radius)) {
           let center=vec2i(floor(previous.xy));
+          let searchMin=vec2i(floor(previous.xy-vec2f(radius)));
+          let searchMax=vec2i(floor(previous.xy+vec2f(radius)));
+          ${
+            !settings.reprojection.visibilityCheck
+              ? `
+          // A pixel can contain several visible surfaces. The stochastic anchor
+          // is only a cheap guide, not proof that another subpixel hit is hidden.
+          // If its approximate match leaves a hole, retry exact layer assignment
+          // for the same projected candidates; populated buckets need no retry.
+          for(var gatherAttempt=0u;gatherAttempt<2u;gatherAttempt++) {
+            if gatherAttempt==1u&&count>0u{break;}`
+              : ''
+          }
           // Prefer the corresponding old pixel. Neighbors fill vacancies rather
           // than replacing a full bucket with an older, more distant population.
-          for(var ring=0i;ring<=${settings.reprojection.searchRadius}i;ring++) {
+          for(var ring=0i;ring<=${Math.ceil(settings.reprojection.searchRadius)}i;ring++) {
             if count>=SAMPLE_CAPACITY {break;}
             for(var y=-ring;y<=ring;y++) {
               for(var x=-ring;x<=ring;x++) {
                 if max(abs(x),abs(y))!=ring {continue;}
                 let oldPixel=center+vec2i(x,y);
                 if any(oldPixel<vec2i(0))||any(oldPixel>=vec2i(viewport)){continue;}
+                if any(oldPixel<searchMin)||any(oldPixel>searchMax){continue;}
                 for(var oldLayer=0u;oldLayer<${settings.gBuffer.layers}u;oldLayer++) {
                   let bucket=u32(oldPixel.x)+u32(oldPixel.y)*viewport.x+oldLayer*viewport.x*viewport.y;
                   for(var i=0u;i<SAMPLE_CAPACITY;i++) {
                     let slot=bucket*SAMPLE_CAPACITY+i;
-                    var s=previousHistory.samples[slot];
-                    if s.birth==0u {continue;}
-                    ${usesLegacyGI(settings) ? 'if !all(abs(s.contribution)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}' : ''}
-                    // Surface identity is cheap and prevents unrelated objects
-                    // from winning retention solely because they are older.
-                    if s.objectIdx!=anchor.objectIdx {continue;}
+                    if previousSampleBirth(slot)==0u {continue;}
+                    var s=loadPreviousGeometry(slot);
+                    ${settings.reprojection.visibilityCheck ? '' : 'if gatherAttempt==0u&&!matchesLayerSurface(s,layerAnchor){continue;}'}
                     let projected=projectHistorySample(s);
                     if !(projected.z>0.0)||!all(projected.xy>=vec2f(0))||!all(projected.xy<viewportf){
                       ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[20],1u);' : ''}
                       continue;
                     }
-                    if any(abs(projected.xy-(vec2f(pixel)+vec2f(0.5)))>vec2f(1.5)){continue;}
+                    // Search neighboring source buckets, but never duplicate a
+                    // sample into adjacent destination pixels. Pixel footprints
+                    // are half-open, so each retained point has one owner.
+                    if any(vec2u(floor(projected.xy))!=pixel){continue;}
                     ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[19],1u);' : ''}
                     ${
                       settings.reprojection.visibilityCheck
@@ -127,15 +178,21 @@ export default (settings: RendererSettings) => /* wgsl */ `
                       ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[21],1u);' : ''}
                       continue;
                     }`
-                        : ''
+                        : `if gatherAttempt==1u&&visibleSampleLayer(s,oldLayer)!=layer {
+                      ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[21],1u);' : ''}
+                      continue;
+                    }`
                     }
-                    ${usesLegacyGI(settings) ? 'visibleHistory++;s.gi.origin=slot+1u;' : ''}
-                    retainSample(&selected,&count,s);
+                    s.contribution=loadPreviousRadiance(slot);
+                    ${usesLegacyGI(settings) ? 'if !all(abs(s.contribution)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}s.gi=previousHistory.states[previousNodeSlot(slot)];s.gi.flags=previousHistory.states[slot].flags;visibleHistory++;' : ''}
+                    ${usesLegacyGI(settings) ? 'giRetainReference' : 'retainSample'}(&selected,&count,s);
                   }
+                  ${usesLegacyGI(settings) ? `${!settings.reprojection.visibilityCheck ? 'if gatherAttempt==0u{' : ''}giTryPending(&selected,&count,bucket,pixel,oldLayer);${!settings.reprojection.visibilityCheck ? '}' : ''}` : ''}
                 }
               }
             }
           }
+          ${!settings.reprojection.visibilityCheck ? '}' : ''}
         }
       }
     }
@@ -143,6 +200,7 @@ export default (settings: RendererSettings) => /* wgsl */ `
     rng_state = seed + idx;
     if pixelRenders(pixel)&&!${settings.reprojection.debug} ${usesLegacyGI(settings) ? '&& (giParameters.paused==0u||counter==0u||frame.motion!=0u)' : ''} {
       for (var i = 0u; i < ${settings.gi.samplesPerBounce}u; i++) {
+        ${usesLegacyGI(settings) && settings.camera.jitterStrength === 0 && settings.camera.circleOfConfusion === 0 ? 'if counter>0u&&frame.motion==0u&&giHasPrimary(&selected,count){break;}' : ''}
         ${settings.gBuffer.policy === SampleRetention.KeepFirst ? `if count >= SAMPLE_CAPACITY ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }` : ''}
         let film = vec2f(pixel) + vec2f(0.5) + (random_2() - 0.5) * ${settings.camera.jitterStrength};
         let ray = cameraRay(film, viewMatrix);
@@ -159,7 +217,7 @@ export default (settings: RendererSettings) => /* wgsl */ `
           frontFace = u32(dot(normal, ray.dir) < 0.0);
         }
         let s = HistorySample(position, face, contribution, object,
-          counter + 1u, idx * ${settings.gi.samplesPerBounce}u + i, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,giTraceSunFlags)' : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
+          counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,giTraceSunFlags)' : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
         ${usesLegacyGI(settings) ? 'giRetainPrimary(&selected,&count,s);' : 'retainSample(&selected, &count, s);'}
       }
     }
@@ -168,9 +226,8 @@ export default (settings: RendererSettings) => /* wgsl */ `
     ${usesLegacyGI(settings) ? 'var retainedHistory=0u;var freshPrimary=0u;' : ''}
     for (var i = 0u; i < SAMPLE_CAPACITY; i++) {
       ${usesLegacyGI(settings) ? 'if pixelRenders(pixel){selected[i]=giInitializeSample(selected[i],idx*SAMPLE_CAPACITY+i);}' : ''}
-      currentHistory.samples[idx * SAMPLE_CAPACITY + i] = selected[i];
-      ${usesLegacyGI(settings) ? 'if selected[i].birth!=0u{if selected[i].gi.origin!=0u{retainedHistory++;}else if giPrimary(selected[i]){freshPrimary++;}}' : ''}
-      ${usesLegacyGI(settings) ? 'giInherit(idx*SAMPLE_CAPACITY+i);' : ''}
+      storeCurrentSample(idx * SAMPLE_CAPACITY + i, selected[i]);
+      ${usesLegacyGI(settings) ? 'if selected[i].birth!=0u{if selected[i].birth<=counter{retainedHistory++;}else if giPrimary(selected[i]){freshPrimary++;}}' : ''}
       ${
         !usesLegacyGI(settings)
           ? `if i < count {
@@ -193,14 +250,6 @@ export default (settings: RendererSettings) => /* wgsl */ `
     ${
       !usesLegacyGI(settings)
         ? `
-    // Diagnostics use one actual sample, never an averaged surface position.
-    var geometry: Geometry;
-    geometry.depth = 1e8;
-    if count > 0u && selected[0].objectIdx != MISS_OBJECT {
-      let s = selected[0];
-      geometry = Geometry(s.position, distance(s.position, viewMatrix[3].xyz), s.faceIdx, s.objectIdx);
-    }
-    currentHistory.geometry[idx] = geometry;
     textureStore(imageTexture, pixel, layer, vec4f(sum, weight));
     `
         : ''

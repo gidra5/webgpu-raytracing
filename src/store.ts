@@ -263,7 +263,7 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'camera.speed': [0.001, 10000],
   'camera.runSpeed': [1, 100],
   'reprojection.pointAccuracy': [1e-8, 1],
-  'reprojection.searchRadius': [0, 4, true],
+  'reprojection.searchRadius': [0, 4],
   'gBuffer.layers': [1, 4, true],
   'gBuffer.samples': [1, 64, true],
   'gi.layerProbability': [0, 1],
@@ -385,7 +385,10 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
     (patch.camera && 'circleOfConfusion' in patch.camera) ||
     (patch.gi && ('enabled' in patch.gi || 'cacheSize' in patch.gi)) ||
     (patch.transport && 'method' in patch.transport) ||
-    (patch.gBuffer && ('layers' in patch.gBuffer || 'samples' in patch.gBuffer))
+    (patch.gBuffer &&
+      ('layers' in patch.gBuffer ||
+        'samples' in patch.gBuffer ||
+        'policy' in patch.gBuffer))
   )
     return 'resources';
   const paths = Object.entries(patch).flatMap(([key, value]) =>

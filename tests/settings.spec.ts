@@ -24,6 +24,11 @@ describe('settings changes', () => {
       });
       expect(state.runtime.historyRevision).toBe(revision);
       expect(state.runtime.counter).toBe(12);
+      for (const searchRadius of [0.25, 0.5, 1.25]) {
+        state.setSettings({ reprojection: { searchRadius } });
+        expect(state.store.reprojection.searchRadius).toBe(searchRadius);
+        expect(state.runtime.historyRevision).toBe(revision);
+      }
       expect(
         normalizeSettings(defaultSettings, {
           reprojection: { searchRadius: 99 },
