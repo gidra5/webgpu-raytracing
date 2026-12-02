@@ -59,17 +59,4 @@ describe('settings changes', () => {
     expect([...state.runtime.position]).toEqual([1, 2, 3]);
     state.disposeState();
   });
-  it('projects camera-space points back to their original pixels', () => {
-    const state = createAppState();
-    state.setView([640, 360]);
-    const m = state.reprojectionFrustrum(),
-      p = [-0.5, -0.3, -2];
-    const projected = Array.from(
-      { length: 4 },
-      (_, row) => m[row] * p[0] + m[4 + row] * p[1] + m[8 + row] * p[2]
-    );
-    expect(projected[0] / projected[2]).toBeCloseTo(240);
-    expect(projected[1] / projected[3]).toBeCloseTo(132);
-    state.disposeState();
-  });
 });

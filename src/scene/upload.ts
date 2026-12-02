@@ -33,9 +33,7 @@ export function createSceneUploader(gpu: GPUContext) {
     let faceCount = 0,
       normalCount = 0,
       uvCount = 0,
-      bvhCount = 0,
-      projectedCount = 0,
-      rasterFaceCount = 0;
+      bvhCount = 0;
     const layouts = new Map(
       meshes.map((mesh) => {
         const layout = {
@@ -76,13 +74,6 @@ export function createSceneUploader(gpu: GPUContext) {
         i * defs.structs.Model.size
       )
     );
-    const projectedOffsets: number[] = [];
-    for (const instance of instances) {
-      projectedOffsets.push(projectedCount);
-      const mesh = instance.source ?? instance;
-      projectedCount += mesh.faces.length * 3;
-      rasterFaceCount += mesh.faces.length;
-    }
     function packMeshes() {
       for (const mesh of meshes) {
         const layout = layouts.get(mesh)!;
@@ -142,7 +133,6 @@ export function createSceneUploader(gpu: GPUContext) {
           bvh: layout.bvh,
           world,
           inverseWorld,
-          projectedOffset: projectedOffsets[i],
         });
       });
     }
@@ -236,9 +226,11 @@ export function createSceneUploader(gpu: GPUContext) {
       bvhBuffer,
       bvhFacesBuffer,
       modelsBuffer,
-      facesCount: rasterFaceCount,
+      triangleCount: instances.reduce(
+        (count, model) => count + (model.source ?? model).faces.length,
+        0
+      ),
       instanceCount: instances.length,
-      verticesCount: projectedCount,
       bvhCount,
       tlasOffset,
       meshStackDepth: meshes.reduce(

@@ -56,11 +56,7 @@ export async function createGPU(context: GPUCanvasContext) {
       description: adapter.info.description,
     };
 
-    assert(
-      adapter.features.has('float32-blendable'),
-      'Depth peeling requires the float32-blendable WebGPU feature'
-    );
-    const requiredFeatures: GPUFeatureName[] = ['float32-blendable'];
+    const requiredFeatures: GPUFeatureName[] = [];
     const canTimestamp = adapter.features.has('timestamp-query');
 
     if (canTimestamp) {
@@ -218,36 +214,21 @@ export async function createGPU(context: GPUCanvasContext) {
     value: Accessor<T>,
     usage: GPUBufferUsageFlags = 0
   ) => {
-    const bufferHi = createUniformBuffer(
+    const buffer = createUniformBuffer(
       size * Float32Array.BYTES_PER_ELEMENT,
       undefined,
       usage
     );
-    const bufferLo = createUniformBuffer(
-      size * Float32Array.BYTES_PER_ELEMENT,
-      undefined,
-      usage
-    );
-
     createEffect(() => {
-      const _value = value();
-      if (typeof _value === 'number') {
-        let hi = new Float32Array([_value]);
-        let lo = new Float32Array([_value - hi[0]]);
-        writeBuffer(bufferLo, 0, lo);
-        writeBuffer(bufferHi, 0, hi);
-      } else {
-        let hi = new Float32Array(_value);
-        let lo = new Float32Array(
-          [...(_value as Iterable<number>)].map((v, i) => v - hi[i])
-        );
-
-        writeBuffer(bufferLo, 0, lo);
-        writeBuffer(bufferHi, 0, hi);
-      }
+      const data = value();
+      writeBuffer(
+        buffer,
+        0,
+        new Float32Array(typeof data === 'number' ? [data] : data)
+      );
     });
 
-    return [bufferHi, bufferLo] as const;
+    return buffer;
   };
 
   const renderPass = (
@@ -767,13 +748,6 @@ export async function createGPU(context: GPUCanvasContext) {
     };
   };
 
-  const reactiveRenderPipeline = (x: RenderPipelineDescriptor) => {
-    return createMemo<[GPURenderPipeline, GPUBindGroup[]]>((prev) => {
-      const { pipeline, bindGroups } = renderPipeline(x, prev?.[0]);
-      return [pipeline, bindGroups] as const;
-    });
-  };
-
   await getDevice(context);
   return {
     getTimestampHandler,
@@ -796,7 +770,6 @@ export async function createGPU(context: GPUCanvasContext) {
     computePipeline,
     reactiveComputePipeline,
     computePipelineRunner,
-    reactiveRenderPipeline,
     device,
     resources,
     dispose() {

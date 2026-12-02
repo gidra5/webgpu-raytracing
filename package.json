@@ -43,7 +43,6 @@
     "@types/node": "^24.0.4",
     "@types/obj-file-parser": "^0.5.2",
     "gl-matrix": "^3.4.3",
-    "iterator-js": "github:gidra5/iterator-js#main",
     "obj-file-parser": "^0.6.2",
     "parse-exr": "^1.0.1",
     "parse-hdr": "^1.0.0",

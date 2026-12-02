@@ -27,7 +27,6 @@ it('keeps diagnostics out of history, recovers from failed loads, and releases r
     const memory = renderer.memoryBytes;
     const revision = state.runtime.historyRevision;
     for (const view of [
-      BlitView.DepthBins,
       BlitView.Depth,
       BlitView.PrevDepth,
       BlitView.DepthDelta,

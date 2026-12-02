@@ -22,10 +22,9 @@ import tonemapping from './shaders/tonemapping';
 import { loadSkybox } from './scene/environment';
 import { createSceneUploader } from './scene/upload';
 import { uploadTextures } from './scene/textures';
-import materialWGSL, { textureSamplingWGSL } from './shaders/materials';
+import materialWGSL from './shaders/materials';
 import lightingWGSL from './shaders/lighting';
 import type { SceneAsset } from './scene/gltf';
-import double from './shaders/double';
 import intervals from './shaders/intervals';
 import rayIntersect from './shaders/rayIntersect';
 import bvh from './shaders/bvh';
@@ -43,12 +42,6 @@ import constants from './shaders/constants';
 import raygen from './shaders/raygen';
 import structs from './shaders/structs';
 import face from './shaders/face';
-import {
-  PROJECT_GEOMETRY_WORKGROUP_SIZE,
-  projectGeometryWGSL,
-} from './shaders/projectGeometry';
-import { depthBinFragmentWGSL } from './depthPeeling/shaders';
-import { Iterator } from 'iterator-js';
 import { facesBVH } from './bv';
 export type CapturedFrame = {
   width: number;
@@ -113,7 +106,6 @@ function createFramePipeline(
     createUniformBuffer,
     getTimestampHandler,
     reactiveComputePipeline,
-    reactiveRenderPipeline,
     reactiveUniformBuffer,
     renderBundlePass,
     renderPass,
@@ -126,7 +118,6 @@ function createFramePipeline(
     runtime,
     setRuntime,
     incrementCounter,
-    reprojectionFrustrum,
     setRenderGPUTime,
     setRenderJSTime,
     setView,
@@ -186,149 +177,18 @@ function createFramePipeline(
       width * height * depthOrArrayLayers,
       store.gBuffer.samples
     );
-    return Iterator.natural(2)
-      .map((index) => {
-        return {
-          imageTexture: createTexture(options, {
-            dimension: '2d',
-            usage: GPUTextureUsage.STORAGE_BINDING,
-          }),
-          historyBuffer: createStorageBuffer(
-            layout.bytes,
-            'Sample history ' + index,
-            GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
-          ),
-        };
-      })
-      .toArray();
+    return Array.from({ length: 2 }, (_, index) => ({
+      imageTexture: createTexture(options, {
+        dimension: '2d',
+        usage: GPUTextureUsage.STORAGE_BINDING,
+      }),
+      historyBuffer: createStorageBuffer(
+        layout.bytes,
+        'Sample history ' + index,
+        GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+      ),
+    }));
   });
-
-  type DepthPeelingTextures = {
-    prevDepth: GPUTexture;
-    prevCount: GPUTexture;
-    currDepth: GPUTexture;
-    currCount: GPUTexture;
-  };
-  const createDepthPeelingTexture = (
-    format: GPUTextureFormat,
-    usage: GPUTextureUsageFlags,
-    options: { width: number; height: number; depthOrArrayLayers: number }
-  ) =>
-    createTexture(options, {
-      format,
-      dimension: '2d',
-      usage,
-    });
-
-  const depthPeelingData = createMemo<DepthPeelingTextures>((prev) => {
-    if (prev) {
-      prev.prevDepth.destroy();
-      prev.prevCount.destroy();
-      prev.currDepth.destroy();
-      prev.currCount.destroy();
-    }
-
-    const width = runtime.view[0];
-    const height = runtime.view[1];
-    const depthOrArrayLayers = store.gBuffer.layers;
-    const options = { width, height, depthOrArrayLayers };
-    const baseUsage =
-      GPUTextureUsage.RENDER_ATTACHMENT |
-      GPUTextureUsage.TEXTURE_BINDING |
-      GPUTextureUsage.COPY_SRC |
-      GPUTextureUsage.COPY_DST;
-
-    const textures: DepthPeelingTextures = {
-      prevDepth: createDepthPeelingTexture('r32float', baseUsage, options),
-      prevCount: createDepthPeelingTexture('r32float', baseUsage, options),
-      currDepth: createDepthPeelingTexture('r32float', baseUsage, options),
-      currCount: createDepthPeelingTexture('r32float', baseUsage, options),
-    };
-    return textures;
-  });
-
-  const DEPTH_PEELING_EPSILON = 1e-5;
-
-  const depthPeelingDimensions = () => ({
-    width: runtime.view[0],
-    height: runtime.view[1],
-    depthOrArrayLayers: store.gBuffer.layers,
-  });
-
-  const resetDepthPeelingTextures = (encoder: GPUCommandEncoder) => {
-    const textures = depthPeelingData();
-    const { depthOrArrayLayers } = depthPeelingDimensions();
-
-    for (const layer of Iterator.natural(depthOrArrayLayers)) {
-      const upper =
-        depthOrArrayLayers === 0 ? 1 : (layer + 1) / depthOrArrayLayers;
-      renderPass(
-        encoder,
-        {
-          colorAttachments: [
-            {
-              view: textures.prevDepth.createView({
-                dimension: '2d',
-                baseArrayLayer: layer,
-                arrayLayerCount: 1,
-              }),
-              clearValue: [upper, 0, 0, 0],
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-            {
-              view: textures.prevCount.createView({
-                dimension: '2d',
-                baseArrayLayer: layer,
-                arrayLayerCount: 1,
-              }),
-              clearValue: [0, 0, 0, 0],
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-            {
-              view: textures.currDepth.createView({
-                dimension: '2d',
-                baseArrayLayer: layer,
-                arrayLayerCount: 1,
-              }),
-              clearValue: [0, 0, 0, 0],
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-            {
-              view: textures.currCount.createView({
-                dimension: '2d',
-                baseArrayLayer: layer,
-                arrayLayerCount: 1,
-              }),
-              clearValue: [0, 0, 0, 0],
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-          ],
-        },
-        () => {}
-      );
-    }
-  };
-
-  const copyCurrentDepthPeelingToPrevious = (encoder: GPUCommandEncoder) => {
-    const textures = depthPeelingData();
-    const { width, height, depthOrArrayLayers } = depthPeelingDimensions();
-    const extent: GPUExtent3D = { width, height, depthOrArrayLayers };
-
-    encoder.copyTextureToTexture(
-      { texture: textures.currDepth },
-      { texture: textures.prevDepth },
-      extent
-    );
-    encoder.copyTextureToTexture(
-      { texture: textures.currCount },
-      { texture: textures.prevCount },
-      extent
-    );
-  };
 
   const [historyIndex, setHistoryIndex] = createSignal(0);
   const prevHistoryIndex = () => (historyIndex() + 1) % 2;
@@ -351,20 +211,14 @@ function createFramePipeline(
   const [prevView, setPrevView] = createSignal<mat4>(mat4.create(), {
     equals: (a, b) => a && mat4.exactEquals(a, b),
   });
-  const [viewInvBufferHi, viewInvBufferLo] = reactiveUniformBuffer(
-    16,
-    viewInvMatrix
-  );
-  const [viewBuffer] = reactiveUniformBuffer(
+  const viewInvBuffer = reactiveUniformBuffer(16, viewInvMatrix);
+  const viewBuffer = reactiveUniformBuffer(
     16,
     viewMatrix,
     GPUBufferUsage.COPY_SRC
   );
   viewBuffer.label = 'Camera world';
-  const [viewProjBuffer] = reactiveUniformBuffer(16, viewProjectionMatrix);
-  const [reprojectionFrustrumBufferHi, reprojectionFrustrumBufferLo] =
-    reactiveUniformBuffer(12, reprojectionFrustrum, GPUBufferUsage.COPY_SRC);
-
+  const viewProjBuffer = reactiveUniformBuffer(16, viewProjectionMatrix);
   const {
     materialsBuffer,
     facesBuffer,
@@ -372,8 +226,7 @@ function createFramePipeline(
     bvhFacesBuffer,
     bvhCount,
     modelsBuffer,
-    facesCount,
-    verticesCount,
+    triangleCount,
     normalsBuffer,
     uvsBuffer,
   } = sceneGPU;
@@ -388,8 +241,6 @@ function createFramePipeline(
     disposed = true;
     for (const frame of geometryData())
       for (const resource of Object.values(frame)) resource.destroy();
-    for (const resource of Object.values(depthPeelingData()))
-      resource.destroy();
     frameTiles?.().buffer.destroy();
     skybox()?.texture.destroy();
     skybox()?.backgroundTexture.destroy();
@@ -464,7 +315,6 @@ function createFramePipeline(
 
       ${x.bindStorageTexture('imageTexture', 'read-only', imageTextureArray(), true)}
       ${x.bindStorageTexture('prevImageTexture', 'read-only', prevImageTextureArray(), true)}
-      ${x.bindTexture('rasterDepthBins', 'unfilterable-float', depthPeelingData().currDepth, true)}
       ${structs}
       ${x.bindVarBuffer('read-only-storage', 'geometry: array<Geometry>', geometryBuffer(), { size: historyLayout().geometryBytes })}
       ${sampleHistoryTypes(historyLayout().pixels, store.gBuffer.samples)}
@@ -523,8 +373,6 @@ function createFramePipeline(
           var count=0.0;var mean=0.0;var m2=0.0;
           for(var j=0u;j<SAMPLE_CAPACITY;j++){let sample=retainedSamples[(idx+layer*viewport.x*viewport.y)*SAMPLE_CAPACITY+j];if sample.birth==0u{continue;}let luminance=dot(sample.contribution,vec3f(0.2126,0.7152,0.0722));count+=1.0;let delta=luminance-mean;mean+=delta/count;m2+=delta*(luminance-mean);}
           let variance=m2/max(1.0,count-1.0)*exposure*exposure;return vec3f(variance/(1.0+variance));
-        } else if ${store.blitView == BlitView.DepthBins} {
-          return vec3f(textureLoad(rasterDepthBins,vec2i(upos),i32(layer),0).r);
         } else if ${store.blitView == BlitView.Depth} {
           return depthColor(geometry[idx+layer*viewport.x*viewport.y]);
         } else if ${store.blitView == BlitView.PrevDepth} {
@@ -685,7 +533,7 @@ function createFramePipeline(
 
   const COMPUTE_WORKGROUP_SIZE_X = 16;
   const boundedSubmissions =
-    facesCount > 500000 && sceneGPU.instanceCount > 256;
+    triangleCount > 500000 && sceneGPU.instanceCount > 256;
   const TILE_GROUPS = boundedSubmissions ? 2 : 8;
   frameTiles = createMemo(
     (
@@ -721,15 +569,11 @@ function createFramePipeline(
     }
   );
   const projectionBindings = (x: PipelineBuilder) => /* wgsl */ `
-    ${x.bindVarBuffer('uniform', 'viewInvMatrix: mat4x4f', viewInvBufferHi)}
-    ${x.bindVarBuffer('uniform', 'viewInvMatrixLo: mat4x4f', viewInvBufferLo)}
-    ${x.bindVarBuffer('uniform', 'reprojectionFrustrum: mat3x4f', reprojectionFrustrumBufferHi)}
-    ${x.bindVarBuffer('uniform', 'reprojectionFrustrumLo: mat3x4f', reprojectionFrustrumBufferLo)}
+    ${x.bindVarBuffer('uniform', 'viewInvMatrix: mat4x4f', viewInvBuffer)}
     const viewport = vec2u(${runtime.view[0]},${runtime.view[1]});
     const viewportf = vec2f(viewport);
     const jitter = vec2f(0);
   `;
-
   const forwardHistoryPipeline = reactiveComputePipeline({
     shader: (x) => /* wgsl */ `
     ${structs}
@@ -739,7 +583,6 @@ function createFramePipeline(
     ${projectionBindings(x)}
     struct FrameParameters {counter:u32,motion:u32,offset:vec2u}
     ${x.bindVarBuffer('uniform', 'frame:FrameParameters', frameTiles().buffer, { size: 16 })}
-    ${double}
     ${reproject(store)}
     @compute @workgroup_size(64)
     fn main(@builtin(global_invocation_id) id:vec3u) {
@@ -923,100 +766,6 @@ function createFramePipeline(
     );
   });
 
-  // TODO: culling?
-  const projectionGroupsX = Math.min(
-    device.limits.maxComputeWorkgroupsPerDimension,
-    Math.ceil(verticesCount / PROJECT_GEOMETRY_WORKGROUP_SIZE)
-  );
-  const projectionRowWidth =
-    projectionGroupsX * PROJECT_GEOMETRY_WORKGROUP_SIZE;
-  const projectionGroupsY = Math.ceil(verticesCount / projectionRowWidth);
-  // Primary/peeled ray hits are traced directly. Raster bins are only consumed by the Depth bins diagnostic.
-  // Do not expand ten million instanced triangles into a second ~1 GiB buffer for ordinary rendering.
-  const needsDepthBins = () => store.blitView === BlitView.DepthBins;
-  const outVertices = createMemo<GPUBuffer>((previous) => {
-    previous?.destroy();
-    return createStorageBuffer(
-      needsDepthBins() ? verticesCount * 32 : 32,
-      'Out Vertices Buffer',
-      GPUBufferUsage.VERTEX
-    );
-  });
-  onCleanup(() => outVertices().destroy());
-  const projectGeometryComputePipeline = reactiveComputePipeline({
-    shader: (x) =>
-      projectGeometryWGSL(
-        `
-      ${x.bindVarBuffer('storage', 'outVertices: array<ProjectedVertex>', outVertices())}
-      ${x.bindVarBuffer('uniform', 'viewProjMatrix: mat4x4f', viewProjBuffer)}
-      ${structs}
-      ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', modelsBuffer)}
-      ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
-      ${x.bindVarBuffer('read-only-storage', 'uvs:array<vec2f>', uvsBuffer)}
-      const projectedCount=${verticesCount}u;
-    `,
-        true,
-        projectionRowWidth
-      ),
-  });
-
-  const depthBinPass = reactiveRenderPipeline({
-    vertexShader:
-      () => `struct VertexOutput{@builtin(position) position:vec4f,@location(0) uv:vec2f,@location(1) @interpolate(flat) material:u32}
- @vertex fn main(@location(0) position:vec4f,@location(1) uv:vec2f,@location(2) material:u32)->VertexOutput{return VertexOutput(position,uv,material);}`,
-    fragmentShader: (x) =>
-      depthBinFragmentWGSL(
-        store.gBuffer.layers,
-        `
-        ${structs}
-        ${textureSamplingWGSL}
-        ${x.bindVarBuffer('read-only-storage', 'materials:array<Material>', materialsBuffer)}
-        ${x.bindTexture('materialTextures', 'float', sceneGPU.materialTexture, true)}
-        ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
-        ${x.bindTexture('prevDepthTexture', 'unfilterable-float', depthPeelingData().prevDepth, true)}
-        ${x.bindTexture('prevCountTexture', 'unfilterable-float', depthPeelingData().prevCount, true)}
-      `,
-        DEPTH_PEELING_EPSILON,
-        true
-      ),
-
-    fragment: {
-      targets: Iterator.natural(store.gBuffer.layers)
-        .map<GPUColorTargetState[]>(() => [
-          {
-            format: 'r32float',
-            blend: {
-              color: { operation: 'min', srcFactor: 'one', dstFactor: 'one' },
-              alpha: { operation: 'min', srcFactor: 'one', dstFactor: 'one' },
-            },
-          },
-          {
-            format: 'r32float',
-            blend: {
-              color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
-              alpha: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
-            },
-          },
-        ])
-        .flat(),
-    },
-    vertex: {
-      buffers: [
-        {
-          arrayStride: 32,
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x4' },
-            { shaderLocation: 1, offset: 16, format: 'float32x2' },
-            { shaderLocation: 2, offset: 24, format: 'uint32' },
-          ],
-        },
-      ],
-    },
-    primitive: {
-      topology: 'triangle-list',
-    },
-  });
-
   let lastHistory: GeometryData | undefined;
   async function renderFrame(
     now: number,
@@ -1072,72 +821,6 @@ function createFramePipeline(
       console.log('[capture] Completed ' + label);
     };
 
-    if (needsDepthBins()) {
-      computePass(
-        encoder,
-        canTimestamp
-          ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
-          : {},
-        (computePass) => {
-          const [_computePipeline, computeBindGroups] =
-            projectGeometryComputePipeline();
-          computePass.setPipeline(_computePipeline);
-          computeBindGroups.forEach((bindGroup, i) =>
-            computePass.setBindGroup(i, bindGroup)
-          );
-          computePass.dispatchWorkgroups(projectionGroupsX, projectionGroupsY);
-        }
-      );
-
-      await finishStage('projection');
-      resetDepthPeelingTextures(encoder);
-
-      for (let iteration = 0; iteration < store.gBuffer.layers; iteration++) {
-        const textures = depthPeelingData();
-
-        const colorAttachments = Iterator.natural(store.gBuffer.layers)
-          .map<GPURenderPassColorAttachment[]>((layer) => [
-            {
-              view: textures.currDepth.createView({
-                dimension: '2d',
-                baseArrayLayer: layer,
-                arrayLayerCount: 1,
-              }),
-              clearValue: [1, 0, 0, 0],
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-            {
-              view: textures.currCount.createView({
-                dimension: '2d',
-                baseArrayLayer: layer,
-                arrayLayerCount: 1,
-              }),
-              clearValue: [0, 0, 0, 0],
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-          ])
-          .flat();
-
-        const passDescriptor: GPURenderPassDescriptor = {
-          colorAttachments,
-        };
-
-        renderPass(encoder, passDescriptor, (renderPass) => {
-          const [pipeline, bindGroups] = depthBinPass();
-          renderPass.setPipeline(pipeline);
-          bindGroups.forEach((bindGroup, i) =>
-            renderPass.setBindGroup(i, bindGroup)
-          );
-          renderPass.setVertexBuffer(0, outVertices());
-          renderPass.draw(facesCount * 3);
-        });
-
-        copyCurrentDepthPeelingToPrevious(encoder);
-      }
-    }
-    await finishStage('depth peeling');
     // Forward binning writes links only; no radiance or positions are filtered.
     const layout = historyLayout();
     encoder.clearBuffer(
@@ -1148,7 +831,7 @@ function createFramePipeline(
     if (transportHistory) {
       computePass(
         encoder,
-        canTimestamp && !needsDepthBins()
+        canTimestamp
           ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
           : {},
         (pass) => {
@@ -1172,7 +855,7 @@ function createFramePipeline(
     for (let first = 0; first < tiles.count; first += batchSize) {
       computePass(
         encoder,
-        canTimestamp && !needsDepthBins() && first === 0 && !transportHistory
+        canTimestamp && first === 0 && !transportHistory
           ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
           : {},
         (pass) => {

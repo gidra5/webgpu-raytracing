@@ -57,8 +57,7 @@ export enum BlitView {
   DepthDelta,
   Normals,
   HistorySamples,
-  DepthBins,
-  SampleVariance,
+  SampleVariance = 8,
 }
 
 export const defaultSettings = {
@@ -76,7 +75,6 @@ export const defaultSettings = {
   reprojection: {
     enabled: true,
     pointAccuracy: 1e-4,
-    doubleAccuracy: true,
     debug: false,
   },
   gBuffer: { layers: 2, samples: 4, policy: SampleRetention.ReplaceOldest },
@@ -397,25 +395,6 @@ export function createAppState() {
     const viewProjectionMatrix = createMemo(() =>
       mat4.multiply(mat4.create(), projectionMatrix(), viewInvMatrix())
     );
-    const reprojectionFrustrum = createMemo(() => {
-      const w = runtime.view[0],
-        h = runtime.view[1];
-      // Column-major mat3x4 maps camera-space points to pixel numerators/denominators.
-      return [
-        w / (2 * Math.tan(hFovX())),
-        0,
-        0,
-        0,
-        0,
-        h / (2 * Math.tan(hFovY())),
-        0,
-        0,
-        -w / 2,
-        -h / 2,
-        -1,
-        -1,
-      ];
-    });
     const invMat = (mat: Accessor<mat4 | undefined>) =>
       createMemo(() => mat4.invert(mat4.create(), mat() ?? mat4.create()));
     const setView = (view: vec2) => {
@@ -496,7 +475,6 @@ export function createAppState() {
       viewMatrix,
       viewInvMatrix,
       viewProjectionMatrix,
-      reprojectionFrustrum,
       invMat,
       incrementCounter: () => setRuntime('counter', (v) => v + 1),
       setRenderGPUTime: (t: number) =>

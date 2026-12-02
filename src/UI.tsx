@@ -692,10 +692,6 @@ export default function UI(props: { actions: UIActions }) {
                     1e-8,
                     1
                   )}
-                  {check(
-                    'Split-float projection',
-                    'reprojection.doubleAccuracy'
-                  )}
                 </fieldset>
                 <p class="hint">
                   Positions are projected individually and visibility is checked
@@ -706,11 +702,7 @@ export default function UI(props: { actions: UIActions }) {
                 </p>
               </>,
               false,
-              [
-                'reprojection.enabled',
-                'reprojection.pointAccuracy',
-                'reprojection.doubleAccuracy',
-              ]
+              ['reprojection.enabled', 'reprojection.pointAccuracy']
             )}
           </section>
           <section
