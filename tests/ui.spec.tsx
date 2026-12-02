@@ -116,6 +116,15 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     edit('Aperture radius', '0.1');
     expect(input('Focus distance')).toBeTruthy();
     tab('Render').click();
+    expect(input('Check cached sample visibility').checked).toBe(false);
+    expect(input('Gather radius (pixels)').value).toBe('1');
+    expect(host.textContent).not.toContain('Visibility tolerance');
+    const visibilityRevision = appState.runtime.historyRevision;
+    input('Check cached sample visibility').click();
+    expect(appState.store.reprojection.visibilityCheck).toBe(true);
+    expect(input('Visibility tolerance')).toBeTruthy();
+    expect(appState.runtime.historyRevision).toBe(visibilityRevision);
+    input('Check cached sample visibility').click();
     expect(host.textContent).not.toContain('Split-float projection');
     expect(host.querySelector('#panel-Debug')?.textContent).not.toContain(
       'Depth bins'

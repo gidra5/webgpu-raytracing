@@ -14,9 +14,9 @@ export default (settings: RendererSettings) => {
         ? 'length(viewportf)'
         : 'viewportf.x';
   return /* wgsl */ `
-  fn projectHistorySample(s:HistorySample)->vec3f {
+  fn projectHistorySampleInView(s:HistorySample,inverseView:mat4x4f)->vec3f {
     let background=s.objectIdx==MISS_OBJECT;
-    let cameraPoint=(viewInvMatrix*vec4f(s.position,select(1.0,0.0,background))).xyz;
+    let cameraPoint=(inverseView*vec4f(s.position,select(1.0,0.0,background))).xyz;
     let z=-cameraPoint.z;
     ${
       camera.projectionType === ProjectionType.Fisheye &&
@@ -62,6 +62,9 @@ export default (settings: RendererSettings) => {
     `
     }
     return vec3f(uv*${sensor}*0.5+viewportf*0.5,depth);
+  }
+  fn projectHistorySample(s:HistorySample)->vec3f {
+    return projectHistorySampleInView(s,viewInvMatrix);
   }
 `;
 };

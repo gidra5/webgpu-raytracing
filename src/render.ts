@@ -327,6 +327,9 @@ function createFramePipeline(
     equals: (a, b) => a && mat4.exactEquals(a, b),
   });
   const viewInvBuffer = reactiveUniformBuffer(16, viewInvMatrix);
+  const previousViewInvBuffer = reactiveUniformBuffer(16, () =>
+    mat4.invert(mat4.create(), prevView())
+  );
   const viewBuffer = reactiveUniformBuffer(
     16,
     viewMatrix,
@@ -768,6 +771,7 @@ function createFramePipeline(
     ${x.bindVarBuffer('storage', 'currentHistory:SampleHistory', geometryBuffer())}
     ${x.bindVarBuffer('storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
     ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
+    ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', previousViewInvBuffer)}
     ${projectionBindings(x)}
     ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
     ${x.bindVarBuffer('read-only-storage', 'normals:array<vec3f>', normalsBuffer)}
@@ -798,7 +802,7 @@ function createFramePipeline(
     ${materialModule(sceneGPU.materialTextures.length)}
     ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount)}
     ${raygen(store)}
-    ${usesSampleField(store) ? reproject(store) : ''}
+    ${reproject(store)}
     ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
     ${utils}
     ${!usesTransportHistory(store) ? sampleResolve(store) : transportResolve(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
@@ -1005,7 +1009,8 @@ function createFramePipeline(
     for (let tile = 0; tile < tiles.count * tiles.batches; tile++) {
       tileFloats[(tile * tiles.stride) / 4 + 7] = store.pixelRenderProbability;
       tiles.data[(tile * tiles.stride) / 4 + 8] = Number(
-        lastNeighborHistory === prevGeometryData()
+        lastNeighborHistory === prevGeometryData() &&
+          (!motion || usesTransportHistory(store))
       );
       tiles.data[(tile * tiles.stride) / 4] = runtime.counter;
       tiles.data[(tile * tiles.stride) / 4 + 1] = motion ? 1 : 0;
@@ -1040,7 +1045,8 @@ function createFramePipeline(
       await submitIntermediate();
       console.log('[capture] Completed ' + label);
     };
-    // Forward binning writes links only; no radiance or positions are filtered.
+    // Only experimental transport uses forward lists. The ordinary path gathers
+    // directly from the previous pixel arrays, including when GI is enabled.
     const layout = historyLayout();
     if (usesLegacyGI(store)) {
       encoder.clearBuffer(
@@ -1063,12 +1069,14 @@ function createFramePipeline(
     }
     if (usesTransportHistory(store))
       encoder.clearBuffer(geometryBuffer(), layout.metricsOffset, 64);
-    encoder.clearBuffer(
-      geometryBuffer(),
-      layout.headsOffset,
-      layout.pixels * 4
-    );
-    if (transportHistory) {
+    if (usesTransportHistory(store))
+      encoder.clearBuffer(
+        geometryBuffer(),
+        layout.headsOffset,
+        layout.pixels * 4
+      );
+    const forwardHistory = transportHistory && usesTransportHistory(store);
+    if (forwardHistory) {
       computePass(
         encoder,
         canTimestamp
@@ -1093,7 +1101,7 @@ function createFramePipeline(
     if (pilot) {
       computePass(
         encoder,
-        canTimestamp && !transportHistory
+        canTimestamp && !forwardHistory
           ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
           : {},
         (pass) => {
@@ -1174,7 +1182,7 @@ function createFramePipeline(
           canTimestamp &&
             first === 0 &&
             sampleBatch === 0 &&
-            !transportHistory &&
+            !forwardHistory &&
             !pilot
             ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } }
             : {},

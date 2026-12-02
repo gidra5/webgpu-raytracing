@@ -90,7 +90,9 @@ The record's final state word contains provenance and deterministic sun-visibili
 
 [GI performance measurements](gi-performance.md) describes the matched continuous-tracing baseline, profiler, and remaining limits.
 
-An open lens adds 16 bytes per retained record and per secondary candidate for the aperture coordinates and alignment (80-byte GI records, 96-byte candidates). Pinhole layouts retain their previous sizes. Movement does not suspend GI observations. Keep-first freezes new admission into full lists while existing lighting continues to learn; moving-camera visibility validation adds ray work and can reduce frame rate.
+An open lens adds 16 bytes per retained record and per secondary candidate for the aperture coordinates and alignment (80-byte GI records, 96-byte candidates). Pinhole layouts retain their previous sizes. Movement does not suspend GI observations. Keep-first freezes new admission into full lists while existing lighting continues to learn. The original renderer uses approximate [backward gathering](sample-history.md#frame-sequence-and-exact-locations) during movement, with per-candidate visibility rays disabled by default. It preserves gathered radiance and learning counters. Visibility-neighbor links are cleared during motion because one old record can be gathered into several destination pixels; static frames rebuild these links normally.
+
+During backward gathering, history diagnostics count candidate visits, accepted copies, optional visibility rejections, and fresh primaries. They are not counts of unique source records or an exhaustive accounting of records leaving the view. The search can miss eligible samples or copy a source into adjacent pixels; no complete round-trip recovery is promised.
 
 The paused sample-transport experiment remains separate. Selecting a movement method uses its existing experimental route and controls; the original-path GI controls are shown when movement is off.
 

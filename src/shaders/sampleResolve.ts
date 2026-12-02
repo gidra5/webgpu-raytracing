@@ -6,7 +6,7 @@ import {
 } from '../store';
 import { sampleRetentionWGSL } from './sampleHistory';
 import { GI_WORKGROUP_SIZE } from './giAccumulation';
-/** Gather immutable records, validate visibility, then reconstruct once. */
+/** Backward gather of immutable records, followed by sampling/reconstruction. */
 export default (settings: RendererSettings) => /* wgsl */ `
   ${sampleRetentionWGSL(settings.gBuffer.samples, settings.gBuffer.policy)}
 
@@ -50,6 +50,24 @@ export default (settings: RendererSettings) => /* wgsl */ `
     return 0xffffffffu;
   }
 
+  // One current-frame surface lookup per pixel/layer supplies the depth needed
+  // for backward projection. Cached candidates need no rays unless requested.
+  fn historyAnchor(pixel:vec2u)->HistorySample {
+    let film=vec2f(pixel)+vec2f(0.5)+(random_2()-0.5)*${settings.camera.jitterStrength};
+    let ray=cameraRay(film,viewMatrix);
+    var hit=scene(ray,Interval(${settings.camera.near},${settings.camera.far}));
+    for(var peel=0u;peel<layer;peel++) {
+      if !hit.hit {break;}
+      hit=scene(ray,Interval(hit.barycentric.x+0.00001,${settings.camera.far}));
+    }
+    var anchor:HistorySample;
+    anchor.position=select(ray.dir,ray.pos+ray.dir*hit.barycentric.x,hit.hit);
+    anchor.objectIdx=select(MISS_OBJECT,hit.objectIdx,hit.hit);
+    anchor.faceIdx=select(layer,hit.faceIdx,hit.hit);
+    ${settings.camera.circleOfConfusion > 0 ? 'anchor.lens=cameraLens;' : ''}
+    return anchor;
+  }
+
   @compute @workgroup_size(${usesLegacyGI(settings) ? GI_WORKGROUP_SIZE : 16}, ${usesLegacyGI(settings) ? GI_WORKGROUP_SIZE : 16})
   fn main(@builtin(global_invocation_id) globalId: vec3u) {
     let pixel = globalId.xy + frame.offset;
@@ -59,32 +77,65 @@ export default (settings: RendererSettings) => /* wgsl */ `
     let idx = pixel.x + pixel.y * viewport.x + layer * viewport.x * viewport.y;
     var selected: array<HistorySample, ${settings.gBuffer.samples}>;
     var count = 0u;
+    rng_state = seed + idx;
     ${usesLegacyGI(settings) ? 'var visibleHistory=0u;' : ''}
 
-    // Forward bins contain original records, not interpolated color/geometry.
+    // Static buckets retain their own records without projection or visibility work.
     if counter > 0u {
-      for (var oldLayer = 0u; oldLayer < ${settings.gBuffer.layers}u; oldLayer++) {
-        if frame.motion == 0u && oldLayer != layer { continue; }
-        let bin = pixel.x + pixel.y * viewport.x + oldLayer * viewport.x * viewport.y;
-        var link = atomicLoad(&currentHistory.heads[bin]);
-        while link > 0u {
-          let slot = link - 1u;
-          var s = previousHistory.samples[slot];
+      if frame.motion==0u {
+        for(var i=0u;i<SAMPLE_CAPACITY;i++) {
+          let slot=idx*SAMPLE_CAPACITY+i;
+          var s=previousHistory.samples[slot];
+          ${usesLegacyGI(settings) ? 'if s.birth!=0u&&!all(abs(s.contribution)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}' : ''}
           ${usesLegacyGI(settings) ? 's.gi.origin=slot+1u;' : ''}
-          ${
-            usesLegacyGI(settings)
-              ? `
-          let validContribution=all(abs(s.contribution)<vec3f(3.402823e38));
-          if !validContribution&&layer==oldLayer{atomicAdd(&currentHistory.giMetrics[13],1u);}
-          var destinationLayer=0xffffffffu;if validContribution{destinationLayer=visibleSampleLayer(s,oldLayer);}
-          if frame.motion!=0u&&layer==oldLayer&&destinationLayer>=${settings.gBuffer.layers}u{atomicAdd(&currentHistory.giMetrics[21],1u);}`
-              : 'let destinationLayer=visibleSampleLayer(s,oldLayer);'
+          retainSample(&selected,&count,s);
+        }
+      }else{
+        let anchor=historyAnchor(pixel);
+        let previous=projectHistorySampleInView(anchor,previousViewInvMatrix);
+        if previous.z>0.0&&all(previous.xy>=vec2f(-${settings.reprojection.searchRadius}.0))&&all(previous.xy<viewportf+vec2f(${settings.reprojection.searchRadius}.0)) {
+          let center=vec2i(floor(previous.xy));
+          // Prefer the corresponding old pixel. Neighbors fill vacancies rather
+          // than replacing a full bucket with an older, more distant population.
+          for(var ring=0i;ring<=${settings.reprojection.searchRadius}i;ring++) {
+            if count>=SAMPLE_CAPACITY {break;}
+            for(var y=-ring;y<=ring;y++) {
+              for(var x=-ring;x<=ring;x++) {
+                if max(abs(x),abs(y))!=ring {continue;}
+                let oldPixel=center+vec2i(x,y);
+                if any(oldPixel<vec2i(0))||any(oldPixel>=vec2i(viewport)){continue;}
+                for(var oldLayer=0u;oldLayer<${settings.gBuffer.layers}u;oldLayer++) {
+                  let bucket=u32(oldPixel.x)+u32(oldPixel.y)*viewport.x+oldLayer*viewport.x*viewport.y;
+                  for(var i=0u;i<SAMPLE_CAPACITY;i++) {
+                    let slot=bucket*SAMPLE_CAPACITY+i;
+                    var s=previousHistory.samples[slot];
+                    if s.birth==0u {continue;}
+                    ${usesLegacyGI(settings) ? 'if !all(abs(s.contribution)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}' : ''}
+                    // Surface identity is cheap and prevents unrelated objects
+                    // from winning retention solely because they are older.
+                    if s.objectIdx!=anchor.objectIdx {continue;}
+                    let projected=projectHistorySample(s);
+                    if !(projected.z>0.0)||!all(projected.xy>=vec2f(0))||!all(projected.xy<viewportf){
+                      ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[20],1u);' : ''}
+                      continue;
+                    }
+                    if any(abs(projected.xy-(vec2f(pixel)+vec2f(0.5)))>vec2f(1.5)){continue;}
+                    ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[19],1u);' : ''}
+                    ${
+                      settings.reprojection.visibilityCheck
+                        ? `if visibleSampleLayer(s,oldLayer)!=layer {
+                      ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[21],1u);' : ''}
+                      continue;
+                    }`
+                        : ''
+                    }
+                    ${usesLegacyGI(settings) ? 'visibleHistory++;s.gi.origin=slot+1u;' : ''}
+                    retainSample(&selected,&count,s);
+                  }
+                }
+              }
+            }
           }
-          if destinationLayer == layer {
-            ${usesLegacyGI(settings) ? 'visibleHistory++;' : ''}
-            retainSample(&selected, &count, s);
-          }
-          link = previousHistory.links[slot];
         }
       }
     }

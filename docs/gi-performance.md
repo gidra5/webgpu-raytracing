@@ -7,6 +7,36 @@ to the cost of an extra ordinary bounce. Continuous replacement additionally see
 new paths and secondary records; it is more expensive. This is not a universal 2×
 bound for arbitrary settings.
 
+## Backward gathering during camera movement (2026-12-02)
+
+The ordinary renderer now gathers nearby previous-frame samples from current
+surface anchors instead of constructing forward lists and retracing visibility
+for every retained candidate. Extra per-candidate visibility checks default off;
+the current-surface anchor ray remains necessary. See [sample history](sample-history.md).
+
+Measured on the available NVIDIA Ampere WebGPU adapter, Chrome 158, at 640×360,
+two layers, N=4, full pixel probability, one bounce and sample per frame, and
+scripted camera translation. Each variant used 32 warmup frames and 48 timed
+frames. GI used a one-node update budget and the scene's coherent-sampling default.
+
+| Mode                              | Reference median | Full Sponza median |
+| --------------------------------- | ---------------: | -----------------: |
+| GI off, continuous Replace-oldest |           8.3 ms |            36.1 ms |
+| GI off, Keep-first                |           4.7 ms |            24.9 ms |
+| GI on, Keep-first                 |          12.5 ms |            67.3 ms |
+
+The profiled GI frames issued 841,399 and 1,282,924 closest-hit queries,
+respectively. Both runs retained their history revision, created no pipelines
+during timed frames, and reported zero invalid updates and negative records.
+Captures were inspected for composition, materials, and missing-pixel artifacts;
+Sponza remains noisy at this small retained capacity and short convergence time.
+The local report and captures are `.cache/backward-gather-motion*`.
+Older measurements below describe the previous forward-reprojection implementation.
+
+Reproduce this run with `BENCH_MOTION=1`, `BENCH_VISIBILITY_CHECK=0`,
+`BENCH_SEARCH_RADIUS=1`, `BENCH_WARMUP=32`, `BENCH_FRAMES=48`, and
+`BENCH_VARIANTS=path-1,gi-1-keep,frozen-keep`, plus the dimensions below.
+
 ## Reproduce and inspect
 
 ```powershell

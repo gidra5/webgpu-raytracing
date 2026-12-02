@@ -13,6 +13,31 @@ import {
   validateCameraProjection,
 } from '../src/store';
 describe('settings changes', () => {
+  it('defaults to approximate gathering and preserves history when its controls change', () => {
+    const state = createAppState();
+    try {
+      expect(state.store.reprojection.visibilityCheck).toBe(false);
+      state.setRuntime('counter', 12);
+      const revision = state.runtime.historyRevision;
+      state.setSettings({
+        reprojection: { visibilityCheck: true, searchRadius: 2 },
+      });
+      expect(state.runtime.historyRevision).toBe(revision);
+      expect(state.runtime.counter).toBe(12);
+      expect(
+        normalizeSettings(defaultSettings, {
+          reprojection: { searchRadius: 99 },
+        }).reprojection.searchRadius
+      ).toBe(4);
+      expect(
+        normalizeSettings(defaultSettings, {
+          reprojection: { searchRadius: -1 },
+        }).reprojection.searchRadius
+      ).toBe(0);
+    } finally {
+      state.disposeState();
+    }
+  });
   it('rejects folded or nonfinite nonlinear projection domains before GPU allocation', () => {
     const camera = {
       ...defaultSettings.camera,

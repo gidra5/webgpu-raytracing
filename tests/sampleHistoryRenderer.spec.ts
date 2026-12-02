@@ -44,6 +44,93 @@ function quad(z: number, left = -10, right = 10, materialIdx = 0): Model {
     bvh: facesBVH(faces, vertices),
   };
 }
+it('fills from nearby layer records and makes extra occlusion validation optional', async () => {
+  const back = quad(-2),
+    front = quad(-1, 0.25, 0.75, 1);
+  const vertices = [...back.vertices, ...front.vertices];
+  const faces = [
+    ...back.faces,
+    ...front.faces.map((f) => ({
+      ...f,
+      idx: f.idx + back.faces.length,
+      points: f.points.map((p) => ({
+        ...p,
+        position: p.position + back.vertices.length,
+      })) as typeof f.points,
+    })),
+  ];
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'width:64px;height:36px';
+  document.body.append(canvas);
+  const state = createAppState();
+  state.setSettings({
+    randomSeed: 123,
+    skybox: SkyboxType.None,
+    gBuffer: { layers: 2, samples: 4, policy: SampleRetention.KeepFirst },
+    reprojection: { searchRadius: 0 },
+    camera: { jitterStrength: 0 },
+    gi: {
+      enabled: true,
+      paused: true,
+      bouncesDepth: 1,
+      samplesPerBounce: 1,
+      cacheSize: 0,
+    },
+  });
+  const renderer = await createRenderer(canvas, state);
+  const errors: string[] = [];
+  renderer.debugGPU!.device.addEventListener('uncapturederror', (event) =>
+    errors.push(event.error.message)
+  );
+  const queryCounts: number[] = [];
+  try {
+    await renderer.loadScene({
+      name: 'Overlapping surfaces in one instance',
+      models: [{ ...back, vertices, faces, bvh: facesBVH(faces, vertices) }],
+      materials: [
+        {
+          name: 'Back',
+          color: vec3.fromValues(1, 0, 0),
+          emission: vec3.fromValues(1, 0, 0),
+        },
+        {
+          name: 'Front',
+          color: vec3.fromValues(0, 1, 0),
+          emission: vec3.fromValues(0, 1, 0),
+        },
+      ],
+    });
+    for (const visibilityCheck of [false, true]) {
+      state.setSettings({ reprojection: { visibilityCheck, debug: false } });
+      state.setCamera([0, 0, 0]);
+      await renderer.renderFrame(performance.now());
+      const oldFront = (await renderer.inspectSamples(48, 18, 0)).samples;
+      const oldBack = (await renderer.inspectSamples(48, 18, 1)).samples;
+      expect(oldFront).toHaveLength(1);
+      expect(oldBack).toHaveLength(1);
+      state.setSettings({ reprojection: { debug: true } });
+      state.setRuntime('position', [0.01, 0, 0]);
+      state.cameraMoved();
+      const revision = state.runtime.historyRevision;
+      await renderer.renderFrame(performance.now());
+      const samples = (await renderer.inspectSamples(48, 18, 0)).samples;
+      expect(samples).toHaveLength(visibilityCheck ? 1 : 2);
+      expect(samples).toContainEqual(oldFront[0]);
+      if (!visibilityCheck) expect(samples).toContainEqual(oldBack[0]);
+      const metrics = (await renderer.inspectGI())!;
+      queryCounts.push(metrics.closestQueries);
+      expect(metrics.historyVisibilityRejected > 0).toBe(visibilityCheck);
+      expect(metrics.referencePaths).toBe(0);
+      expect(state.runtime.historyRevision).toBe(revision);
+    }
+    expect(queryCounts[1]).toBeGreaterThan(queryCounts[0]);
+    expect(errors).toEqual([]);
+  } finally {
+    await renderer.dispose();
+    state.disposeState();
+    canvas.remove();
+  }
+}, 60000);
 it('caps real records, replaces oldest or freezes first, and preserves positions when samples change pixels/layers', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:64px;height:36px';
@@ -130,24 +217,25 @@ it('caps real records, replaces oldest or freezes first, and preserves positions
     expect(back.mean).toEqual([1, 0, 0]);
     // Sampling continues independently on newly exposed pixels and empty lists.
     expect(front.samples.length).toBeGreaterThan(0);
-    // Returning to the original view must preserve the same record, without drift.
+    // Approximate gathering can choose another old record on the return trip.
+    // Keep the frame filled from retained observations rather than demanding
+    // exhaustive recovery of one particular source identity.
     for (let i = 0; i < 4; i++) {
       state.setRuntime('position', [0, 0, 0]);
       state.cameraMoved();
       await frame();
-      expect(
-        (await renderer.inspectSamples(32, 18, 0)).samples.find(
-          (s) => s.identity === sample.identity && s.birth === sample.birth
-        )
-      ).toEqual(sample);
+      const returned = await renderer.inspectSamples(32, 18, 0);
+      expect(returned.samples).toHaveLength(4);
+      expect(returned.mean, JSON.stringify({ i, returned })).toEqual([1, 0, 0]);
+      expect(returned.samples.some((s) => s.birth <= 4)).toBe(true);
+      for (const s of returned.samples)
+        expect(s.position[2]).toBeCloseTo(-2, 5);
       state.setRuntime('position', [1, 0, 0]);
       state.cameraMoved();
       await frame();
-      expect(
-        (await renderer.inspectSamples(x, y, 1)).samples.find(
-          (s) => s.identity === sample.identity && s.birth === sample.birth
-        )
-      ).toEqual(sample);
+      const moved = await renderer.inspectSamples(x, y, 1);
+      expect(moved.samples).toHaveLength(4);
+      expect(moved.mean, JSON.stringify({ i, moved })).toEqual([1, 0, 0]);
     }
     state.setSettings({ exposure: 2 });
     await frame();

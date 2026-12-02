@@ -73,7 +73,7 @@ export default function UI(props: { actions: UIActions }) {
         | undefined;
       setGIMetrics(
         m
-          ? `${m.referencePaths} observation paths · ${m.radianceCacheHits} radiance-cache hits · ${m.inViewCacheMisses} in-view misses (${m.sideMismatchCacheMisses} wrong side) · ${m.offscreenCacheMisses} outside-view misses · ${m.invalidUpdates} invalid updates · ${m.negativeRadiance} negative records · ${m.historyRetained} reprojected records · ${m.historyRetentionRejected} retention losses · ${m.historyVisibilityRejected} visibility rejections · ${m.historyOutOfView} left view · ${m.historyFreshPrimary} fresh primaries · ${m.pairUpdates} pair updates · ${m.cacheHits} visibility-cache hits · ${m.visibilityQueries} visibility rays · ${m.admittedHits} admitted hits`
+          ? `${m.referencePaths} observation paths · ${m.radianceCacheHits} radiance-cache hits · ${m.inViewCacheMisses} in-view misses (${m.sideMismatchCacheMisses} wrong side) · ${m.offscreenCacheMisses} outside-view misses · ${m.invalidUpdates} invalid updates · ${m.negativeRadiance} negative records · ${m.historyRetained} gathered records · ${m.historyRetentionRejected} unselected candidates · ${m.historyVisibilityRejected} visibility rejections · ${m.historyOutOfView} outside-view candidates · ${m.historyFreshPrimary} fresh primaries · ${m.pairUpdates} pair updates · ${m.cacheHits} visibility-cache hits · ${m.visibilityQueries} visibility rays · ${m.admittedHits} admitted hits`
           : 'Render a GI frame to read statistics.'
       );
     } catch (e) {
@@ -923,24 +923,44 @@ export default function UI(props: { actions: UIActions }) {
                 <fieldset
                   disabled={
                     !store.reprojection.enabled ||
-                    store.shadingModel !== ShadingModel.Diffuse
+                    store.shadingModel !== ShadingModel.Diffuse ||
+                    usesTransportHistory(store)
                   }
                 >
                   {number(
-                    'Visibility tolerance',
-                    'reprojection.pointAccuracy',
-                    1e-8,
-                    1
+                    'Gather radius (pixels)',
+                    'reprojection.searchRadius',
+                    0,
+                    4
                   )}
+                  {check(
+                    'Check cached sample visibility',
+                    'reprojection.visibilityCheck'
+                  )}
+                  <Show when={store.reprojection.visibilityCheck}>
+                    {number(
+                      'Visibility tolerance',
+                      'reprojection.pointAccuracy',
+                      1e-8,
+                      1
+                    )}
+                  </Show>
                 </fieldset>
                 <p class="hint">
-                  Positions are projected individually and visibility is checked
-                  after movement. Diffuse samples support all four projections
-                  and retain aperture coordinates for lens reprojection.
+                  Movement gathers nearby cached samples using the current
+                  surface depth. Extra visibility rays are off by default for
+                  faster reuse; overlapping surfaces can reuse stale lighting.
+                  Experimental sample transport retains its separate
+                  reprojection path.
                 </p>
               </>,
               false,
-              ['reprojection.enabled', 'reprojection.pointAccuracy']
+              [
+                'reprojection.enabled',
+                'reprojection.searchRadius',
+                'reprojection.visibilityCheck',
+                'reprojection.pointAccuracy',
+              ]
             )}
           </section>
           <section

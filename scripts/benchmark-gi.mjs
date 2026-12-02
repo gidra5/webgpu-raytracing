@@ -15,6 +15,8 @@ const options = {
   probability: Number(process.env.BENCH_PROBABILITY ?? 1),
   walkDepth: Number(process.env.BENCH_WALK ?? 1),
   motion: process.env.BENCH_MOTION === '1',
+  visibilityCheck: process.env.BENCH_VISIBILITY_CHECK === '1',
+  searchRadius: Number(process.env.BENCH_SEARCH_RADIUS ?? 1),
   rebuild: process.env.BENCH_REBUILD === '1',
   coherentSampling:
     process.env.BENCH_COHERENT === undefined
@@ -187,6 +189,10 @@ try {
               randomSeed: 20250802,
               pixelRenderProbability: options.probability,
               resolutionScale: 1,
+              reprojection: {
+                visibilityCheck: options.visibilityCheck,
+                searchRadius: options.searchRadius,
+              },
               gBuffer: {
                 layers: options.layers,
                 samples: options.capacity,

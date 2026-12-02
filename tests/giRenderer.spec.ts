@@ -276,8 +276,14 @@ it.each([
                 ];
               }
             }
-            expect(Math.floor(uv[0] * 4 + 4 + 1e-5)).toBe(x);
-            expect(Math.floor(uv[1] * 4 + 4 + 1e-5)).toBe(y);
+            // Backward gathering fills nearby pixels without snapping the
+            // retained world/lens coordinates to their destination pixel.
+            expect(Math.abs(uv[0] * 4 + 4 - (x + 0.5))).toBeLessThanOrEqual(
+              1.50001
+            );
+            expect(Math.abs(uv[1] * 4 + 4 - (y + 0.5))).toBeLessThanOrEqual(
+              1.50001
+            );
           }
       expect(retained).toBeGreaterThan(100);
       expect(state.runtime.historyRevision).toBe(revision);
@@ -350,7 +356,7 @@ it('thins pixels without changing skipped GI records, and keeps sampling during 
     );
     expect((await renderer.inspectGI())!.referencePaths).toBe(0);
     state.setSettings({ pixelRenderProbability: 1 });
-    state.setRuntime('position', [0.5, 0, 0]);
+    state.setRuntime('position', [2, 0, 0]);
     state.cameraMoved();
     await renderer.renderFrame(performance.now());
     const metrics = (await renderer.inspectGI())!;
@@ -847,7 +853,7 @@ it('keeps progressive radiance finite and nonnegative during long sparse walks a
     canvas.remove();
   }
 }, 120000);
-it('preserves every in-view GI record and its learning count during a capacity-safe camera translation', async () => {
+it('fills the moving frame while preserving gathered GI records and learning counts', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:16px;height:12px';
   document.body.append(canvas);
@@ -884,11 +890,11 @@ it('preserves every in-view GI record and its learning count during a capacity-s
     const after = await renderer.inspectSamples(7, 6);
     expect(after.samples).toEqual(before.samples);
     const metrics = (await renderer.inspectGI())!;
-    expect(metrics.historyProjected).toBe(15 * 12 * 4);
-    expect(metrics.historyOutOfView).toBe(12 * 4);
     expect(metrics.historyVisibilityRejected).toBe(0);
-    expect(metrics.historyRetentionRejected).toBe(0);
-    expect(metrics.historyRetained).toBe(metrics.historyProjected);
+    expect(metrics.historyRetained).toBe(16 * 12 * 4);
+    expect(metrics.historyRetained + metrics.historyRetentionRejected).toBe(
+      metrics.historyProjected
+    );
     expect(metrics.historyFreshPrimary).toBe(0);
     state.setRuntime('position', [0, 0, 0]);
     state.cameraMoved();
@@ -896,17 +902,15 @@ it('preserves every in-view GI record and its learning count during a capacity-s
     expect((await renderer.inspectSamples(8, 6)).samples).toEqual(
       before.samples
     );
-    expect((await renderer.inspectGI())!.historyRetentionRejected).toBe(0);
     expect(state.runtime.historyRevision).toBe(revision);
-    // All remaining points stay inside the frustum, but a half-pixel shift
-    // merges their buckets. The per-pixel cap, rather than projection, loses some.
+    // A fractional shift may copy nearby records into multiple destinations.
+    // The search prioritizes filling pixels, rather than exhaustive recovery.
     state.setRuntime('position', [0.125, 0, 0]);
     state.cameraMoved();
     await renderer.renderFrame(performance.now());
     const compressed = (await renderer.inspectGI())!;
-    expect(compressed.historyOutOfView).toBe(0);
     expect(compressed.historyVisibilityRejected).toBe(0);
-    expect(compressed.historyRetentionRejected).toBeGreaterThan(0);
+    expect((await renderer.inspectSamples(8, 6)).samples).toHaveLength(4);
     expect(
       compressed.historyRetained + compressed.historyRetentionRejected
     ).toBe(compressed.historyProjected);
