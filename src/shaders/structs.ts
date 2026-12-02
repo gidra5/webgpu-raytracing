@@ -37,7 +37,6 @@ const structs = /* wgsl */ `
     bvh: Offset,
     world: mat4x4f,
     inverseWorld: mat4x4f,
-    vertices: Offset,
   }
 
   struct FacePoint {
