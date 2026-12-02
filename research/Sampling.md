@@ -726,9 +726,8 @@ In one dimension, the inverse CDF is precisely the monotone transport map from a
 https://www.pbr-book.org/4ed/Sampling_Algorithms/The_Alias_Method
 https://www.pbr-book.org/4ed/Sampling_and_Reconstruction/Sampling_Theory
 
-
 sampling corresponding gibbs distribution with temp approaching 0.
-
+[score (log derivative) based sampling](https://chatgpt.com/c/6b0d5f8d-4080-83ed-a006-3df1ed3874cc)
 [distribution decomposition](https://chatgpt.com/c/6afb19a7-a554-83ed-bef5-1b9504204e49?no_universal_links=1)
 [moment generating function (MFG)](https://chatgpt.com/c/6afb5a92-e0bc-83eb-8fc5-c6074520fc83?no_universal_links=1)
 

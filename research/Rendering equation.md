@@ -1967,6 +1967,7 @@ https://www.reddit.com/r/GraphicsProgramming/s/m5DX1ToVp6
 Tries to solve brightness imbalance of the image with minimal visual impact.
 
 https://bruop.github.io/tonemapping/
+https://blog.selfshadow.com/publications/s2025-shading-course/pdi/s2025_pbs_pdi_slides_v1.1.pdf?utm_source=chatgpt.com
 ### Projections
 Cameras usually capture images through a planar sensor, which gives a rectilinear projection of the scene. Some cameras, like GoPro, capture all directions with what would be a fisheye projection. All of them have different tradeoffs, mostly around the barrel distortion and field of view. All of these projections are just mappings from a sphere to some 2d rectangle (frame) and can be computed purely in software as warping of the image.
 

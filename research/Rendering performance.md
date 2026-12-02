@@ -33,6 +33,13 @@ https://blog.demofox.org/2020/05/16/using-blue-noise-for-raytraced-soft-shadows/
 [Manifold light transport](https://chatgpt.com/c/6b0c9969-2430-83eb-815f-d2bcfdfb20d4)
 
 [adaptive sampling](https://chatgpt.com/c/6b0c5b5d-21a0-83eb-9d73-b127ce102923)
+[reconstructing and splatting samples](https://chatgpt.com/c/6b0fd26e-9fa0-83eb-b446-a0ddad259e91)
+[comprehensive storage](https://chatgpt.com/c/6b0e906d-8edc-83eb-9e68-1f0b11f6688a)
+[stochastic sampling dynamics](https://chatgpt.com/c/6b0fce87-132c-83ed-9cfe-d610869b83b6)
+[stochastic bloom and stuff](https://chatgpt.com/c/6b0f12ef-f1ac-83eb-810d-bb110e8313eb)
+[more stochastic gi](https://chatgpt.com/c/6b0dffbe-8c84-83eb-ae38-6094e66603d2)
+[stochastic gi](https://chatgpt.com/c/6b08a1b0-b904-83ed-b2fe-c0c96c5bd2c5)
+
 https://onlinelibrary.wiley.com/doi/full/10.1111/cgf.70328?utm_source=chatgpt.com
 
 https://www.reddit.com/r/GraphicsProgramming/s/29RNhjh9Wz
