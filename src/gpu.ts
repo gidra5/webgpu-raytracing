@@ -722,22 +722,19 @@ export async function createGPU(context: GPUCanvasContext) {
     const code = x.shader(
       createPipelineBuilder(GPUShaderStage.COMPUTE as unknown as GPUShaderStage)
     );
-    if (prev && pipelineSources.get(prev) === code)
+    const key =
+      JSON.stringify([x.entryPoint ?? 'main', x.constants ?? {}]) + code;
+    if (prev && pipelineSources.get(prev) === key)
       return { pipeline: prev, bindGroups: bindingGroups(prev) };
-    prev = undefined;
     const module = device.createShaderModule({ code });
-    if (!prev) {
-      const pipeline = device.createComputePipeline({
-        layout: device.createPipelineLayout({
-          bindGroupLayouts: bindingGroupLayouts(),
-        }),
-        compute: { module, ...x },
-      });
-      pipelineSources.set(pipeline, code);
-      return { pipeline, bindGroups: bindingGroups(pipeline) };
-    } else {
-      return { pipeline: prev, bindGroups: bindingGroups(prev) } as const;
-    }
+    const pipeline = device.createComputePipeline({
+      layout: device.createPipelineLayout({
+        bindGroupLayouts: bindingGroupLayouts(),
+      }),
+      compute: { module, ...x },
+    });
+    pipelineSources.set(pipeline, key);
+    return { pipeline, bindGroups: bindingGroups(pipeline) };
   };
 
   const reactiveComputePipeline = (x: ComputePipelineDescriptor) => {

@@ -7,7 +7,7 @@ import {
   expect,
   it,
 } from 'vitest';
-import { createGPU, type GPUContext } from '../src/gpu';
+import { createGPU, type GPUContext, type PipelineBuilder } from '../src/gpu';
 
 const gpuSupported = typeof navigator !== 'undefined' && !!navigator.gpu;
 const describeIf = gpuSupported ? describe : describe.skip;
@@ -113,4 +113,76 @@ describeIf('GPU texture binding builder', () => {
       expect(result.bindGroups).toHaveLength(1);
     }
   );
+  it('reuses compute shaders with fresh bindings and distinguishes entry points and constants', async () => {
+    const original = createStorageBuffer(
+      16,
+      'Initial output',
+      GPUBufferUsage.COPY_SRC
+    );
+    const rebound = createStorageBuffer(
+      16,
+      'Rebound output',
+      GPUBufferUsage.COPY_SRC
+    );
+    const readback = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    resources.push(original, rebound, readback);
+    let target = original;
+    const shader = (builder: PipelineBuilder) => /* wgsl */ `
+      ${builder.bindVarBuffer('storage', 'outputData:array<u32>', target)}
+      override factor:u32=1u;override outputIndex:u32=0u;
+      @compute @workgroup_size(1) fn first(){outputData[outputIndex]=factor;}
+      @compute @workgroup_size(1) fn second(){outputData[outputIndex]=factor+10u;}
+    `;
+    const initial = computePipeline({
+      shader,
+      entryPoint: 'first',
+      constants: { factor: 2, outputIndex: 0 },
+    });
+    target = rebound;
+    const reused = computePipeline(
+      { shader, entryPoint: 'first', constants: { factor: 2, outputIndex: 0 } },
+      initial.pipeline
+    );
+    expect(reused.pipeline).toBe(initial.pipeline);
+    const otherEntry = computePipeline(
+      {
+        shader,
+        entryPoint: 'second',
+        constants: { factor: 3, outputIndex: 1 },
+      },
+      reused.pipeline
+    );
+    expect(otherEntry.pipeline).not.toBe(reused.pipeline);
+    const otherConstants = computePipeline(
+      {
+        shader,
+        entryPoint: 'second',
+        constants: { factor: 4, outputIndex: 2 },
+      },
+      otherEntry.pipeline
+    );
+    expect(otherConstants.pipeline).not.toBe(otherEntry.pipeline);
+    const encoder = device.createCommandEncoder();
+    for (const { pipeline, bindGroups } of [
+      reused,
+      otherEntry,
+      otherConstants,
+    ]) {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+      pass.dispatchWorkgroups(1);
+      pass.end();
+    }
+    encoder.copyBufferToBuffer(rebound, readback);
+    device.queue.submit([encoder.finish()]);
+    await readback.mapAsync(GPUMapMode.READ);
+    expect([...new Uint32Array(readback.getMappedRange()).slice(0, 3)]).toEqual(
+      [2, 13, 14]
+    );
+    readback.unmap();
+  });
 });
