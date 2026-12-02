@@ -15,12 +15,20 @@ export default /* wgsl */ `
   fn rayIntersectFace(ray:Ray,face:Face,interval:Interval)->FaceIntersectonResult{return intersectTriangle(ray,face,interval,false);}
   fn rayIntersectBackface(ray:Ray,face:Face,interval:Interval)->FaceIntersectonResult{return intersectTriangle(ray,face,interval,true);}
   struct BVIntersectionResult {hit:bool,t:f32}
-  fn rayIntersectBV(ray:Ray,bv:BoundingVolume,interval:Interval)->BVIntersectionResult {
-    var near=interval.min;var far=interval.max;
-    for(var axis=0u;axis<3u;axis++) {
-      if abs(ray.dir[axis])<1e-20 {if ray.pos[axis]<bv.min[axis]||ray.pos[axis]>bv.max[axis]{return BVIntersectionResult(false,interval.max);}}
-      else {let a=(bv.min[axis]-ray.pos[axis])/ray.dir[axis];let b=(bv.max[axis]-ray.pos[axis])/ray.dir[axis];near=max(near,min(a,b));far=min(far,max(a,b));}
-    }
+  // One reciprocal per ray axis, shared by every box in a traversal. Parallel
+  // slabs use finite sentinels so rays on box faces never evaluate 0 * infinity.
+  struct BoxRay {position:vec3f,inverse:vec3f,parallel:vec3<bool>}
+  fn prepareBoxRay(ray:Ray)->BoxRay {
+    let parallel=abs(ray.dir)<vec3f(1e-20);
+    return BoxRay(ray.pos,vec3f(1)/select(ray.dir,vec3f(1),parallel),parallel);
+  }
+  fn intersectBox(ray:BoxRay,bv:BoundingVolume,interval:Interval)->BVIntersectionResult {
+    if any(ray.parallel&((ray.position<bv.min)|(ray.position>bv.max))){return BVIntersectionResult(false,interval.max);}
+    let a=(bv.min-ray.position)*ray.inverse;let b=(bv.max-ray.position)*ray.inverse;
+    let low=select(min(a,b),vec3f(-3.402823e38),ray.parallel);
+    let high=select(max(a,b),vec3f(3.402823e38),ray.parallel);
+    let near=max(interval.min,max(low.x,max(low.y,low.z)));
+    let far=min(interval.max,min(high.x,min(high.y,high.z)));
     return BVIntersectionResult(near<=far,near);
   }
 `;

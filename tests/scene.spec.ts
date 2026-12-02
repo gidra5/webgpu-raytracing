@@ -2,6 +2,7 @@ import { validatePNG } from '../scripts/png-integrity.mjs';
 import { describe, it, expect } from 'vitest';
 import { Document, WebIO } from '@gltf-transform/core';
 import { encodeAcceleration } from '../src/scene/accelerationCache';
+import { MESH_BVH_BUILDER } from '../src/bv';
 import { mat4, vec3 } from 'gl-matrix';
 import { sceneFromDocument, loadGLTF } from '../src/scene/gltf';
 import {
@@ -130,8 +131,11 @@ it('rejects a damaged prepared PNG before it reaches browser decoding', () => {
 it('loads a separate binary acceleration cache and rejects damaged downloads', async () => {
   const { doc, primitive } = document();
   const original = sceneFromDocument(doc),
-    nodes = original.models[0].bvh,
-    bytes = encodeAcceleration(nodes);
+    nodes = original.models[0].bvh;
+  const originalMin = nodes[0].min[0];
+  // A valid conservative expansion distinguishes cache reuse from rebuilding.
+  nodes[0].min[0] -= 0.25;
+  const bytes = encodeAcceleration(nodes);
   const hash = async (data: Uint8Array) =>
     Array.from(
       new Uint8Array(
@@ -143,6 +147,7 @@ it('loads a separate binary acceleration cache and rejects damaged downloads', a
   primitive.setExtras({
     rendererBVH: {
       encoding: 'bvh-v1',
+      builder: MESH_BVH_BUILDER,
       offset: 0,
       nodes: nodes.length,
       bytes: bytes.length,
@@ -168,6 +173,17 @@ it('loads a separate binary acceleration cache and rejects damaged downloads', a
     expect(loaded.models[0].bvh[0].faces).toEqual(nodes[0].faces);
     expect(loaded.models[0].bvh[0].min[0]).toBeCloseTo(nodes[0].min[0]);
     expect(loaded.models[0].source).toBe(loaded.models[1].source);
+    const descriptor = primitive.getExtras().rendererBVH as Record<
+      string,
+      unknown
+    >;
+    const { builder: _builder, ...legacyDescriptor } = descriptor;
+    primitive.setExtras({
+      ...primitive.getExtras(),
+      rendererBVH: legacyDescriptor,
+    });
+    const upgraded = sceneFromDocument(doc, 'Legacy cached scene', bytes);
+    expect(upgraded.models[0].bvh[0].min[0]).toBeCloseTo(originalMin);
     await expect(loadGLTF(url, 'Bad scene', undefined, '00')).rejects.toThrow(
       'scene checksum mismatch'
     );

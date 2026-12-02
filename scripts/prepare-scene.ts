@@ -1,4 +1,5 @@
 import { encodeAcceleration } from '../src/scene/accelerationCache';
+import { MESH_BVH_BUILDER } from '../src/bv';
 import { NodeIO } from '@gltf-transform/core';
 import { glMatrix } from 'gl-matrix';
 glMatrix.setMatrixArrayType(Array);
@@ -113,6 +114,7 @@ doc
         ...primitive.getExtras(),
         rendererBVH: {
           encoding: 'bvh-v1',
+          builder: MESH_BVH_BUILDER,
           offset: accelerationBytes,
           nodes: nodes.length,
           bytes: bytes.byteLength,

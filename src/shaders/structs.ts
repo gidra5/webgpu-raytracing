@@ -21,10 +21,10 @@ const structs = /* wgsl */ `
 
   struct BoundingVolume {
     min: vec3f,
+    // Internal: right child. Leaf: bitwise complement of primitive-list offset.
     rightIdx: i32,
     max: vec3f,
     facesCount: u32,
-    facesOffset: u32,
   }
   
   struct Offset {

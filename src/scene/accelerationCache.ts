@@ -1,10 +1,12 @@
 import type { BoundingVolumeHierarchy } from '../bv';
+import type { MESH_BVH_BUILDER } from '../bv';
 
 // Mesh-local cache format, independent of the GPU binding layout: 36 bytes per node,
 // followed by uint32 triangle indices. Offsets in the descriptor are bytes.
 const stride = 36;
 export type AccelerationCache = {
   encoding: 'bvh-v1';
+  builder?: typeof MESH_BVH_BUILDER;
   offset: number;
   nodes: number;
   bytes: number;

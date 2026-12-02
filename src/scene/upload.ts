@@ -4,6 +4,7 @@ import type { Model, Material, PunctualLight } from './geometry';
 import { makeStructuredView } from 'webgpu-utils';
 import { defs } from '../shaders/structs';
 import { buildInstanceBVH, refitInstances } from './acceleration';
+import { hierarchyDepth } from '../bv';
 
 /** Each upload owns its layout. Shared meshes are stored once, instances carry transforms. */
 export function createSceneUploader(gpu: GPUContext) {
@@ -121,13 +122,13 @@ export function createSceneUploader(gpu: GPUContext) {
         const offset = (index * defs.structs.BoundingVolume.size) / 4;
         boundsF32.set(node.min, offset + fields.min.offset / 4);
         boundsF32.set(node.max, offset + fields.max.offset / 4);
-        boundsI32[offset + fields.rightIdx.offset / 4] = node.rightIdx;
         if (initial) {
-          boundsU32[offset + fields.facesOffset.offset / 4] =
-            primitiveIndices.length;
+          boundsI32[offset + fields.rightIdx.offset / 4] =
+            node.rightIdx < 0 ? ~primitiveIndices.length : node.rightIdx;
           boundsU32[offset + fields.facesCount.offset / 4] = node.faces.length;
           for (const face of node.faces) primitiveIndices.push(face);
         }
+        // Refitting changes only bounds; preserve packed leaf offsets/topology.
       };
       for (const [mesh, layout] of layouts)
         mesh.bvh.forEach((node, i) => pack(node, layout.bvh.offset + i));
@@ -247,6 +248,11 @@ export function createSceneUploader(gpu: GPUContext) {
       verticesCount: projectedCount,
       bvhCount,
       tlasOffset,
+      meshStackDepth: meshes.reduce(
+        (maximum, mesh) => Math.max(maximum, hierarchyDepth(mesh.bvh)),
+        1
+      ),
+      instanceStackDepth: hierarchyDepth(tlas),
       emitterOffset,
       emitterCount,
       updateGeometry(deformed = true) {

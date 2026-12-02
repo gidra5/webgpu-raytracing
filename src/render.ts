@@ -792,7 +792,7 @@ function createFramePipeline(
     ${tonemapping}
     ${rng}
     ${intervals}
-    ${bvh(sceneGPU.tlasOffset)}
+    ${bvh(sceneGPU.tlasOffset, sceneGPU.meshStackDepth, sceneGPU.instanceStackDepth)}
     ${rayIntersect}
     ${scene()}
     ${face(store)}

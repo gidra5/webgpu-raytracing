@@ -15,7 +15,7 @@ import {
   KHRTextureTransform,
 } from '@gltf-transform/extensions';
 import { mat3, mat4, vec3 } from 'gl-matrix';
-import { facesBVH } from '../bv';
+import { facesBVH, MESH_BVH_BUILDER } from '../bv';
 import {
   createFace,
   type Material,
@@ -215,17 +215,24 @@ export function sceneFromDocument(
       | undefined;
     if (cached && !Array.isArray(cached) && !acceleration)
       throw new Error('Missing prepared acceleration data.');
+    const cachedNodes = cached
+      ? Array.isArray(cached)
+        ? cached
+        : decodeAcceleration(acceleration!, cached, faces.length)
+      : undefined;
+    // Old caches remain loadable and validated; upgrade their median splits once
+    // per load. Re-preparing assets stores the new tree and avoids this CPU work.
+    const hierarchy =
+      cached && !Array.isArray(cached) && cached.builder === MESH_BVH_BUILDER
+        ? cachedNodes!
+        : facesBVH(faces, vertices);
     return {
       name: primitive.getName() || 'Mesh',
       vertices,
       normals,
       uvs,
       faces,
-      bvh: cached
-        ? Array.isArray(cached)
-          ? cached
-          : decodeAcceleration(acceleration!, cached, faces.length)
-        : facesBVH(faces, vertices),
+      bvh: hierarchy,
     };
   };
   for (const node of nodes)
