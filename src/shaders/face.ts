@@ -20,7 +20,8 @@ export default (store: RendererSettings) => /* wgsl */ `
   }
 
   fn faceVertex(face: Face, i: u32) -> vec3f {
-    return vertices[face.points[i].position];
+    if i==0u{return face.p0;}
+    return face.p0+select(face.e1,face.e2,i==2u);
   }
 
   fn faceVertexNormal(face: Face, i: u32) -> vec3f {

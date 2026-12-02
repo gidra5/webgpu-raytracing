@@ -16,7 +16,8 @@ export const projectGeometryWGSL = (
     while low<high{let middle=(low+high)/2u;if models[middle].projectedOffset<=vertexIndex{low=middle+1u;}else{high=middle;}}
     let model=models[max(1u,low)-1u];let corner=vertexIndex-model.projectedOffset;
     let face=faces[model.faces.offset+corner/3u];let point=face.points[corner%3u];
-    outVertices[vertexIndex]=ProjectedVertex(viewProjMatrix*model.world*vec4f(vertices[point.position],1),uvs[point.texture],face.materialIdx,0u);
+    let position=face.p0+select(vec3f(0),face.e1,corner%3u==1u)+select(vec3f(0),face.e2,corner%3u==2u);
+    outVertices[vertexIndex]=ProjectedVertex(viewProjMatrix*model.world*vec4f(position,1),uvs[point.texture],face.materialIdx,0u);
   }
 `
     : /* wgsl */ `

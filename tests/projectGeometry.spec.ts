@@ -190,7 +190,6 @@ it('projects instanced geometry across two dispatch dimensions', async () => {
       shader: (x) =>
         projectGeometryWGSL(
           `${structs}
-      ${x.bindVarBuffer('read-only-storage', 'vertices:array<vec3f>', scene.verticesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', scene.modelsBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', scene.facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'uvs:array<vec2f>', scene.uvsBuffer)}

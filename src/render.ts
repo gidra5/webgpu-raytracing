@@ -373,7 +373,6 @@ function createFramePipeline(
     bvhCount,
     modelsBuffer,
     facesCount,
-    verticesBuffer,
     verticesCount,
     normalsBuffer,
     uvsBuffer,
@@ -474,7 +473,6 @@ function createFramePipeline(
       ${x.bindVarBuffer('read-only-storage', 'faces: array<Face>', facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models: array<Model>', modelsBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'normals: array<vec3f>', normalsBuffer)}
-      ${x.bindVarBuffer('read-only-storage', 'vertices:array<vec3f>', verticesBuffer)}
       fn depthColor(g:Geometry)->vec3f {
         if g.depth>=1e8 {return vec3f(0);}
         return vec3f(1.0/(1.0+max(0.0,g.depth)));
@@ -510,7 +508,7 @@ function createFramePipeline(
           if g.depth>=1e8 {return vec3f(0);}
           let f=faces[g.faceIdx];let m=models[g.objectIdx];
           let point=(m.inverseWorld*vec4f(g.position,1)).xyz;
-          let dp=point-vertices[f.points[0].position];
+          let dp=point-f.p0;
           let aa=dot(f.e1,f.e1);let ab=dot(f.e1,f.e2);let bb=dot(f.e2,f.e2);
           let denominator=aa*bb-ab*ab;
           let u=(dot(dp,f.e1)*bb-dot(dp,f.e2)*ab)/denominator;
@@ -772,7 +770,6 @@ function createFramePipeline(
     ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
     ${projectionBindings(x)}
     ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
-    ${x.bindVarBuffer('read-only-storage', 'vertices:array<vec3f>', verticesBuffer)}
     ${x.bindVarBuffer('read-only-storage', 'normals:array<vec3f>', normalsBuffer)}
     ${x.bindVarBuffer('read-only-storage', 'uvs:array<vec2f>', uvsBuffer)}
     ${x.bindVarBuffer('read-only-storage', 'materials:array<Material>', materialsBuffer)}
@@ -950,7 +947,6 @@ function createFramePipeline(
     shader: (x) =>
       projectGeometryWGSL(
         `
-      ${x.bindVarBuffer('read-only-storage', 'vertices: array<vec3f>', verticesBuffer)}
       ${x.bindVarBuffer('storage', 'outVertices: array<ProjectedVertex>', outVertices())}
       ${x.bindVarBuffer('uniform', 'viewProjMatrix: mat4x4f', viewProjBuffer)}
       ${structs}

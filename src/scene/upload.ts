@@ -31,7 +31,6 @@ export function createSceneUploader(gpu: GPUContext) {
       throw new Error('The scene contains no triangle meshes.');
     const meshes = [...new Set(instances.map((m) => m.source ?? m))];
     let faceCount = 0,
-      vertexCount = 0,
       normalCount = 0,
       uvCount = 0,
       bvhCount = 0,
@@ -42,12 +41,10 @@ export function createSceneUploader(gpu: GPUContext) {
         const layout = {
           faces: { offset: faceCount, count: mesh.faces.length },
           bvh: { offset: bvhCount, count: mesh.bvh.length },
-          vertices: { offset: vertexCount, count: mesh.vertices.length },
           normal: normalCount,
           uv: uvCount,
         };
         faceCount += mesh.faces.length;
-        vertexCount += mesh.vertices.length;
         normalCount += mesh.normals.length;
         uvCount += mesh.uvs.length;
         bvhCount += mesh.bvh.length;
@@ -60,8 +57,7 @@ export function createSceneUploader(gpu: GPUContext) {
     const faceData = new ArrayBuffer(
       Math.max(1, faceCount) * defs.structs.Face.size
     );
-    const vertexData = new Float32Array(Math.max(1, vertexCount) * 4),
-      normalData = new Float32Array(Math.max(1, normalCount) * 4),
+    const normalData = new Float32Array(Math.max(1, normalCount) * 4),
       uvData = new Float32Array(Math.max(1, uvCount) * 2);
     const bvhData = new ArrayBuffer(
         bvhCount * defs.structs.BoundingVolume.size
@@ -90,9 +86,6 @@ export function createSceneUploader(gpu: GPUContext) {
     function packMeshes() {
       for (const mesh of meshes) {
         const layout = layouts.get(mesh)!;
-        mesh.vertices.forEach((v, i) =>
-          vertexData.set(v, (layout.vertices.offset + i) * 4)
-        );
         mesh.normals.forEach((v, i) =>
           normalData.set(v, (layout.normal + i) * 4)
         );
@@ -102,16 +95,19 @@ export function createSceneUploader(gpu: GPUContext) {
         const offsets = defs.structs.Face.fields;
         mesh.faces.forEach((face, i) => {
           const base = ((layout.faces.offset + i) * defs.structs.Face.size) / 4;
-          faceF32.set(face.plane, base + offsets.plane.offset / 4);
+          faceF32.set(
+            mesh.vertices[face.points[0].position],
+            base + offsets.p0.offset / 4
+          );
+          faceF32.set(face.plane.slice(0, 3), base + offsets.plane.offset / 4);
           faceF32.set(face.e1, base + offsets.e1.offset / 4);
           faceF32.set(face.e2, base + offsets.e2.offset / 4);
           faceU32[base + offsets.materialIdx.offset / 4] = face.materialIdx;
           faceF32[base + offsets.area.offset / 4] = face.area;
           face.points.forEach((point, j) => {
-            const offset = base + offsets.points.offset / 4 + j * 3;
-            faceU32[offset] = point.position + layout.vertices.offset;
-            faceU32[offset + 1] = point.normal + layout.normal;
-            faceU32[offset + 2] = point.texture + layout.uv;
+            const offset = base + offsets.points.offset / 4 + j * 2;
+            faceU32[offset] = point.normal + layout.normal;
+            faceU32[offset + 1] = point.texture + layout.uv;
           });
         });
       }
@@ -146,7 +142,6 @@ export function createSceneUploader(gpu: GPUContext) {
           bvh: layout.bvh,
           world,
           inverseWorld,
-          vertices: layout.vertices,
           projectedOffset: projectedOffsets[i],
         });
       });
@@ -226,7 +221,6 @@ export function createSceneUploader(gpu: GPUContext) {
     }
     packEmitters();
     const facesBuffer = buffer(faceData, 'Triangle data'),
-      verticesBuffer = buffer(vertexData.buffer, 'Mesh positions'),
       normalsBuffer = buffer(normalData.buffer, 'Mesh normals'),
       uvsBuffer = buffer(uvData.buffer, 'Mesh UVs');
     const bvhBuffer = buffer(bvhData, 'Mesh and instance BVHs'),
@@ -237,7 +231,6 @@ export function createSceneUploader(gpu: GPUContext) {
       modelsBuffer = buffer(modelData, 'Instances');
     return {
       facesBuffer,
-      verticesBuffer,
       normalsBuffer,
       uvsBuffer,
       bvhBuffer,
@@ -259,7 +252,6 @@ export function createSceneUploader(gpu: GPUContext) {
         if (deformed) {
           packMeshes();
           gpu.writeBuffer(facesBuffer, 0, faceData);
-          gpu.writeBuffer(verticesBuffer, 0, vertexData);
           gpu.writeBuffer(normalsBuffer, 0, normalData);
         }
         refitInstances(tlas, instances);

@@ -43,17 +43,18 @@ const structs = /* wgsl */ `
   }
 
   struct FacePoint {
-    position: u32,
     normal: u32,
     texture: u32,
   }
 
   struct Face {
-    plane: vec4f,
-    e1: vec3f,
-    e2: vec3f,
+    // Cache the ray-intersection origin in the existing 96-byte triangle record.
+    p0: vec3f,
     materialIdx: u32,
+    e1: vec3f,
     area: f32,
+    e2: vec3f,
+    plane: vec3f,
     points: array<FacePoint, 3>
   }
 

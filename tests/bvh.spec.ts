@@ -148,12 +148,11 @@ it('matches brute force for shared, transformed, and deformed meshes after refit
       shader: (x) => `${structs}${constants}${intervals}
       ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', scene.modelsBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', scene.facesBuffer)}
-      ${x.bindVarBuffer('read-only-storage', 'vertices:array<vec3f>', scene.verticesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'bvh:array<BoundingVolume>', scene.bvhBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'bvhFaces:array<u32>', scene.bvhFacesBuffer)}
       ${x.bindVarBuffer('storage', 'results:array<vec4f>', output)}
       ${x.bindVarBuffer('read-only-storage', 'rays:array<Ray>', rayBuffer)}
-      fn faceVertex(f:Face,i:u32)->vec3f{return vertices[f.points[i].position];}
+      fn faceVertex(f:Face,i:u32)->vec3f{return f.p0;}
       fn visibleMaterial(f:Face,uv:vec2f,front:bool)->bool{return true;}
       ${intersections}${bvh(scene.tlasOffset, scene.meshStackDepth, scene.instanceStackDepth)}
       @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3u){

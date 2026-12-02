@@ -51,11 +51,10 @@ export default `${textureSamplingWGSL}  fn worldNormalForGeometry(g:Geometry)->v
     var n=normalize(normalMatrix*faceNormal(face,hit.barycentric.yz));
     if dot(n,ray.dir)>0.0 {n=-n;}
     if m.textureLayers.y>=0 {
-      let a=faceVertex(face,0u);let b=faceVertex(face,1u);let c=faceVertex(face,2u);
       let duv1=faceVertexTexture(face,1u)-faceVertexTexture(face,0u);let duv2=faceVertexTexture(face,2u)-faceVertexTexture(face,0u);
       let det=duv1.x*duv2.y-duv1.y*duv2.x;
       if abs(det)>1e-8 {
-        let rawT=(model.world*vec4f(((b-a)*duv2.y-(c-a)*duv1.y)/det,0)).xyz;
+        let rawT=(model.world*vec4f((face.e1*duv2.y-face.e2*duv1.y)/det,0)).xyz;
         let projected=rawT-n*dot(n,rawT);
         let fallback=cross(select(vec3f(0,1,0),vec3f(1,0,0),abs(n.y)>0.99),n);
         let tangent=normalize(select(fallback,projected,dot(projected,projected)>1e-20));let bitangent=cross(n,tangent)*sign(det);
