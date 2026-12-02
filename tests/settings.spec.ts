@@ -30,10 +30,6 @@ describe('settings changes', () => {
     expect(state.runtime.counter).toBe(12);
     state.setSettings({ camera: { speed: 4 } });
     expect(state.runtime.counter).toBe(12);
-    const revision = state.runtime.historyRevision;
-    state.setSettings({ historyBudgetMiB: 8192 });
-    expect(state.runtime.counter).toBe(12);
-    expect(state.runtime.historyRevision).toBe(revision);
     state.setSettings({ bouncesDepth: 5 });
     expect(state.runtime.counter).toBe(0);
     state.disposeState();

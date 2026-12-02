@@ -1,3 +1,4 @@
+import type { GPUMemoryReport } from './gpuMemory';
 import { mat4, quat, vec2, vec3 } from 'gl-matrix';
 import { batch, createRoot, createMemo, type Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
@@ -80,9 +81,6 @@ export const defaultSettings = {
   gBuffer: { layers: 2, samples: 4, policy: SampleRetention.ReplaceOldest },
   depthLayer: 0,
   resolutionScale: 1,
-  textureMaxSize: 1024,
-  textureBudgetMiB: 2560,
-  historyBudgetMiB: 4096,
   bvh: { maxDepth: 32, leafSoftMaxSize: 4 },
   debugBVH: false,
   blitView: BlitView.Image,
@@ -114,6 +112,8 @@ export type SettingsPatch = {
 /** Accept older flat camera settings at the input boundary. */
 export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
   const next = { ...input } as Record<string, any>;
+  for (const name of ['textureMaxSize', 'textureBudgetMiB', 'historyBudgetMiB'])
+    delete next[name];
   const camera = { ...next.camera };
   for (const name of [
     'fov',
@@ -145,8 +145,7 @@ export type SettingsEffect =
   | 'controls'
   | 'history'
   | 'resources'
-  | 'acceleration'
-  | 'textures';
+  | 'acceleration';
 const ranges: Record<string, [number, number, boolean?]> = {
   bouncesDepth: [1, 16, true],
   samplesPerBounce: [1, 16, true],
@@ -163,9 +162,6 @@ const ranges: Record<string, [number, number, boolean?]> = {
   environmentIntensity: [0, 10000],
   sunIntensity: [0, 10000],
   resolutionScale: [0.1, 2],
-  textureMaxSize: [64, 4096, true],
-  textureBudgetMiB: [64, 4096, true],
-  historyBudgetMiB: [64, 65536, true],
   'camera.jitterStrength': [0, 1],
   'camera.sensitivity': [0.0001, 0.1],
   'camera.speed': [0.001, 10000],
@@ -247,8 +243,6 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
   )
     return 'display';
   if (keys.includes('bvh')) return 'acceleration';
-  if (keys.some((k) => ['textureMaxSize', 'textureBudgetMiB'].includes(k)))
-    return 'textures';
   if (
     keys.includes('resolutionScale') ||
     (patch.gBuffer && ('layers' in patch.gBuffer || 'samples' in patch.gBuffer))
@@ -262,7 +256,6 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
         'blitView',
         'depthLayer',
         'debugBVH',
-        'historyBudgetMiB',
       ].includes(k)
     )
   )
@@ -290,7 +283,6 @@ export function createAppState() {
       historyRevision: 0,
       cameraRevision: 0,
       accelerationRevision: 0,
-      textureRevision: 0,
       textureResolution: 0,
       sceneProfile: 'full' as 'full' | 'preview',
       loadingTitle: null as string | null,
@@ -298,6 +290,7 @@ export function createAppState() {
       sceneTitle: 'Reference room',
       error: '',
       memoryBytes: 0,
+      memory: null as GPUMemoryReport | null,
       historyBufferLimitBytes: 0,
       gpuDescription: '',
       timestampSupported: false,
@@ -352,7 +345,6 @@ export function createAppState() {
         setStore(reconcile(next));
         if (effect === 'acceleration')
           setRuntime('accelerationRevision', (v) => v + 1);
-        if (effect === 'textures') setRuntime('textureRevision', (v) => v + 1);
         if (!['display', 'controls'].includes(effect)) resetCounter();
       });
       return effect;

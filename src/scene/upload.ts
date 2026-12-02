@@ -5,10 +5,16 @@ import { makeStructuredView } from 'webgpu-utils';
 import { defs } from '../shaders/structs';
 import { buildInstanceBVH, refitInstances } from './acceleration';
 import { hierarchyDepth } from '../bv';
+import type { MemoryCategory } from '../gpuMemory';
 
 /** Each upload owns its layout. Shared meshes are stored once, instances carry transforms. */
 export function createSceneUploader(gpu: GPUContext) {
-  function buffer(data: ArrayBuffer, label: string, usage = 0) {
+  function buffer(
+    data: ArrayBuffer,
+    label: string,
+    usage = 0,
+    category: MemoryCategory = 'geometry'
+  ) {
     if (data.byteLength > gpu.device.limits.maxStorageBufferBindingSize)
       throw new Error(
         `${label} needs ${(data.byteLength / 1048576).toFixed(0)} MiB; select a prepared preview or a GPU with a larger storage-buffer limit.`
@@ -19,6 +25,7 @@ export function createSceneUploader(gpu: GPUContext) {
       GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | usage,
       true
     );
+    gpu.tagResource(result, category);
     new Uint8Array(result.getMappedRange()).set(new Uint8Array(data));
     result.unmap();
     return result;
@@ -213,10 +220,17 @@ export function createSceneUploader(gpu: GPUContext) {
     const facesBuffer = buffer(faceData, 'Triangle data'),
       normalsBuffer = buffer(normalData.buffer, 'Mesh normals'),
       uvsBuffer = buffer(uvData.buffer, 'Mesh UVs');
-    const bvhBuffer = buffer(bvhData, 'Mesh and instance BVHs'),
+    const bvhBuffer = buffer(
+        bvhData,
+        'Mesh and instance BVHs',
+        0,
+        'acceleration'
+      ),
       bvhFacesBuffer = buffer(
         new Uint32Array(primitiveIndices).buffer,
-        'BVH primitive indices'
+        'BVH primitive indices',
+        0,
+        'acceleration'
       ),
       modelsBuffer = buffer(modelData, 'Instances');
     return {
@@ -227,7 +241,7 @@ export function createSceneUploader(gpu: GPUContext) {
       bvhFacesBuffer,
       modelsBuffer,
       triangleCount: instances.reduce(
-        (count, model) => count + (model.source ?? model).faces.length,
+        (count, instance) => count + (instance.source ?? instance).faces.length,
         0
       ),
       instanceCount: instances.length,
@@ -259,7 +273,8 @@ export function createSceneUploader(gpu: GPUContext) {
   }
   async function loadMaterialsToBuffers(
     materials: Material[],
-    lights: PunctualLight[] = []
+    lights: PunctualLight[] = [],
+    textureAddresses?: number[]
   ) {
     const data = new ArrayBuffer(
       Math.max(1, materials.length + lights.length) * defs.structs.Material.size
@@ -284,7 +299,9 @@ export function createSceneUploader(gpu: GPUContext) {
         alphaCutoff: m.alphaCutoff ?? -1,
         doubleSided: m.doubleSided ? 1 : 0,
         normalScale: m.normalScale ?? 1,
-        textureLayers: refs.map((r) => r?.index ?? -1),
+        textureLayers: refs.map((r) =>
+          r ? (textureAddresses?.[r.index] ?? r.index) : -1
+        ),
         textureTransforms: refs.map((r) => [
           ...(r?.offset ?? [0, 0]),
           ...(r?.scale ?? [1, 1]),
@@ -296,7 +313,12 @@ export function createSceneUploader(gpu: GPUContext) {
         ]),
       });
     });
-    const materialsBuffer = buffer(data, 'PBR materials and lights');
+    const materialsBuffer = buffer(
+      data,
+      'PBR materials and lights',
+      0,
+      'materials'
+    );
     function updateLights() {
       lights.forEach((light, i) =>
         makeStructuredView(

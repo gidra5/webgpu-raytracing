@@ -58,6 +58,12 @@ export async function loadSkybox(
       { data: importance, width: data.width, height: data.height },
       { format: 'rgba32float', dimension: '2d' }
     );
+    for (const resource of [
+      texture,
+      backgroundTexture,
+      importanceSampleTexture,
+    ])
+      gpu.tagResource(resource, 'environment');
     return { texture, backgroundTexture, importanceSampleTexture };
   } catch (error) {
     texture?.destroy();

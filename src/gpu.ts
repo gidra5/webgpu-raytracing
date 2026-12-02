@@ -2,6 +2,18 @@ import { Accessor, createEffect, createMemo } from 'solid-js';
 import { assert, omit } from './utils';
 import { vec2, vec3 } from 'gl-matrix';
 import { CreateTextureOptions } from 'webgpu-utils';
+import { createMemoryTracker } from './gpuMemory';
+
+/** Include inherited WebIDL getters; object spread omits adapter limits. */
+export function highestSupportedLimits(limits: GPUSupportedLimits) {
+  const requested: Record<string, number> = {};
+  for (const name in limits) {
+    const value = limits[name];
+    if (typeof value === 'number' && Number.isFinite(value))
+      requested[name] = value;
+  }
+  return requested;
+}
 
 export type PipelineBuilder = {
   bindGroup(): string;
@@ -38,6 +50,19 @@ export async function createGPU(context: GPUCanvasContext) {
   let presentationFormat: GPUTextureFormat;
   let device: GPUDevice;
   let lostReason: string | undefined;
+  let memory: ReturnType<typeof createMemoryTracker>;
+  let requestedLimits: Record<string, number>;
+  const memoryListeners = new Set<() => void>();
+  let memoryNotificationPending = false;
+  const memoryChanged = () => {
+    memory.invalidate();
+    if (memoryNotificationPending) return;
+    memoryNotificationPending = true;
+    queueMicrotask(() => {
+      memoryNotificationPending = false;
+      for (const listener of memoryListeners) listener();
+    });
+  };
   let info: {
     vendor: string;
     architecture: string;
@@ -47,7 +72,9 @@ export async function createGPU(context: GPUCanvasContext) {
 
   const getDevice = async (context: GPUCanvasContext) => {
     assert(navigator.gpu, 'WebGPU not supported');
-    const adapter = await navigator.gpu.requestAdapter();
+    const adapter = await navigator.gpu.requestAdapter({
+      powerPreference: 'high-performance',
+    });
     assert(adapter, 'No GPU adapter found');
     info = {
       vendor: adapter.info.vendor,
@@ -64,18 +91,12 @@ export async function createGPU(context: GPUCanvasContext) {
       requiredFeatures.push('timestamp-query');
     }
 
+    requestedLimits = highestSupportedLimits(adapter.limits);
     device = await adapter.requestDevice({
       requiredFeatures,
-      requiredLimits: {
-        maxStorageBufferBindingSize: Math.min(
-          adapter.limits.maxStorageBufferBindingSize,
-          2147483644
-        ),
-        maxBufferSize: Math.min(adapter.limits.maxBufferSize, 2147483644),
-        maxStorageBuffersPerShaderStage: 10,
-        maxTextureArrayLayers: adapter.limits.maxTextureArrayLayers,
-      },
+      requiredLimits: requestedLimits,
     });
+    memory = createMemoryTracker(resources, device.limits);
     void device.lost.then((info) => {
       lostReason = info.message || info.reason;
     });
@@ -93,9 +114,11 @@ export async function createGPU(context: GPUCanvasContext) {
       (device as any)[name] = (...args: any[]) => {
         const resource = create(...args);
         resources.add(resource);
+        memoryChanged();
         const destroy = resource.destroy.bind(resource);
         resource.destroy = () => {
           resources.delete(resource);
+          memoryChanged();
           destroy();
         };
         return resource;
@@ -772,9 +795,23 @@ export async function createGPU(context: GPUCanvasContext) {
     computePipelineRunner,
     device,
     resources,
+    tagResource: <T extends GPUBuffer | GPUTexture | GPUQuerySet>(
+      resource: T,
+      category: Parameters<typeof memory.tag>[1]
+    ) => {
+      memory.tag(resource, category);
+      memoryChanged();
+      return resource;
+    },
+    onMemoryChange(listener: () => void) {
+      memoryListeners.add(listener);
+      return () => memoryListeners.delete(listener);
+    },
+    requestedLimits,
     dispose() {
       for (const resource of resources) resource.destroy();
       resources.clear();
+      memoryListeners.clear();
       if ((context as any)[contextOwner] === device) {
         context.unconfigure();
         delete (context as any)[contextOwner];
@@ -791,25 +828,10 @@ export async function createGPU(context: GPUCanvasContext) {
       return (context as any)[contextOwner] === device;
     },
     get memoryBytes() {
-      return [...resources].reduce((sum, resource) => {
-        if ('size' in resource) return sum + resource.size;
-        if (!('width' in resource)) return sum;
-        const format = resource.format;
-        const channels =
-          format.startsWith('rgba') || format.startsWith('bgra')
-            ? 4
-            : format.startsWith('rg')
-              ? 2
-              : 1;
-        const bits = Number(format.match(/(8|16|32)/)?.[0] ?? 32);
-        let texels = 0;
-        for (let mip = 0; mip < resource.mipLevelCount; mip++)
-          texels +=
-            Math.max(1, resource.width >> mip) *
-            Math.max(1, resource.height >> mip) *
-            resource.depthOrArrayLayers;
-        return sum + ((texels * channels * bits) / 8) * resource.sampleCount;
-      }, 0);
+      return memory.report().totalBytes;
+    },
+    get memoryReport() {
+      return memory.report();
     },
   };
 }

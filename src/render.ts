@@ -22,7 +22,7 @@ import tonemapping from './shaders/tonemapping';
 import { loadSkybox } from './scene/environment';
 import { createSceneUploader } from './scene/upload';
 import { uploadTextures } from './scene/textures';
-import materialWGSL from './shaders/materials';
+import { materialModule } from './shaders/materials';
 import lightingWGSL from './shaders/lighting';
 import type { SceneAsset } from './scene/gltf';
 import intervals from './shaders/intervals';
@@ -79,7 +79,6 @@ function validateFrameSize(
     height,
     settings.gBuffer.layers,
     settings.gBuffer.samples,
-    settings.historyBudgetMiB,
     gpu.device.limits
   );
   return { width, height };
@@ -97,7 +96,7 @@ function createFramePipeline(
       ReturnType<
         ReturnType<typeof createSceneUploader>['loadMaterialsToBuffers']
       >
-    > & { materialTexture: GPUTexture; environmentURL?: string }
+    > & { materialTextures: GPUTexture[]; environmentURL?: string }
 ) {
   const {
     computePass,
@@ -178,14 +177,20 @@ function createFramePipeline(
       store.gBuffer.samples
     );
     return Array.from({ length: 2 }, (_, index) => ({
-      imageTexture: createTexture(options, {
-        dimension: '2d',
-        usage: GPUTextureUsage.STORAGE_BINDING,
-      }),
-      historyBuffer: createStorageBuffer(
-        layout.bytes,
-        'Sample history ' + index,
-        GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+      imageTexture: gpu.tagResource(
+        createTexture(options, {
+          dimension: '2d',
+          usage: GPUTextureUsage.STORAGE_BINDING,
+        }),
+        'frameImages'
+      ),
+      historyBuffer: gpu.tagResource(
+        createStorageBuffer(
+          layout.bytes,
+          'Sample history ' + index,
+          GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+        ),
+        'history'
       ),
     }));
   });
@@ -620,7 +625,7 @@ function createFramePipeline(
     ${x.bindVarBuffer('read-only-storage', 'bvh:array<BoundingVolume>', bvhBuffer)}
     ${x.bindVarBuffer('read-only-storage', 'bvhFaces:array<u32>', bvhFacesBuffer)}
     ${x.bindVarBuffer('uniform', 'seed:u32', seedUniformBuffer)}
-    ${x.bindTexture('materialTextures', 'float', sceneGPU.materialTexture, true)}
+    ${sceneGPU.materialTextures.map((texture, i) => x.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
     ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
     ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
     struct FrameParameters {counter:u32,motion:u32,offset:vec2u}
@@ -636,7 +641,7 @@ function createFramePipeline(
     ${rayIntersect}
     ${scene()}
     ${face(store)}
-    ${materialWGSL}
+    ${materialModule(sceneGPU.materialTextures.length)}
     ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount)}
     ${raygen(store)}
     ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
@@ -1087,6 +1092,15 @@ export async function createRenderer(
       gpu.device.limits.maxBufferSize
     ),
   });
+  let publishedMemory: typeof gpu.memoryReport | undefined;
+  const publishMemory = () => {
+    const report = gpu.memoryReport;
+    if (report === publishedMemory) return;
+    publishedMemory = report;
+    state.setRuntime({ memoryBytes: report.totalBytes, memory: report });
+  };
+  const stopMemoryReporting = gpu.onMemoryChange(publishMemory);
+  publishMemory();
   let active:
     | {
         renderFrame: (
@@ -1107,7 +1121,6 @@ export async function createRenderer(
       }
     | undefined;
   let accelerationRevision = state.runtime.accelerationRevision;
-  let textureRevision = state.runtime.textureRevision;
   let stopped = false,
     generation = 0;
   let pending: Promise<unknown> = Promise.resolve();
@@ -1129,29 +1142,34 @@ export async function createRenderer(
     await gpu.device.queue.onSubmittedWorkDone();
     const before = new Set(gpu.resources);
     let disposeRoot = () => {};
-    let scopeOpen = false;
+    let openScopes = 0;
     try {
+      gpu.device.pushErrorScope('out-of-memory');
+      openScopes++;
       gpu.device.pushErrorScope('validation');
-      scopeOpen = true;
+      openScopes++;
       const uploader = createSceneUploader(gpu);
       state.setRuntime('loadingTitle', 'Uploading mesh and instance buffers…');
       const geometry = await uploader.loadModelsToBuffers(
         input.models,
         input.materials
       );
-      const materials = await uploader.loadMaterialsToBuffers(
-        input.materials,
-        input.lights
-      );
-      const materialTexture = await uploadTextures(
+      const textureData = await uploadTextures(
         gpu,
         input.textures,
-        state.store,
-        (message) => state.setRuntime('loadingTitle', message)
+        (message) => {
+          state.setRuntime('loadingTitle', message);
+          publishMemory();
+        }
+      );
+      const materials = await uploader.loadMaterialsToBuffers(
+        input.materials,
+        input.lights,
+        textureData.addresses
       );
       state.setRuntime(
         'textureResolution',
-        input.textures?.length ? materialTexture.width : 0
+        input.textures?.length ? textureData.resolution : 0
       );
       if (stopped || token !== generation)
         throw new Error('Scene loading was cancelled');
@@ -1160,13 +1178,21 @@ export async function createRenderer(
         return createFramePipeline(gpu, canvas, context, state, {
           ...geometry,
           ...materials,
-          materialTexture,
+          materialTextures: textureData.textures,
           environmentURL: input.environmentURL,
         });
       });
       const owned = [...gpu.resources].filter((r) => !before.has(r));
       const validation = await gpu.device.popErrorScope();
-      scopeOpen = false;
+      openScopes--;
+      const allocationError = await gpu.device.popErrorScope();
+      openScopes--;
+      if (allocationError)
+        throw new Error(
+          'GPU allocation failed: ' +
+            allocationError.message +
+            ' Select Reduced preview or reduce render resolution, retained samples, or depth layers.'
+        );
       if (validation) throw new Error(validation.message);
       if (input.cameras?.length) {
         const camera = input.cameras[0];
@@ -1201,14 +1227,17 @@ export async function createRenderer(
         speed: 1,
       });
       accelerationRevision = state.runtime.accelerationRevision;
-      textureRevision = state.runtime.textureRevision;
       state.resetCounter();
-      state.setRuntime('memoryBytes', gpu.memoryBytes);
+      publishMemory();
       state.setRuntime('loadingTitle', null);
     } catch (error) {
-      if (scopeOpen) await gpu.device.popErrorScope();
+      while (openScopes > 0) {
+        await gpu.device.popErrorScope();
+        openScopes--;
+      }
       disposeRoot();
       for (const r of gpu.resources) if (!before.has(r)) r.destroy();
+      publishMemory();
       state.setRuntime('loadingTitle', null);
       throw error;
     }
@@ -1227,7 +1256,8 @@ export async function createRenderer(
         }
         active?.dispose();
         active = undefined;
-        state.setRuntime({ clips: [], memoryBytes: gpu.memoryBytes });
+        state.setRuntime('clips', []);
+        publishMemory();
         state.setRuntime('animation', 'playing', false);
         state.resetCounter();
       }),
@@ -1295,21 +1325,6 @@ export async function createRenderer(
             );
           await loadScene(input);
         }
-        if (active && state.runtime.textureRevision !== textureRevision) {
-          textureRevision = state.runtime.textureRevision;
-          const input = active.input,
-            position = [...state.runtime.position],
-            orientation = [...state.runtime.orientation],
-            animation = { ...state.runtime.animation };
-          state.setRuntime('loadingTitle', 'Updating texture quality…');
-          try {
-            await loadScene(input);
-            state.setCamera(position, orientation);
-            state.setRuntime('animation', animation);
-          } finally {
-            state.setRuntime('loadingTitle', null);
-          }
-        }
         if (active?.input.evaluate) {
           const animation = state.runtime.animation;
           const duration = state.runtime.clips[animation.clip]?.duration ?? 0;
@@ -1341,7 +1356,7 @@ export async function createRenderer(
         const releaseSettings = state.holdSettings();
         try {
           const result = await active?.renderFrame(now, capture);
-          state.setRuntime('memoryBytes', gpu.memoryBytes);
+          publishMemory();
           return result;
         } finally {
           releaseSettings();
@@ -1350,6 +1365,9 @@ export async function createRenderer(
     },
     get memoryBytes() {
       return gpu.memoryBytes;
+    },
+    get memoryReport() {
+      return gpu.memoryReport;
     },
     dispose() {
       stopped = true;
@@ -1363,8 +1381,9 @@ export async function createRenderer(
         active?.dispose();
         active = undefined;
         removeValidator();
+        stopMemoryReporting();
         gpu.dispose();
-        state.setRuntime('memoryBytes', 0);
+        publishMemory();
       }));
     },
   };

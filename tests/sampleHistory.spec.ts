@@ -10,31 +10,21 @@ import {
 } from '../src/shaders/sampleHistory';
 import { SampleRetention } from '../src/store';
 
-it('allows histories above the old budget while preserving independent device limits', () => {
+it('validates histories against device limits without application budgets', () => {
   const limits = {
     maxTextureDimension2D: 16384,
     maxBufferSize: 2147483644,
     maxStorageBufferBindingSize: 2147483644,
   };
-  const allocation = validateSampleHistoryAllocation(
-    1920,
-    1080,
-    2,
-    8,
-    4096,
-    limits
-  );
+  const allocation = validateSampleHistoryAllocation(1920, 1080, 2, 8, limits);
   expect(allocation.totalBytes).toBeGreaterThan(2.25 * 1024 ** 3);
   expect(allocation.totalBytes).toBeLessThan(4 * 1024 ** 3);
   expect(() =>
-    validateSampleHistoryAllocation(1920, 1080, 2, 8, 2304, limits)
-  ).toThrow('Increase History budget');
-  expect(() =>
-    validateSampleHistoryAllocation(1920, 1080, 2, 10, 8192, limits)
+    validateSampleHistoryAllocation(1920, 1080, 2, 10, limits)
   ).toThrow('per buffer');
-  expect(() =>
-    validateSampleHistoryAllocation(16385, 1, 1, 1, 8192, limits)
-  ).toThrow('texture dimension');
+  expect(() => validateSampleHistoryAllocation(16385, 1, 1, 1, limits)).toThrow(
+    'texture dimension'
+  );
 });
 
 it('matches GPU sample/history alignment, including odd viewport sizes', () => {

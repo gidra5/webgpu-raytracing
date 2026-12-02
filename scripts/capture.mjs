@@ -76,6 +76,8 @@ try {
         loadMs: state.runtime.loadMs,
         totalMs: performance.now() - start,
         memoryBytes: renderer.memoryBytes,
+        memory: renderer.memoryReport,
+        requestedLimits: renderer.debugGPU?.requestedLimits,
         frameMs,
         medianFrameMs: frameMs.slice(2).sort((a, b) => a - b)[
           Math.floor((frames - 2) / 2)

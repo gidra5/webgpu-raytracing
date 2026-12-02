@@ -120,6 +120,22 @@ try {
         JSON.stringify(size)
       );
     }
+    await page.getByRole('tab', { name: 'Render', exact: true }).click();
+    const memorySection = page
+      .locator('details')
+      .filter({ has: page.locator('summary', { hasText: /^GPU memory$/ }) });
+    if (!(await memorySection.evaluate((e) => e.open)))
+      await memorySection.locator(':scope > summary').click();
+    const memory = await page.evaluate(() => ({
+      report: window.rendererTest.renderer.memoryReport,
+      displayed: window.rendererTest.state.runtime.memory.totalBytes,
+    }));
+    assert.equal(memory.report.totalBytes, memory.displayed);
+    assert.equal(memory.report.totalAvailableBytes, null);
+    assert.equal(
+      memory.report.categories.reduce((sum, row) => sum + row.bytes, 0),
+      memory.report.totalBytes
+    );
     await page.screenshot({
       path: '.cache/captures/ui-' + viewport.width + '.png',
     });

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { createRenderer } from '../src/render';
-import { createAppState, BlitView } from '../src/store';
+import { BlitView } from '../src/store';
+import { createAppState } from '../src/store';
 import { loadReferenceScene } from '../src/scene/presets';
 
 it('keeps diagnostics out of history, recovers from failed loads, and releases replaced resources', async () => {
@@ -25,6 +26,13 @@ it('keeps diagnostics out of history, recovers from failed loads, and releases r
     const image = await frame();
     expect(image?.pixels.some((v) => v > 0)).toBe(true);
     const memory = renderer.memoryBytes;
+    expect(state.runtime.memory?.totalBytes).toBe(memory);
+    expect(
+      renderer.memoryReport.categories.some((row) => row.id === 'geometry')
+    ).toBe(true);
+    expect(
+      renderer.memoryReport.categories.some((row) => row.id === 'history')
+    ).toBe(true);
     const revision = state.runtime.historyRevision;
     for (const view of [
       BlitView.Depth,
@@ -43,9 +51,29 @@ it('keeps diagnostics out of history, recovers from failed loads, and releases r
       'no triangle meshes'
     );
     expect((await frame())?.pixels.some((v) => v > 0)).toBe(true);
+    const device = renderer.debugGPU!.device;
+    const popScope = device.popErrorScope.bind(device);
+    let pops = 0;
+    device.popErrorScope = async () => {
+      const result = await popScope();
+      return ++pops === 2
+        ? new GPUOutOfMemoryError('Allocation fixture')
+        : result;
+    };
+    try {
+      await expect(renderer.loadScene(scene)).rejects.toThrow(
+        'GPU allocation failed'
+      );
+    } finally {
+      device.popErrorScope = popScope;
+    }
+    expect(renderer.memoryBytes).toBe(memory);
+    expect((await frame())?.pixels.some((v) => v > 0)).toBe(true);
     for (let i = 0; i < 3; i++) {
       await renderer.loadScene(scene);
       state.setSettings({ resolutionScale: 0.5 });
+      await Promise.resolve();
+      expect(state.runtime.memory?.totalBytes).toBe(renderer.memoryBytes);
       expect((await frame())?.width).toBe(32);
       state.setSettings({ resolutionScale: 1 });
       await frame();
@@ -79,6 +107,7 @@ it('keeps diagnostics out of history, recovers from failed loads, and releases r
     await rendering;
     await disposing;
     expect(renderer.memoryBytes).toBe(0);
+    expect(state.runtime.memory?.totalBytes).toBe(0);
   } finally {
     await renderer.dispose();
     state.disposeState();

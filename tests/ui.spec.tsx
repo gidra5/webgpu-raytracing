@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { render } from 'solid-js/web';
 import UI from '../src/UI';
+import MemoryReport from '../src/MemoryReport';
 import { validateSampleHistoryAllocation } from '../src/shaders/sampleHistory';
 import {
   appState,
@@ -9,6 +10,55 @@ import {
   SampleRetention,
 } from '../src/store';
 
+it('shows allocation shares separately from real device limits without inventing total VRAM', () => {
+  const host = document.createElement('div');
+  const report = {
+    totalBytes: 3 * 1048576,
+    totalAvailableBytes: null,
+    categories: [
+      {
+        id: 'geometry' as const,
+        label: 'Mesh geometry and instances',
+        bytes: 1048576,
+        count: 1,
+      },
+      {
+        id: 'history' as const,
+        label: 'Sample history and GI',
+        bytes: 2 * 1048576,
+        count: 2,
+      },
+    ],
+    largestBufferBytes: 1048576,
+    largestStorageBufferBytes: 1048576,
+    largestTextureDimension: 512,
+    largestTextureLayers: 2,
+    limits: {
+      maxBufferSize: 8 * 1024 ** 3,
+      maxStorageBufferBindingSize: 2 ** 31,
+      maxTextureDimension2D: 16384,
+      maxTextureArrayLayers: 2048,
+    },
+  };
+  const dispose = render(() => <MemoryReport report={report} />, host);
+  try {
+    expect(host.textContent).toContain('Not reported by WebGPU');
+    expect(host.textContent).toContain('3.0 MiB');
+    const meter = host.querySelector<HTMLMeterElement>(
+      '[aria-label="Sample history and GI share of tracked memory"]'
+    )!;
+    expect(meter.value / meter.max).toBeCloseTo(2 / 3);
+    const buffer = host.querySelector<HTMLMeterElement>(
+      '[aria-label="Largest buffer usage"]'
+    )!;
+    expect(buffer.max).toBe(report.limits.maxBufferSize);
+    expect(buffer.value).toBe(report.largestBufferBytes);
+    expect(host.querySelectorAll('input,select,button')).toHaveLength(0);
+  } finally {
+    dispose();
+    host.remove();
+  }
+});
 it('groups settings accessibly, validates edits, resets scene defaults, and retains disclosure state', async () => {
   appState.setSettings(structuredClone(defaultSettings));
   const host = document.createElement('div');
@@ -73,47 +123,38 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     policy.value = String(SampleRetention.KeepFirst);
     policy.dispatchEvent(new Event('change', { bubbles: true }));
     expect(appState.store.gBuffer.policy).toBe(SampleRetention.KeepFirst);
-    edit('History budget (MiB)', '8192');
-    expect(appState.store.historyBudgetMiB).toBe(8192);
-    appState.setSettings({ gBuffer: { samples: 1 }, historyBudgetMiB: 1024 });
+    appState.setSettings({ gBuffer: { samples: 1 } });
     const removeValidator = appState.validateSettings((settings) => {
-      validateSampleHistoryAllocation(
-        1920,
-        1080,
-        2,
-        settings.gBuffer.samples,
-        settings.historyBudgetMiB,
-        {
-          maxTextureDimension2D: 16384,
-          maxBufferSize: 2147483644,
-          maxStorageBufferBindingSize: 2147483644,
-        }
-      );
+      validateSampleHistoryAllocation(1920, 1080, 2, settings.gBuffer.samples, {
+        maxTextureDimension2D: 16384,
+        maxBufferSize: 2147483644,
+        maxStorageBufferBindingSize: 2147483644,
+      });
     });
     try {
       [...host.querySelectorAll<HTMLButtonElement>('button')]
         .find((e) => e.textContent === 'Reset sample history')!
         .click();
-      expect(appState.store.historyBudgetMiB).toBe(
-        defaultSettings.historyBudgetMiB
-      );
       expect(appState.store.gBuffer.samples).toBe(
         defaultSettings.gBuffer.samples
       );
       expect(appState.store.gBuffer.policy).toBe(
         defaultSettings.gBuffer.policy
       );
-      edit('History budget (MiB)', '1024');
-      expect(appState.store.historyBudgetMiB).toBe(
-        defaultSettings.historyBudgetMiB
+      edit('Retained samples per pixel / layer (N)', '16');
+      expect(appState.store.gBuffer.samples).toBe(
+        defaultSettings.gBuffer.samples
       );
-      expect(input('History budget (MiB)').value).toBe(
-        String(defaultSettings.historyBudgetMiB)
+      expect(appState.runtime.error).toContain('per buffer');
+      expect(input('Retained samples per pixel / layer (N)').value).toBe(
+        String(defaultSettings.gBuffer.samples)
       );
-      expect(appState.runtime.error).toContain('Increase History budget');
     } finally {
       removeValidator();
     }
+    expect(host.textContent).not.toContain('Texture budget (MiB)');
+    expect(host.textContent).not.toContain('History budget (MiB)');
+    expect(host.textContent).not.toContain('Texture limit (px)');
     appState.setRuntime('counter', 10);
     edit('Exposure multiplier', '3');
     expect(appState.store.exposure).toBe(3);
@@ -122,17 +163,6 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       .find((e) => e.textContent === 'Reset display')!
       .click();
     expect(appState.store.exposure).toBe(2);
-    const textureRevision = appState.runtime.textureRevision;
-    edit('Texture budget (MiB)', '512');
-    expect(appState.store.textureBudgetMiB).toBe(
-      defaultSettings.textureBudgetMiB
-    );
-    expect(appState.runtime.textureRevision).toBe(textureRevision);
-    [...host.querySelectorAll<HTMLButtonElement>('button')]
-      .find((e) => e.textContent === 'Apply texture quality')!
-      .click();
-    expect(appState.store.textureBudgetMiB).toBe(512);
-    expect(appState.runtime.textureRevision).toBe(textureRevision + 1);
     edit('Bounces', '17');
     expect(appState.store.bouncesDepth).toBe(defaultSettings.bouncesDepth);
     edit('Bounces', '6');

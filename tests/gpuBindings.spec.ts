@@ -6,8 +6,17 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest';
-import { createGPU, type GPUContext, type PipelineBuilder } from '../src/gpu';
+import {
+  createGPU,
+  highestSupportedLimits,
+  type GPUContext,
+  type PipelineBuilder,
+} from '../src/gpu';
+import structs from '../src/shaders/structs';
+import { textureSamplingModule } from '../src/shaders/materials';
+import { uploadTextures } from '../src/scene/textures';
 
 const gpuSupported = typeof navigator !== 'undefined' && !!navigator.gpu;
 const describeIf = gpuSupported ? describe : describe.skip;
@@ -24,6 +33,7 @@ describeIf('GPU texture binding builder', () => {
   let createStorageBuffer: GPUContext['createStorageBuffer'];
   let createTexture: GPUContext['createTexture'];
   let context: GPUCanvasContext;
+  let adapterLimits: Record<string, number>;
   let resources: (GPUTexture | GPUBuffer)[];
   const uncapturedErrors: string[] = [];
 
@@ -31,7 +41,20 @@ describeIf('GPU texture binding builder', () => {
     const canvas = document.createElement('canvas');
     context = canvas.getContext('webgpu')!;
     expect(context).toBeTruthy();
-    gpu = await createGPU(context);
+    const requestAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu);
+    const adapterSpy = vi
+      .spyOn(navigator.gpu, 'requestAdapter')
+      .mockImplementationOnce(async (options) => {
+        expect(options?.powerPreference).toBe('high-performance');
+        const adapter = await requestAdapter(options);
+        adapterLimits = highestSupportedLimits(adapter!.limits);
+        return adapter;
+      });
+    try {
+      gpu = await createGPU(context);
+    } finally {
+      adapterSpy.mockRestore();
+    }
     ({ device, computePipeline, createStorageBuffer, createTexture } = gpu);
     device.addEventListener('uncapturederror', (event) => {
       uncapturedErrors.push(event.error.message);
@@ -49,6 +72,165 @@ describeIf('GPU texture binding builder', () => {
     resources.forEach((resource) => resource.destroy());
     expect(error?.message).toBeUndefined();
     expect(uncapturedErrors).toEqual([]);
+  });
+
+  it('requests every advertised adapter limit, including inherited alignment getters', () => {
+    expect(Object.keys(adapterLimits).length).toBeGreaterThan(20);
+    expect(gpu.requestedLimits).toEqual(adapterLimits);
+    for (const [name, value] of Object.entries(adapterLimits))
+      expect(device.limits[name], name).toBe(value);
+    const inherited = Object.create({
+      minUniformBufferOffsetAlignment: 64,
+      maxBufferSize: 2 ** 32,
+      helper: () => {},
+    });
+    expect(highestSupportedLimits(inherited)).toEqual({
+      minUniformBufferOffsetAlignment: 64,
+      maxBufferSize: 2 ** 32,
+    });
+  });
+
+  it('reports tagged live resources and releases their allocation totals', async () => {
+    const before = gpu.memoryReport;
+    let notifications = 0;
+    const stop = gpu.onMemoryChange(() => notifications++);
+    const buffer = gpu.tagResource(
+      createStorageBuffer(64, 'Tracked geometry'),
+      'geometry'
+    );
+    const texture = gpu.tagResource(
+      createTexture(
+        { width: 8, height: 8, depthOrArrayLayers: 2 },
+        { format: 'rgba8unorm', mipLevelCount: 3 }
+      ),
+      'materialTextures'
+    );
+    resources.push(buffer, texture);
+    const report = gpu.memoryReport;
+    expect(report.totalAvailableBytes).toBeNull();
+    expect(report.totalBytes).toBe(
+      before.totalBytes + 64 + (64 + 16 + 4) * 4 * 2
+    );
+    expect(report.categories.find((row) => row.id === 'geometry')?.bytes).toBe(
+      64
+    );
+    expect(report.largestStorageBufferBytes).toBe(64);
+    expect(report.largestTextureLayers).toBe(2);
+    expect(gpu.memoryReport).toBe(report);
+    expect(report.categories.reduce((sum, row) => sum + row.bytes, 0)).toBe(
+      report.totalBytes
+    );
+    await Promise.resolve();
+    expect(notifications).toBe(1);
+    buffer.destroy();
+    texture.destroy();
+    expect(gpu.memoryBytes).toBe(before.totalBytes);
+    await Promise.resolve();
+    expect(notifications).toBe(2);
+    stop();
+  });
+
+  it('samples the encoded array and layer for differently sized material textures', async () => {
+    const textures = [1, 4, 16].map((size, group) => {
+      const texture = createTexture(
+        { width: size, height: size, depthOrArrayLayers: 2 },
+        { format: 'rgba8unorm' }
+      );
+      resources.push(texture);
+      for (let layer = 0; layer < 2; layer++) {
+        const pixels = new Uint8Array(size * size * 4);
+        for (let i = 0; i < size * size; i++) {
+          pixels[i * 4 + group] = 255;
+          pixels[i * 4 + 3] = 255;
+          if (layer) pixels[i * 4] = 255;
+        }
+        device.queue.writeTexture(
+          { texture, origin: [0, 0, layer] },
+          pixels,
+          { bytesPerRow: size * 4 },
+          [size, size, 1]
+        );
+      }
+      return texture;
+    });
+    const output = createStorageBuffer(
+      64,
+      'Texture samples',
+      GPUBufferUsage.COPY_SRC
+    );
+    const readback = device.createBuffer({
+      size: 64,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    resources.push(output, readback);
+    const { pipeline, bindGroups } = computePipeline({
+      shader: (builder) => /* wgsl */ `
+      ${structs}
+      ${builder.bindVarBuffer('storage', 'outputData:array<vec4f>', output)}
+      ${textures.map((texture, i) => builder.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
+      ${builder.bindSampler('materialSampler', 'filtering', device.createSampler())}
+      ${textureSamplingModule(3)}
+      @compute @workgroup_size(1) fn main(){
+        outputData[0]=readMaterialTexture(0,vec2f(0.5),0.0);
+        outputData[1]=readMaterialTexture(65536,vec2f(0.5),0.0);
+        outputData[2]=readMaterialTexture(131072,vec2f(0.5),0.0);
+        outputData[3]=readMaterialTexture(65537,vec2f(0.5),0.0);
+      }
+    `,
+    });
+    const encoder = device.createCommandEncoder(),
+      pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    encoder.copyBufferToBuffer(output, readback);
+    device.queue.submit([encoder.finish()]);
+    await readback.mapAsync(GPUMapMode.READ);
+    expect([...new Float32Array(readback.getMappedRange())]).toEqual([
+      1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1,
+    ]);
+    readback.unmap();
+  });
+
+  it('retries a rejected texture array in smaller allocations without reducing detail', async () => {
+    const canvas = new OffscreenCanvas(4, 4),
+      ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = 'red';
+    ctx.fillRect(0, 0, 4, 4);
+    const image = {
+      name: 'Retry fixture',
+      mimeType: 'image/png',
+      bytes: new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer()),
+      width: 4,
+      height: 4,
+    };
+    const popScope = device.popErrorScope.bind(device);
+    let calls = 0;
+    device.popErrorScope = async () => {
+      const error = await popScope();
+      return ++calls === 2 ? new GPUOutOfMemoryError('Retry fixture') : error;
+    };
+    const baseline = gpu.memoryBytes;
+    try {
+      const result = await uploadTextures(gpu, [image, image]);
+      resources.push(...result.textures);
+      expect(
+        result.textures.map((texture) => [
+          texture.width,
+          texture.height,
+          texture.depthOrArrayLayers,
+        ])
+      ).toEqual([
+        [4, 4, 1],
+        [4, 4, 1],
+      ]);
+      expect(result.addresses).toEqual([0, 65536]);
+      expect(gpu.memoryBytes - baseline).toBe((16 + 4 + 1) * 4 * 2);
+      expect(calls).toBe(6);
+    } finally {
+      device.popErrorScope = popScope;
+    }
   });
 
   afterAll(() => {
@@ -113,6 +295,7 @@ describeIf('GPU texture binding builder', () => {
       expect(result.bindGroups).toHaveLength(1);
     }
   );
+
   it('reuses compute shaders with fresh bindings and distinguishes entry points and constants', async () => {
     const original = createStorageBuffer(
       16,

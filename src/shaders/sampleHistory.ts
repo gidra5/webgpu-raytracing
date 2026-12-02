@@ -24,13 +24,12 @@ export function sampleHistoryLayout(pixels: number, capacity: number) {
   };
 }
 
-/** Validate the configurable total budget independently of native buffer limits. */
+/** Validate history against actual device limits. */
 export function validateSampleHistoryAllocation(
   width: number,
   height: number,
   layers: number,
   capacity: number,
-  budgetMiB: number,
   limits: Pick<
     GPUSupportedLimits,
     'maxTextureDimension2D' | 'maxStorageBufferBindingSize' | 'maxBufferSize'
@@ -48,13 +47,9 @@ export function validateSampleHistoryAllocation(
   );
   if (layout.bytes > bufferLimit)
     throw new Error(
-      `Each sample-history buffer needs ${(layout.bytes / 1048576).toFixed(0)} MiB, but this WebGPU device allows ${(bufferLimit / 1048576).toFixed(0)} MiB per buffer. Raising the history budget cannot increase that limit. Reduce retained samples, resolution scale, or depth layers.`
+      `Each sample-history buffer needs ${(layout.bytes / 1048576).toFixed(0)} MiB, but this WebGPU device allows ${(bufferLimit / 1048576).toFixed(0)} MiB per buffer. Reduce retained samples, resolution scale, or depth layers.`
     );
   const totalBytes = 2 * (layout.bytes + pixels * 16);
-  if (totalBytes > budgetMiB * 1048576)
-    throw new Error(
-      `Sample history needs ${(totalBytes / 1048576).toFixed(0)} MiB, exceeding the configured ${budgetMiB} MiB budget. Increase History budget under Render → Sample history, or reduce retained samples, resolution scale, or depth layers.`
-    );
   return { ...layout, totalBytes };
 }
 

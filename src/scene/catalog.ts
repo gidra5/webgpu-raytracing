@@ -151,9 +151,6 @@ export function sceneCamera(scene: SceneAsset, direction = [0.5, 0.25, 2.2]) {
 }
 export function resourcePreferences(settings: AppState['store']) {
   return {
-    textureMaxSize: settings.textureMaxSize,
-    textureBudgetMiB: settings.textureBudgetMiB,
-    historyBudgetMiB: settings.historyBudgetMiB,
     resolutionScale: settings.resolutionScale,
   };
 }

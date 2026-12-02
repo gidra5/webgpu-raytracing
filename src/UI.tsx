@@ -15,6 +15,7 @@ import {
 } from './store';
 import type { SceneCamera } from './scene/gltf';
 import './ui.css';
+import MemoryReport from './MemoryReport';
 import { sampleHistoryLayout } from './shaders/sampleHistory';
 
 export type UIActions = {
@@ -46,16 +47,6 @@ export default function UI(props: { actions: UIActions }) {
     setBvh({
       maxDepth: store.bvh.maxDepth,
       leafSoftMaxSize: store.bvh.leafSoftMaxSize,
-    })
-  );
-  const [textures, setTextures] = createSignal({
-    textureMaxSize: store.textureMaxSize,
-    textureBudgetMiB: store.textureBudgetMiB,
-  });
-  createEffect(() =>
-    setTextures({
-      textureMaxSize: store.textureMaxSize,
-      textureBudgetMiB: store.textureBudgetMiB,
     })
   );
   const change = (patch: SettingsPatch) => {
@@ -279,7 +270,7 @@ export default function UI(props: { actions: UIActions }) {
                     {runtime.sceneProfile === 'preview'
                       ? 'reduced preview'
                       : 'source geometry'}
-                    . Texture limits are in Render.
+                    . GPU allocation details are in Render.
                   </p>
                 </Show>
                 <button onClick={props.actions.resetCamera}>
@@ -574,56 +565,7 @@ export default function UI(props: { actions: UIActions }) {
                 'normalsType',
               ]
             )}
-            {group(
-              'Texture quality',
-              <>
-                {field(
-                  'Texture limit (px)',
-                  <select
-                    value={textures().textureMaxSize}
-                    onChange={(e) =>
-                      setTextures({
-                        ...textures(),
-                        textureMaxSize: Number(e.currentTarget.value),
-                      })
-                    }
-                  >
-                    <For each={[256, 512, 1024, 2048, 4096]}>
-                      {(size) => <option value={size}>{size}</option>}
-                    </For>
-                  </select>
-                )}
-                {field(
-                  'Texture budget (MiB)',
-                  <input
-                    type="number"
-                    min="64"
-                    max="4096"
-                    step="64"
-                    value={textures().textureBudgetMiB}
-                    onChange={(e) => {
-                      if (e.currentTarget.validity.valid)
-                        setTextures({
-                          ...textures(),
-                          textureBudgetMiB: e.currentTarget.valueAsNumber,
-                        });
-                    }}
-                  />
-                )}
-                <button
-                  disabled={!!runtime.loadingTitle}
-                  onClick={() => change(textures())}
-                >
-                  Apply texture quality
-                </button>
-                <p class="hint">
-                  Uploaded texture array: {runtime.textureResolution || '—'} px.
-                  The memory budget can lower the selected limit.
-                </p>
-              </>,
-              false,
-              ['textureMaxSize', 'textureBudgetMiB']
-            )}
+            {group('GPU memory', <MemoryReport report={runtime.memory} />)}
             {group(
               'Display',
               <>
@@ -644,13 +586,6 @@ export default function UI(props: { actions: UIActions }) {
                   1
                 )}
                 {select('Retention policy', 'gBuffer.policy', SampleRetention)}
-                {number(
-                  'History budget (MiB)',
-                  'historyBudgetMiB',
-                  64,
-                  65536,
-                  64
-                )}
                 <p class="hint">
                   History allocation: {historyMemoryMiB().toFixed(0)} MiB.
                   Per-buffer limit:{' '}
@@ -658,9 +593,7 @@ export default function UI(props: { actions: UIActions }) {
                     ? (runtime.historyBufferLimitBytes / 1048576).toFixed(0) +
                       ' MiB'
                     : '—'}
-                  . Textures, geometry, and the browser use additional GPU
-                  memory. Raising this budget permits larger histories; it does
-                  not allocate that amount immediately.
+                  . See GPU memory for the full resource breakdown.
                 </p>
                 <p class="hint">
                   Each retained record keeps its own position and contribution.
@@ -669,7 +602,7 @@ export default function UI(props: { actions: UIActions }) {
                 </p>
               </>,
               true,
-              ['gBuffer.samples', 'gBuffer.policy', 'historyBudgetMiB']
+              ['gBuffer.samples', 'gBuffer.policy']
             )}
             {group(
               'Reprojection',
