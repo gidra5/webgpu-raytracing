@@ -66,19 +66,8 @@ export const defaultSettings = {
   samplesPerBounce: 1,
   shadingModel: ShadingModel.Diffuse,
   randomSeed: 0,
-  fov: Math.PI / 2,
-  far: 1000,
-  near: 0.01,
-  fovOrientation: FovOrientation.Horizontal,
-  focusDistance: 4,
-  orthographicSize: 4,
-  circleOfConfusion: 0,
-  paniniDistance: 1,
-  verticalCompression: 0,
   exposure: 1,
   normalsType: NormalsType.Interpolated,
-  projectionType: ProjectionType.Perspective,
-  lensShape: LensShape.Circle,
   tonemapping: Tonemapping.Aces,
   skybox: SkyboxType.Plain,
   environmentIntensity: 1,
@@ -92,24 +81,67 @@ export const defaultSettings = {
   },
   gBuffer: { layers: 2, samples: 4, policy: SampleRetention.ReplaceOldest },
   depthLayer: 0,
-  jitterStrength: 1,
   resolutionScale: 1,
   textureMaxSize: 1024,
   textureBudgetMiB: 2560,
   historyBudgetMiB: 4096,
-  sensitivity: 0.003,
-  speed: 2,
-  runSpeed: 5,
   bvh: { maxDepth: 32, leafSoftMaxSize: 4 },
   debugBVH: false,
   blitView: BlitView.Image,
+  camera: {
+    fov: Math.PI / 2,
+    far: 1000,
+    near: 0.01,
+    fovOrientation: FovOrientation.Horizontal,
+    focusDistance: 4,
+    orthographicSize: 4,
+    circleOfConfusion: 0,
+    paniniDistance: 1,
+    verticalCompression: 0,
+    projectionType: ProjectionType.Perspective,
+    lensShape: LensShape.Circle,
+    jitterStrength: 1,
+    sensitivity: 0.003,
+    speed: 2,
+    runSpeed: 5,
+  },
 };
 export type RendererSettings = typeof defaultSettings;
+export type CameraSettings = RendererSettings['camera'];
 export type SettingsPatch = {
   [K in keyof RendererSettings]?: RendererSettings[K] extends object
     ? Partial<RendererSettings[K]>
     : RendererSettings[K];
 };
+/** Accept older flat camera settings at the input boundary. */
+export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
+  const next = { ...input } as Record<string, any>;
+  const camera = { ...next.camera };
+  for (const name of [
+    'fov',
+    'far',
+    'near',
+    'fovOrientation',
+    'focusDistance',
+    'orthographicSize',
+    'circleOfConfusion',
+    'paniniDistance',
+    'verticalCompression',
+    'projectionType',
+    'lensShape',
+    'jitterStrength',
+    'sensitivity',
+    'speed',
+    'runSpeed',
+  ]) {
+    if (name in next) {
+      camera[name] = next[name];
+      delete next[name];
+    }
+  }
+  if (Object.keys(camera).length) next.camera = camera;
+  return next as SettingsPatch;
+}
 export type SettingsEffect =
   | 'display'
   | 'controls'
@@ -121,14 +153,14 @@ const ranges: Record<string, [number, number, boolean?]> = {
   bouncesDepth: [1, 16, true],
   samplesPerBounce: [1, 16, true],
   randomSeed: [0, 0xffffffff, true],
-  fov: [Math.PI / 180, Math.PI * 0.99],
-  near: [0.0001, 1000],
-  far: [0.001, 1e7],
-  focusDistance: [0.001, 1e6],
-  orthographicSize: [0.001, 10000],
-  circleOfConfusion: [0, 100],
-  paniniDistance: [0, 10],
-  verticalCompression: [0, 1],
+  'camera.fov': [Math.PI / 180, Math.PI * 0.99],
+  'camera.near': [0.0001, 1000],
+  'camera.far': [0.001, 1e7],
+  'camera.focusDistance': [0.001, 1e6],
+  'camera.orthographicSize': [0.001, 10000],
+  'camera.circleOfConfusion': [0, 100],
+  'camera.paniniDistance': [0, 10],
+  'camera.verticalCompression': [0, 1],
   exposure: [0.00001, 10000],
   environmentIntensity: [0, 10000],
   sunIntensity: [0, 10000],
@@ -136,10 +168,10 @@ const ranges: Record<string, [number, number, boolean?]> = {
   textureMaxSize: [64, 4096, true],
   textureBudgetMiB: [64, 4096, true],
   historyBudgetMiB: [64, 65536, true],
-  jitterStrength: [0, 1],
-  sensitivity: [0.0001, 0.1],
-  speed: [0.001, 10000],
-  runSpeed: [1, 100],
+  'camera.jitterStrength': [0, 1],
+  'camera.sensitivity': [0.0001, 0.1],
+  'camera.speed': [0.001, 10000],
+  'camera.runSpeed': [1, 100],
   'reprojection.pointAccuracy': [1e-8, 1],
   'gBuffer.layers': [1, 4, true],
   'gBuffer.samples': [1, 64, true],
@@ -151,6 +183,7 @@ export function normalizeSettings(
   current: RendererSettings,
   patch: SettingsPatch
 ): RendererSettings {
+  patch = migrateSettingsPatch(patch);
   const next = structuredClone(current);
   for (const [key, value] of Object.entries(patch)) {
     if (!(key in defaultSettings)) throw new Error('Unknown setting: ' + key);
@@ -175,7 +208,7 @@ export function normalizeSettings(
       } else next[a] = value;
     }
   }
-  if (next.near >= next.far)
+  if (next.camera.near >= next.camera.far)
     throw new Error('Near clipping distance must be less than far');
   if (
     next.sunDirection.length !== 3 ||
@@ -195,7 +228,11 @@ export function normalizeSettings(
     shadingModel: ShadingModel,
     blitView: BlitView,
   }))
-    if (!Object.values(values).includes(next[key]))
+    if (
+      !Object.values(values).includes(
+        key in next.camera ? next.camera[key] : next[key]
+      )
+    )
       throw new Error('Invalid setting: ' + key);
   if (!Object.values(SampleRetention).includes(next.gBuffer.policy))
     throw new Error('Invalid sample retention policy');
@@ -203,6 +240,7 @@ export function normalizeSettings(
   return next;
 }
 export function classifySettings(patch: SettingsPatch): SettingsEffect {
+  patch = migrateSettingsPatch(patch);
   const keys = Object.keys(patch);
   if (
     keys.length === 1 &&
@@ -231,7 +269,13 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
     )
   )
     return 'display';
-  if (keys.every((k) => ['speed', 'runSpeed', 'sensitivity'].includes(k)))
+  if (
+    keys.length === 1 &&
+    patch.camera &&
+    Object.keys(patch.camera).every((k) =>
+      ['speed', 'runSpeed', 'sensitivity'].includes(k)
+    )
+  )
     return 'controls';
   return 'history';
 }
@@ -289,6 +333,7 @@ export function createAppState() {
       | { position: number[]; orientation: number[] }
       | undefined;
     const setSettings = (patch: SettingsPatch) => {
+      patch = migrateSettingsPatch(patch);
       const current = JSON.parse(JSON.stringify(pendingSettings ?? store));
       const next = normalizeSettings(current, patch);
       for (const validate of validators) validate(next);
@@ -328,14 +373,14 @@ export function createAppState() {
       () => Math.max(1, runtime.view[0]) / Math.max(1, runtime.view[1])
     );
     const hFovX = createMemo(() =>
-      store.fovOrientation === FovOrientation.Vertical
-        ? Math.atan(Math.tan(store.fov / 2) * aspectRatio())
-        : store.fovOrientation === FovOrientation.Diagonal
+      store.camera.fovOrientation === FovOrientation.Vertical
+        ? Math.atan(Math.tan(store.camera.fov / 2) * aspectRatio())
+        : store.camera.fovOrientation === FovOrientation.Diagonal
           ? Math.atan(
-              (Math.tan(store.fov / 2) * aspectRatio()) /
+              (Math.tan(store.camera.fov / 2) * aspectRatio()) /
                 Math.hypot(aspectRatio(), 1)
             )
-          : store.fov / 2
+          : store.camera.fov / 2
     );
     const hFovY = createMemo(() =>
       Math.atan(Math.tan(hFovX()) / aspectRatio())
@@ -345,8 +390,8 @@ export function createAppState() {
         mat4.create(),
         2 * hFovY(),
         aspectRatio(),
-        store.near,
-        store.far
+        store.camera.near,
+        store.camera.far
       )
     );
     const viewProjectionMatrix = createMemo(() =>
@@ -405,10 +450,10 @@ export function createAppState() {
     const cameraMoved = () => {
       if (
         !store.reprojection.enabled ||
-        store.circleOfConfusion > 0 ||
+        store.camera.circleOfConfusion > 0 ||
         store.shadingModel !== ShadingModel.Diffuse ||
         ![ProjectionType.Perspective, ProjectionType.Orthographic].includes(
-          store.projectionType
+          store.camera.projectionType
         )
       )
         resetCounter();

@@ -17,7 +17,7 @@ export default (settings: RendererSettings) => /* wgsl */ `
     var direction = normalize(s.position - origin);
     if background { direction = s.position; }
     ${
-      settings.projectionType === ProjectionType.Orthographic
+      settings.camera.projectionType === ProjectionType.Orthographic
         ? `
     direction = normalize((viewMatrix * vec4f(0, 0, -1, 0)).xyz);
     let cameraZ = (viewInvMatrix * vec4f(s.position, 1)).z;
@@ -30,7 +30,7 @@ export default (settings: RendererSettings) => /* wgsl */ `
       if u32(dot(normal, ray.dir) < 0.0) != s.frontFace { return 0xffffffffu; }
     }
 
-    var interval = Interval(${settings.near}, ${settings.far});
+    var interval = Interval(${settings.camera.near}, ${settings.camera.far});
     for (var l = 0u; l < ${settings.gBuffer.layers}u; l++) {
       let hit = scene(ray, interval);
       if !hit.hit {
@@ -78,7 +78,7 @@ export default (settings: RendererSettings) => /* wgsl */ `
     if !${settings.reprojection.debug} {
       for (var i = 0u; i < ${settings.samplesPerBounce}u; i++) {
         ${settings.gBuffer.policy === SampleRetention.KeepFirst ? 'if count >= SAMPLE_CAPACITY { break; }' : ''}
-        let film = vec2f(pixel) + vec2f(0.5) + (random_2() - 0.5) * ${settings.jitterStrength};
+        let film = vec2f(pixel) + vec2f(0.5) + (random_2() - 0.5) * ${settings.camera.jitterStrength};
         let ray = cameraRay(film, viewMatrix);
         var hit: BVHIntersectionResult;
         let contribution = tracePath(&hit, ray);

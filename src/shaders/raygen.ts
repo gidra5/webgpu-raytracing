@@ -2,15 +2,15 @@ import type { RendererSettings } from '../store';
 import { FovOrientation, LensShape, ProjectionType } from '../store';
 
 export default (store: RendererSettings) => /* wgsl */ `
-  const cameraFovAngle = ${store.fov};
-  const cameraFovDistance = ${store.orthographicSize / 2};
+  const cameraFovAngle = ${store.camera.fov};
+  const cameraFovDistance = ${store.camera.orthographicSize / 2};
   const cameraRayZ = -1/tan(cameraFovAngle / 2);
-  const paniniDistance = ${store.paniniDistance};
-  const lensFocusDistance = ${store.focusDistance};
-  const circleOfConfusionRadius = ${store.circleOfConfusion};
-  const projectionType = ${store.projectionType};
-  const verticalCompression = ${store.verticalCompression};
-  const fovOrientation = ${store.fovOrientation};
+  const paniniDistance = ${store.camera.paniniDistance};
+  const lensFocusDistance = ${store.camera.focusDistance};
+  const circleOfConfusionRadius = ${store.camera.circleOfConfusion};
+  const projectionType = ${store.camera.projectionType};
+  const verticalCompression = ${store.camera.verticalCompression};
+  const fovOrientation = ${store.camera.fovOrientation};
 
   fn pinholeRayDirection(pixel: vec2f) -> vec3f {
     return normalize(vec3(pixel, cameraRayZ));
@@ -101,9 +101,9 @@ export default (store: RendererSettings) => /* wgsl */ `
   }
 
   fn sampleLens() -> vec2f {
-    if ${store.lensShape} == ${LensShape.Circle} {
+    if ${store.camera.lensShape} == ${LensShape.Circle} {
       return sample_incircle(random_2());
-    } else if ${store.lensShape} == ${LensShape.Square} {
+    } else if ${store.camera.lensShape} == ${LensShape.Square} {
       return sample_insquare(random_2());
     }
     return vec2f(0);
@@ -112,11 +112,11 @@ export default (store: RendererSettings) => /* wgsl */ `
   fn cameraRay(pos: vec2f, view: mat4x4f) -> Ray {
     var uv = (2. * pos - viewportf);
 
-    if ${store.fovOrientation} == ${FovOrientation.Vertical} {
+    if ${store.camera.fovOrientation} == ${FovOrientation.Vertical} {
       uv /= viewportf.y;
-    } else if ${store.fovOrientation} == ${FovOrientation.Horizontal} {
+    } else if ${store.camera.fovOrientation} == ${FovOrientation.Horizontal} {
       uv /= viewportf.x;
-    } else if ${store.fovOrientation} == ${FovOrientation.Diagonal} {
+    } else if ${store.camera.fovOrientation} == ${FovOrientation.Diagonal} {
       uv /= length(viewportf);
     }
 

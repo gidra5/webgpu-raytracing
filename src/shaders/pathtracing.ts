@@ -11,8 +11,8 @@ export default (
       var color = vec3f(0);
       var previousBSDFPDF=0.0;
       for (var bounce=0u; bounce<${store.bouncesDepth}u; bounce++) {
-        var hit = scene(ray, Interval(select(min_dist,${store.near},bounce==0u),select(f32max,${store.far},bounce==0u)));
-        if bounce==0u {for(var peel=0u;peel<layer;peel++){if !hit.hit{break;}hit=scene(ray,Interval(hit.barycentric.x+0.00001,${store.far}));}}
+        var hit = scene(ray, Interval(select(min_dist,${store.camera.near},bounce==0u),select(f32max,${store.camera.far},bounce==0u)));
+        if bounce==0u {for(var peel=0u;peel<layer;peel++){if !hit.hit{break;}hit=scene(ray,Interval(hit.barycentric.x+0.00001,${store.camera.far}));}}
         if bounce == 0u { *firstHit = hit; }
         if !hit.hit {
           if bounce==0u && ${store.skybox === SkyboxType.Exr} {color+=throughput*sampleSkyboxBackground(ray.dir);}

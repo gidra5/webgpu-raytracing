@@ -34,9 +34,9 @@ try {
   await page.getByLabel('Field of view (°)', { exact: true }).fill('75');
   await page.keyboard.press('Tab');
   const editing = await page.evaluate(() => ({
-    fov: window.rendererTest.state.store.fov,
     position: [...window.rendererTest.state.runtime.position],
     locked: !!document.pointerLockElement,
+    camera: { fov: window.rendererTest.state.store.camera.fov },
   }));
   assert.ok(Math.abs(editing.fov - (75 * Math.PI) / 180) < 1e-6);
   assert.equal(editing.locked, false);

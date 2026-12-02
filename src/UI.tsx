@@ -462,26 +462,41 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Projection',
               <>
-                {select('Projection', 'projectionType', ProjectionType)}
-                {select('Field-of-view axis', 'fovOrientation', FovOrientation)}
+                {select('Projection', 'camera.projectionType', ProjectionType)}
+                {select(
+                  'Field-of-view axis',
+                  'camera.fovOrientation',
+                  FovOrientation
+                )}
                 <Show
-                  when={store.projectionType !== ProjectionType.Orthographic}
+                  when={
+                    store.camera.projectionType !== ProjectionType.Orthographic
+                  }
                   fallback={number(
                     'Orthographic span',
-                    'orthographicSize',
+                    'camera.orthographicSize',
                     0.001,
                     10000
                   )}
                 >
-                  {number('Field of view (°)', 'fov', 1, 178, 1, 180 / Math.PI)}
+                  {number(
+                    'Field of view (°)',
+                    'camera.fov',
+                    1,
+                    178,
+                    1,
+                    180 / Math.PI
+                  )}
                 </Show>
-                {number('Near clip', 'near', 0.0001)}
-                {number('Far clip', 'far', 0.001)}
-                <Show when={store.projectionType === ProjectionType.Panini}>
-                  {number('Panini distance', 'paniniDistance', 0, 10)}
+                {number('Near clip', 'camera.near', 0.0001)}
+                {number('Far clip', 'camera.far', 0.001)}
+                <Show
+                  when={store.camera.projectionType === ProjectionType.Panini}
+                >
+                  {number('Panini distance', 'camera.paniniDistance', 0, 10)}
                   {number(
                     'Vertical compression',
-                    'verticalCompression',
+                    'camera.verticalCompression',
                     0,
                     1,
                     0.05
@@ -490,43 +505,47 @@ export default function UI(props: { actions: UIActions }) {
               </>,
               true,
               [
-                'projectionType',
-                'fov',
-                'fovOrientation',
-                'orthographicSize',
-                'near',
-                'far',
-                'paniniDistance',
-                'verticalCompression',
+                'camera.projectionType',
+                'camera.fov',
+                'camera.fovOrientation',
+                'camera.orthographicSize',
+                'camera.near',
+                'camera.far',
+                'camera.paniniDistance',
+                'camera.verticalCompression',
               ]
             )}
             {group(
               'Lens and focus',
               <>
-                {number('Aperture radius', 'circleOfConfusion', 0, 100)}
-                <Show when={store.circleOfConfusion > 0}>
-                  {number('Focus distance', 'focusDistance', 0.001)}
-                  {select('Lens shape', 'lensShape', LensShape)}
+                {number('Aperture radius', 'camera.circleOfConfusion', 0, 100)}
+                <Show when={store.camera.circleOfConfusion > 0}>
+                  {number('Focus distance', 'camera.focusDistance', 0.001)}
+                  {select('Lens shape', 'camera.lensShape', LensShape)}
                 </Show>
               </>,
               false,
-              ['circleOfConfusion', 'focusDistance', 'lensShape']
+              [
+                'camera.circleOfConfusion',
+                'camera.focusDistance',
+                'camera.lensShape',
+              ]
             )}
             {group(
               'Movement',
               <>
-                {number('Movement speed', 'speed', 0.001)}
-                {number('Run multiplier', 'runSpeed', 1, 100)}
+                {number('Movement speed', 'camera.speed', 0.001)}
+                {number('Run multiplier', 'camera.runSpeed', 1, 100)}
                 {number(
                   'Mouse sensitivity',
-                  'sensitivity',
+                  'camera.sensitivity',
                   0.0001,
                   0.1,
                   0.0001
                 )}
               </>,
               false,
-              ['speed', 'runSpeed', 'sensitivity']
+              ['camera.speed', 'camera.runSpeed', 'camera.sensitivity']
             )}
           </section>
           <section
@@ -541,7 +560,7 @@ export default function UI(props: { actions: UIActions }) {
                 {number('Resolution scale', 'resolutionScale', 0.1, 2, 0.1)}
                 {number('Bounces', 'bouncesDepth', 1, 16, 1)}
                 {number('Samples per frame', 'samplesPerBounce', 1, 16, 1)}
-                {number('Pixel jitter', 'jitterStrength', 0, 1, 0.1)}
+                {number('Pixel jitter', 'camera.jitterStrength', 0, 1, 0.1)}
                 {select('Shading model', 'shadingModel', ShadingModel)}
                 {select('Surface normals', 'normalsType', NormalsType)}
               </>,
@@ -550,7 +569,7 @@ export default function UI(props: { actions: UIActions }) {
                 'resolutionScale',
                 'bouncesDepth',
                 'samplesPerBounce',
-                'jitterStrength',
+                'camera.jitterStrength',
                 'shadingModel',
                 'normalsType',
               ]
@@ -660,11 +679,11 @@ export default function UI(props: { actions: UIActions }) {
                   disabled={
                     !store.reprojection.enabled ||
                     store.shadingModel !== ShadingModel.Diffuse ||
-                    store.circleOfConfusion > 0 ||
+                    store.camera.circleOfConfusion > 0 ||
                     ![
                       ProjectionType.Perspective,
                       ProjectionType.Orthographic,
-                    ].includes(store.projectionType)
+                    ].includes(store.camera.projectionType)
                   }
                 >
                   {number(

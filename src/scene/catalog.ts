@@ -143,10 +143,10 @@ export function sceneCamera(scene: SceneAsset, direction = [0.5, 0.25, 2.2]) {
   return {
     name: 'Overview',
     movementSpeed: Math.min(100, Math.max(0.01, radius * 0.5)),
-    focusDistance: vec3.distance(position, center),
     position: Array.from(position),
     orientation: Array.from(mat4.getRotation(quat.create(), world)),
     yfov: Math.PI / 3,
+    focusDistance: vec3.distance(position, center),
   };
 }
 export function resourcePreferences(settings: AppState['store']) {
@@ -189,16 +189,20 @@ export function settingsForScene(
     | undefined;
   return {
     ...structuredClone(defaultSettings),
-    fov: camera.yfov ?? Math.PI / 3,
-    speed: camera.movementSpeed ?? defaultSettings.speed,
-    focusDistance: camera.focusDistance ?? defaultSettings.focusDistance,
-    jitterStrength: 1,
     gBuffer: { ...defaultSettings.gBuffer, layers: 1 },
-    fovOrientation: 1,
     skybox: scene.environmentURL ? 2 : 1,
     environmentIntensity: scene.environmentIntensity ?? 1,
     exposure: preset?.exposure ?? 1,
     sunDirection: preset?.sunDirection ?? defaultSettings.sunDirection,
     ...resources,
+    camera: {
+      ...defaultSettings.camera,
+      fov: camera.yfov ?? Math.PI / 3,
+      speed: camera.movementSpeed ?? defaultSettings.camera.speed,
+      focusDistance:
+        camera.focusDistance ?? defaultSettings.camera.focusDistance,
+      jitterStrength: 1,
+      fovOrientation: 1,
+    },
   };
 }

@@ -228,9 +228,11 @@ it('reconstructs color and variance from retained observations and supports orth
       );
 
     state.setSettings({
-      projectionType: ProjectionType.Orthographic,
-      orthographicSize: 4,
       gBuffer: { samples: 3 },
+      camera: {
+        projectionType: ProjectionType.Orthographic,
+        orthographicSize: 4,
+      },
     });
     state.setCamera([0.5, 0, 0]);
     for (let i = 0; i < 3; i++) await frame();

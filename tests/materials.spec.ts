@@ -129,12 +129,12 @@ it('renders texture color, cutout visibility/shadows, normal mapping and metalli
   state.setSettings({
     skybox: SkyboxType.None,
     shadingModel: ShadingModel.MetallicRoughness,
-    jitterStrength: 0,
     tonemapping: Tonemapping.None,
     bouncesDepth: 1,
     gBuffer: { layers: 1 },
     reprojection: { enabled: false },
     randomSeed: 42,
+    camera: { jitterStrength: 0 },
   });
   const renderer = await createRenderer(canvas, state);
   const center = (frame: Awaited<ReturnType<typeof renderer.renderFrame>>) => {
@@ -262,8 +262,8 @@ it('covers partial edge tiles and preserves distant textures on large surfaces',
     tonemapping: Tonemapping.None,
     bouncesDepth: 1,
     gBuffer: { layers: 1 },
-    jitterStrength: 0,
     randomSeed: 42,
+    camera: { jitterStrength: 0 },
   });
   const renderer = await createRenderer(canvas, state);
   const model = triangle(-100);

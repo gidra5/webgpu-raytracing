@@ -56,7 +56,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(tab('Camera').getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(tab('Camera'));
     expect(host.textContent).not.toContain('Panini distance');
-    appState.setSettings({ projectionType: ProjectionType.Panini });
+    appState.setSettings({ camera: { projectionType: ProjectionType.Panini } });
     expect(input('Panini distance')).toBeTruthy();
     edit('Aperture radius', '0.1');
     expect(input('Focus distance')).toBeTruthy();

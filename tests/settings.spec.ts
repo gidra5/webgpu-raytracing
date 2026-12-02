@@ -11,7 +11,7 @@ describe('settings changes', () => {
       'finite'
     );
     expect(() =>
-      normalizeSettings(defaultSettings, { near: 10, far: 1 })
+      normalizeSettings(defaultSettings, { camera: { near: 10, far: 1 } })
     ).toThrow('Near');
     expect(
       normalizeSettings(defaultSettings, {
@@ -28,7 +28,7 @@ describe('settings changes', () => {
     state.setSettings({ exposure: 2 });
     expect(state.store.gBuffer).toBe(buffers);
     expect(state.runtime.counter).toBe(12);
-    state.setSettings({ speed: 4 });
+    state.setSettings({ camera: { speed: 4 } });
     expect(state.runtime.counter).toBe(12);
     const revision = state.runtime.historyRevision;
     state.setSettings({ historyBudgetMiB: 8192 });

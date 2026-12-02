@@ -1033,10 +1033,10 @@ function createFramePipeline(
     const motion = !mat4.exactEquals(view, prevView());
     const canReproject =
       store.reprojection.enabled &&
-      store.circleOfConfusion === 0 &&
+      store.camera.circleOfConfusion === 0 &&
       store.shadingModel === ShadingModel.Diffuse &&
       [ProjectionType.Perspective, ProjectionType.Orthographic].includes(
-        store.projectionType
+        store.camera.projectionType
       );
     if (motion && !canReproject && runtime.counter > 0) state.resetCounter();
     const transportHistory = runtime.counter > 0;

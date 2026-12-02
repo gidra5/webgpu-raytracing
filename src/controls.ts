@@ -47,8 +47,8 @@ export function createControls(
       pose.position,
       d,
       dt *
-        state.store.speed *
-        (keys.has('ShiftLeft') ? state.store.runSpeed : 1)
+        state.store.camera.speed *
+        (keys.has('ShiftLeft') ? state.store.camera.runSpeed : 1)
     );
   };
   const abort = new AbortController();
@@ -143,11 +143,11 @@ export function createControls(
         quat.setAxisAngle(
           quat.create(),
           [0, 1, 0],
-          -e.movementX * state.store.sensitivity
+          -e.movementX * state.store.camera.sensitivity
         ),
         q
       );
-      quat.rotateX(q, q, -e.movementY * state.store.sensitivity);
+      quat.rotateX(q, q, -e.movementY * state.store.camera.sensitivity);
       quat.normalize(q, q);
     },
     options
