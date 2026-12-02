@@ -1,10 +1,10 @@
 # WebGPU ray tracing with Solid
 
-A custom WebGPU path tracer with layered visibility, retained sample histories, precise temporal reprojection, glTF scenes, CPU animation, and a compact Solid 1.x settings panel. The default reference room is based on the project's August 2025 recording. Research notes and recordings remain under `research/`.
+A custom WebGPU path tracer with layered visibility, retained sample histories, retained-position reprojection, glTF scenes, CPU animation, and a compact Solid 1.x settings panel. The default reference room is based on the project's August 2025 recording. Research notes and recordings remain under `research/`.
 
 ## Run
 
-Use Node 22 or later, npm, and a browser/GPU with WebGPU and `float32-blendable` support. Missing capabilities are reported in the panel. GPU timestamps are optional.
+Use Node 22 or later, npm, and a browser/GPU with WebGPU support. Missing capabilities are reported in the panel. GPU timestamps are optional.
 
 ```sh
 npm ci
@@ -15,6 +15,14 @@ Open `http://localhost:3000/webgpu-raytracing/`. Click the canvas to capture the
 
 The panel has Scene, Camera, Render, and Debug tabs. Native disclosures keep advanced controls compact. Section resets use the selected scene's defaults. Numeric edits commit on change/blur; BVH settings use an explicit Apply button. Pause animation to accumulate a stationary image. Lower resolution scale for expensive scenes or playback.
 
+All G-buffer allocation settings live in **Render → Sample history**. **Render → GPU memory** shows allocation categories and usage against actual device limits. The renderer requests the high-performance adapter and its highest supported limits; manual texture/history budgets are removed. Total available VRAM is not exposed by WebGPU. [GPU memory reporting](docs/gpu-memory.md) explains the accounting. **Render → GI accumulation** contains Bounces and Samples per frame, including when shared GI is disabled. **Quality and sampling → Pixel rendering probability** independently decides which pixels trace or refine each frame. Skipped pixels still reproject and reconstruct retained samples; zero runs reprojection only, so newly exposed pixels stay empty until sampling resumes.
+
+**Render → Sample transport (experimental)** adds score-guided, deterministic, and Metropolis sample movement, transported lighting predictions, residual verification, and shared diffuse GI. Start at half resolution: its richer records use more memory. [Sample transport](docs/sample-transport.md) explains update rules, correctness modes, retained-layer versus full-scene targets, diagnostics, and limitations.
+
+The separate **GI accumulation** disclosure works with movement Off on the original path tracer. Progressive cached gathering propagates indirect lighting across frames even at one bounce; disable it for independent finite-depth path references and pair preconditioning. Both modes retain a bounded visibility cache, intermediate-hit admission, and per-point step schedules. [GI accumulation](docs/gi-accumulation.md) describes controls, sampling, memory, and reconstruction/convergence limits.
+
+**Coherent GI rays** improves traversal by sharing randomized directions among nearby pixels. Large scene presets enable it; the reference room uses independent directions to avoid structured noise. It changes sampling correlation, preserves per-pixel PDFs and history, and can be toggled in the GI section. [GI performance](docs/gi-performance.md) documents matched benchmarks and remaining costs.
+
 The small reference scene is bundled. To add downloaded scenes:
 
 ```sh
@@ -22,7 +30,7 @@ npm run assets:fetch -- all
 npm run assets:prepare -- all
 ```
 
-This reuses the existing Bistro and Emerald archives when present. Preparation can take several minutes and substantial disk space. See [scene preparation, sources, and deployment](docs/assets.md) for individual IDs, pinned tools, attribution, source/preview profiles, texture budgets, and the Windows DDS conversion requirement. Source geometry is the default; select Reduced preview explicitly for a smaller scene. Texture quality has a separate Apply action in the Render tab.
+This reuses the existing Bistro and Emerald archives when present. Preparation can take several minutes and substantial disk space. See [scene preparation, sources, and deployment](docs/assets.md) for individual IDs, pinned tools, attribution, source/preview profiles, prepared texture resolution, and the Windows DDS conversion requirement. Source geometry is the default; select Reduced preview explicitly for a smaller scene. Material textures are grouped by size and retain prepared source detail within device limits.
 
 ## Checks and captures
 
@@ -33,6 +41,7 @@ npm run typecheck
 npm run build
 npm run test -- --run
 npm run verify:app
+npm run benchmark:gi
 npm run assets:verify -- reference sponza fox
 npm run capture -- reference
 npm run capture -- reference --motion
@@ -41,6 +50,8 @@ npm run capture -- reference --motion
 Tests use Playwright with installed Google Chrome in headless mode. Install Chrome if needed with `npx playwright install chrome`. `CHROME_CHANNEL` can select another installed Playwright browser channel. GPU tests require a usable WebGPU adapter; a browser launch alone does not establish GPU support. `npm run test:unit` runs the logic/UI subset without GPU initialization. `verify:app` checks the actual panel at desktop/narrow sizes and playback of all three animated examples; prepare those assets first.
 
 Captures use a fixed resolution, camera, seed, and rendered frame count. Retained capacity N is independent of frame count and is set through `CAPTURE_SETTINGS` or the UI. `--motion` additionally captures scripted camera movement. Set `CAPTURE_WIDTH`, `CAPTURE_HEIGHT`, `CAPTURE_FRAMES`, `CAPTURE_OUTPUT`, `CAPTURE_PROFILE` (`full` or `preview`), `CAPTURE_SETTINGS` (a settings JSON object), or `RENDERER_URL` to override the defaults. Captures start an isolated development server automatically. Results, timings, and images are written under `.cache/captures`. [Validation notes](docs/validation.md) describe the checks, available GPU, measurements, and remaining approximations.
+
+Captures use full pixel coverage unless `CAPTURE_SETTINGS.pixelRenderProbability` explicitly overrides it, independently of interactive startup preferences.
 
 Prettier is configured for source, tests, scripts, and docs. The recommended VS Code extension and format-on-save settings are checked in under `.vscode/`. Generated/downloaded assets, recordings, and research notes are excluded from bulk formatting. Use npm and `package-lock.json` for dependency changes.
 
@@ -54,8 +65,7 @@ Prettier is configured for source, tests, scripts, and docs. The recommended VS 
 | `src/render.ts`            | Renderer lifecycle, pass setup, readable frame orchestration, atomic scene replacement                            |
 | `src/gpu.ts`               | Device creation, tracked resource ownership, bindings/pipeline helpers, timestamps                                |
 | `src/scene/`               | Catalog, reference preset, independent glTF loading, texture uploads, CPU deformation, mesh/instance acceleration |
-| `src/shaders/`             | WGSL functions for materials, lighting, traversal, precision, sample retention, reprojection, and reconstruction  |
-| `src/depthPeeling/`        | Layered raster visibility shaders                                                                                 |
+| `src/shaders/`             | WGSL functions for materials, lighting, traversal, sample retention, reprojection, and reconstruction             |
 | `scripts/`                 | Reproducible acquisition/conversion, asset serving, captures, end-to-end verification                             |
 | `tests/`                   | GPU fixtures, independent references, animation/settings/UI checks                                                |
 | `research/`                | Preserved experiments, notes, and reference recordings                                                            |
@@ -65,7 +75,12 @@ Prettier is configured for source, tests, scripts, and docs. The recommended VS 
 ```ts
 const renderer = await createRenderer(canvas);
 await renderer.loadScene(scene);
-renderer.setSettings({ exposure: 1, bouncesDepth: 4 });
+renderer.setSettings({
+  exposure: 1,
+  camera: { fov: Math.PI / 2 },
+  gi: { bouncesDepth: 4, samplesPerBounce: 1 },
+  pixelRenderProbability: 1,
+});
 renderer.resize();
 await renderer.renderFrame(time);
 await renderer.dispose();
@@ -73,7 +88,9 @@ await renderer.dispose();
 
 Device creation and DOM access happen explicitly during application startup, not during module imports. A renderer owns its GPU allocations; each scene owns its upload layout, resources, and reactive scope. Replacement, resize, and disposal destroy obsolete allocations. Rendering and scene mutations are serialized so an in-flight readback is not destroyed by a switch.
 
-Each frame evaluates animation, updates affected geometry/normals and bounds, forward-projects retained sample records, validates visibility/depth layers, traces fresh paths, and reconstructs color before tone mapping/presentation. [Sample history](docs/sample-history.md) documents configurable per-pixel/layer capacity, oldest/first/reservoir retention policies, variance diagnostics, and memory costs. Diffuse shading is the default for cross-view reuse; metallic/roughness shading remains available with history resets on movement. The Depth bins diagnostic additionally projects raster vertices and performs material-aware depth peeling. Ordinary rendering does not allocate that raster intermediate. Display-only changes preserve records; geometry/lighting changes and explicit camera resets clear them.
+Each frame evaluates animation, updates affected geometry/normals and bounds, forward-projects retained sample records, validates visibility/depth layers, traces fresh paths, and reconstructs color before tone mapping/presentation. [Sample history](docs/sample-history.md) documents configurable per-pixel/layer capacity, oldest/first/reservoir retention policies, variance diagnostics, and memory costs. Diffuse shading is the default for cross-view reuse; metallic/roughness shading remains available with history resets on movement. Display-only changes preserve records; geometry/lighting changes and explicit camera resets clear them.
+
+Diffuse sample reprojection supports perspective, orthographic, fisheye, and Panini cameras, including aperture sampling. Lens records retain their original aperture coordinates. Projection uses native WGSL `f32` vectors and matrices. Camera settings are grouped under `camera`; path depth and samples per frame are `gi.bouncesDepth` and `gi.samplesPerBounce`. Older flat capture JSON is migrated at the settings boundary. Changing samples per frame or pixel rendering probability preserves history; changing projection/lens settings clears incompatible history. The separate transport experiment retains its pinhole perspective/orthographic restriction.
 
 Mesh BLAS data is shared by instances and static topology is cached in a separate, checksummed binary sidecar during preparation. Scene downloads are checked against prepared-file hashes. Instance transforms carry world/inverse matrices; local ray directions keep their original length so intersection distances remain world-space distances. Animation refits stable mesh/TLAS topology instead of rebuilding static geometry.
 
