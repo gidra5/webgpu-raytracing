@@ -12,8 +12,76 @@ import {
   ProjectionType,
   BlitView,
   FovOrientation,
+  SamplingMethod,
 } from '../src/store';
 import { createFace, type Model } from '../src/scene/geometry';
+
+it('owns only the selected sampling atlas and preserves sampling time across history resets and resize', async () => {
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'width:16px;height:16px';
+  document.body.append(canvas);
+  const state = createAppState();
+  state.setSettings({
+    randomSeed: 42,
+    sampling: { method: SamplingMethod.FAST },
+    gi: { enabled: false, bouncesDepth: 1 },
+    gBuffer: { layers: 1, samples: 4 },
+    camera: { jitterStrength: 1 },
+  });
+  const renderer = await createRenderer(canvas, state);
+  const frame = () => renderer.renderFrame(performance.now());
+  const atlasLabels = () =>
+    renderer.memoryReport.resources
+      .filter((r) => r.category === 'sampling')
+      .map((r) => r.label);
+  try {
+    await renderer.loadScene({
+      name: 'Sampling lifecycle',
+      models: [quad(-2)],
+      materials: [
+        {
+          name: 'Light',
+          color: vec3.create(),
+          emission: vec3.fromValues(1, 1, 1),
+        },
+      ],
+    });
+    state.setCamera([0, 0, 0]);
+    await frame();
+    expect(state.runtime.sampling.active).toBe(SamplingMethod.FAST);
+    const original = (await renderer.inspectSamples(8, 8)).samples;
+    await frame();
+    expect(state.runtime.sampling.frame).toBe(1);
+    state.resetCounter();
+    await frame();
+    expect(state.runtime.sampling.frame).toBe(2);
+    canvas.style.width = '20px';
+    renderer.resize();
+    await frame();
+    expect(state.runtime.sampling.frame).toBe(3);
+    canvas.style.width = '16px';
+    renderer.resize();
+    await renderer.restartSampling();
+    await frame();
+    expect(state.runtime.sampling.frame).toBe(0);
+    expect((await renderer.inspectSamples(8, 8)).samples).toEqual(original);
+    state.setSettings({ sampling: { method: SamplingMethod.STBN } });
+    await frame();
+    expect(state.runtime.sampling.frame).toBe(0);
+    expect(state.runtime.sampling.active).toBe(SamplingMethod.STBN);
+    expect(atlasLabels().some((s) => s.startsWith('STBN '))).toBe(true);
+    expect(atlasLabels().some((s) => s.startsWith('FAST '))).toBe(false);
+    state.setSettings({ sampling: { method: SamplingMethod.WhiteNoise } });
+    await frame();
+    expect(atlasLabels()).toHaveLength(2); // Small placeholder and Sobol/parameter uniform.
+    expect(state.runtime.error).toBe('');
+  } finally {
+    await renderer.dispose();
+    state.disposeState();
+    canvas.remove();
+  }
+}, 60000);
+
 function quad(
   z: number,
   left = -10,

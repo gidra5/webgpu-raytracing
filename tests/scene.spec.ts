@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { Document, WebIO } from '@gltf-transform/core';
 import { encodeAcceleration } from '../src/scene/accelerationCache';
 import { MESH_BVH_BUILDER } from '../src/bv';
-import { defaultSettings } from '../src/store';
+import { defaultSettings, SamplingMethod } from '../src/store';
 import { resourcePreferences, settingsForScene } from '../src/scene/catalog';
 import { mat4, vec3 } from 'gl-matrix';
 import { sceneFromDocument, loadGLTF } from '../src/scene/gltf';
@@ -17,6 +17,7 @@ it('selects scene coherence defaults while preserving the other GI preferences',
   const scene = sceneFromDocument(document().doc);
   const resources = resourcePreferences({
     ...structuredClone(defaultSettings),
+    sampling: { method: SamplingMethod.STBN, giBlueNoiseBase: false },
     gi: {
       ...defaultSettings.gi,
       enabled: true,
@@ -30,6 +31,7 @@ it('selects scene coherence defaults while preserving the other GI preferences',
     cameras: [{ name: 'Test', position: [0, 0, 3], orientation: [0, 0, 0, 1] }],
   };
   const selected = settingsForScene(large, 'sponza', resources);
+  expect(selected.sampling.method).toBe(SamplingMethod.STBN);
   expect(selected.gi).toMatchObject({
     enabled: true,
     bouncesDepth: 3,

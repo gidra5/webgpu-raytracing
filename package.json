@@ -21,6 +21,10 @@
     "capture": "node scripts/capture.mjs",
     "benchmark:transport": "node scripts/benchmark-transport.mjs",
     "benchmark:gi": "node scripts/benchmark-gi.mjs",
+    "benchmark:sampling": "node scripts/benchmark-sampling.mjs",
+    "sampling:prepare": "node scripts/sampling-assets.mjs",
+    "sampling:verify": "node scripts/sampling-assets.mjs --verify",
+    "sampling:analyze": "tsx scripts/sampling-analyze.mjs",
     "assets:verify": "node scripts/verify-scenes.mjs",
     "verify:app": "node scripts/verify-app.mjs",
     "test:unit": "vitest --run tests/animation.spec.ts tests/scene.spec.ts tests/settings.spec.ts tests/ui.spec.tsx tests/environment.spec.ts"

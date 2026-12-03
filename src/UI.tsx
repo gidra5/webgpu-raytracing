@@ -6,6 +6,7 @@ import {
   LensShape,
   NormalsType,
   Tonemapping,
+  SamplingMethod,
   ReconstructionFilter,
   reconstructionParameters,
   SkyboxType,
@@ -23,8 +24,10 @@ import {
 import type { SceneCamera } from './scene/gltf';
 import './ui.css';
 import MemoryReport from './MemoryReport';
+import { samplingNotices } from './sampling/notices';
 import { sampleHistoryLayout, guideTileCount } from './shaders/sampleHistory';
 export type UIActions = {
+  restartSampling?: () => Promise<void>;
   inspectTransport?: () => Promise<unknown>;
   inspectGI?: () => Promise<unknown>;
   selectScene: (id: string, profile?: 'full' | 'preview') => Promise<void>;
@@ -182,13 +185,17 @@ export default function UI(props: { actions: UIActions }) {
         >
           {([k, v]) => (
             <option value={v}>
-              {k === 'ASVGF'
-                ? 'A-SVGF'
-                : k === 'Atrous'
-                  ? 'À-trous'
-                  : k === 'Exr'
-                    ? 'HDR environment'
-                    : k.replace(/([a-z])([A-Z])/g, '$1 $2')}
+              {k === 'RSequence'
+                ? 'R sequence (Roberts)'
+                : k === 'Sobol'
+                  ? 'Scrambled Sobol'
+                  : k === 'ASVGF'
+                    ? 'A-SVGF'
+                    : k === 'Atrous'
+                      ? 'À-trous'
+                      : k === 'Exr'
+                        ? 'HDR environment'
+                        : k.replace(/([a-z])([A-Z])/g, '$1 $2')}
             </option>
           )}
         </For>
@@ -628,6 +635,47 @@ export default function UI(props: { actions: UIActions }) {
                 {number('Pixel jitter', 'camera.jitterStrength', 0, 1, 0.1)}
                 {select('Shading model', 'shadingModel', ShadingModel)}
                 {select('Surface normals', 'normalsType', NormalsType)}
+                {select('Sampling pattern', 'sampling.method', SamplingMethod)}
+                <details>
+                  <summary>Sampling sources and licenses</summary>
+                  <ul>
+                    <For each={samplingNotices}>
+                      {(notice) => (
+                        <li>
+                          <a
+                            href={notice.source}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {notice.name}
+                          </a>{' '}
+                          ·{' '}
+                          <a
+                            href={notice.license}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            License
+                          </a>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </details>
+                <Show when={props.actions.restartSampling}>
+                  <button
+                    onClick={() => void props.actions.restartSampling?.()}
+                  >
+                    Restart sampling sequence
+                  </button>
+                </Show>
+                <p class="hint">
+                  {runtime.sampling.active === SamplingMethod.FAST ||
+                  runtime.sampling.active === SamplingMethod.STBN
+                    ? `${runtime.sampling.profile || 'Loading prepared masks'} · 8-bit source data`
+                    : 'Indexed samples with separate dimensions for camera and lighting.'}
+                  {runtime.sampling.fallback && ` ${runtime.sampling.fallback}`}
+                </p>
               </>,
               false,
               [
@@ -636,6 +684,7 @@ export default function UI(props: { actions: UIActions }) {
                 'camera.jitterStrength',
                 'shadingModel',
                 'normalsType',
+                'sampling.method',
               ]
             )}
             {group(

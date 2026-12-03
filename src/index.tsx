@@ -141,6 +141,9 @@ function App() {
       actions={{
         inspectTransport: async () => renderer?.inspectTransport(),
         inspectGI: async () => renderer?.inspectGI(),
+        restartSampling: async () => {
+          await renderer?.restartSampling();
+        },
         selectScene,
         quality,
         setQuality: async (profile) => {

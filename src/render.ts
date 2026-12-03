@@ -26,6 +26,8 @@ import {
   onCleanup,
 } from 'solid-js';
 import rng from './shaders/rng';
+import { samplingModule } from './shaders/sampling';
+import { createSamplingResources } from './sampling/resources';
 import tonemapping from './shaders/tonemapping';
 import { loadSkybox } from './scene/environment';
 import { createSceneUploader } from './scene/upload';
@@ -252,6 +254,7 @@ function createFramePipeline(
     viewProjectionMatrix,
     viewInvMatrix,
   } = state;
+  const sampling = createSamplingResources(gpu, state);
   let frameTiles:
     | (() => {
         buffer: GPUBuffer;
@@ -995,6 +998,9 @@ function createFramePipeline(
     ${x.bindVarBuffer('read-only-storage', 'bvh:array<BoundingVolume>', bvhBuffer)}
     ${x.bindVarBuffer('read-only-storage', 'bvhFaces:array<u32>', bvhFacesBuffer)}
     ${x.bindVarBuffer('uniform', 'seed:u32', seedUniformBuffer)}
+    ${x.bindVarBuffer('uniform', 'sampling:SamplingParameters', sampling.uniform)}
+    ${x.bindTexture('samplingMasks', 'uint', sampling.texture(), true)}
+    ${samplingModule(sampling.method())}
     ${sceneGPU.materialTextures.map((texture, i) => x.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
     ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
     ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
@@ -1013,9 +1019,9 @@ function createFramePipeline(
     ${rayIntersect}
     ${scene()}
     ${face(store)}
-    ${materialModule(sceneGPU.materialTextures.length)}
-    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount)}
-    ${raygen(store)}
+    ${materialModule(sceneGPU.materialTextures.length, true)}
+    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true)}
+    ${raygen(store, true)}
     ${reproject(store)}
     ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
     ${utils}
@@ -1301,6 +1307,7 @@ function createFramePipeline(
   ): Promise<CapturedFrame | void> {
     setEnabled(true);
     await environmentPromise;
+    await sampling.ready();
     if (disposed || !gpu.isCurrent) return;
     const view = viewMatrix();
     const motion = !mat4.exactEquals(view, prevView());
@@ -1308,11 +1315,12 @@ function createFramePipeline(
       store.reprojection.enabled && store.shadingModel === ShadingModel.Diffuse;
     if (motion && !canReproject && runtime.counter > 0) state.resetCounter();
     const transportHistory = runtime.counter > 0;
+    sampling.update();
     writeUint32Buffer(
       seedUniformBuffer,
-      store.randomSeed
-        ? (store.randomSeed + Math.imul(runtime.counter, 747796405)) >>> 0
-        : Math.random() * 0xffffffff
+      (sampling.clock.resolvedSeed +
+        Math.imul(sampling.clock.frame, 747796405)) >>>
+        0
     );
     const tiles = frameTiles();
     const tileFloats = new Float32Array(tiles.data.buffer);
@@ -1708,6 +1716,7 @@ function createFramePipeline(
     setRenderJSTime(performance.now() - now);
     setPrevView(view);
     lastHistory = submittedHistory;
+    sampling.clock.advance(store.gi.samplesPerBounce);
     lastNeighborHistory = usesGINeighbors(store) ? submittedHistory : undefined;
     if (readback) {
       try {
@@ -2129,9 +2138,14 @@ function createFramePipeline(
           Math.max(1, samples.length),
       };
     },
+    restartSampling: () => {
+      sampling.clock.restart();
+      state.resetCounter();
+    },
     whenReady: async () => {
       setEnabled(true);
       await environmentPromise;
+      await sampling.ready();
       if (environmentFailure) throw environmentFailure;
     },
   };
@@ -2185,6 +2199,7 @@ export async function createRenderer(
         resize: () => void;
         captureLinear: (layer?: number) => Promise<CapturedLinearFrame>;
         whenReady: () => Promise<void>;
+        restartSampling: () => void;
         inspectTransport: () => Promise<TransportMetrics | null>;
         inspectGI: () => Promise<GIMetrics | null>;
         inspectSamples: (
@@ -2377,6 +2392,7 @@ export async function createRenderer(
       schedule(async () => {
         await active?.whenReady();
       }),
+    restartSampling: () => schedule(async () => active?.restartSampling()),
     resize() {
       void schedule(async () => {
         try {

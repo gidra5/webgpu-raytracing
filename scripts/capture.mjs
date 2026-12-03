@@ -80,6 +80,7 @@ try {
         memoryBytes: renderer.memoryBytes,
         memory: renderer.memoryReport,
         requestedLimits: renderer.debugGPU?.requestedLimits,
+        sampling: JSON.parse(JSON.stringify(state.runtime.sampling)),
         frameMs,
         medianFrameMs: frameMs.slice(2).sort((a, b) => a - b)[
           Math.floor((frames - 2) / 2)

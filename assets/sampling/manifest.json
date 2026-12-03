@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "packs": {
+    "fast": {
+      "width": 128,
+      "height": 128,
+      "depth": 32,
+      "banks": [
+        "uniformScalar",
+        "uniformPair",
+        "cosineHemisphere",
+        "lensDisk"
+      ],
+      "encoding": "rgba8uint",
+      "sourcePrecision": 8,
+      "revision": "2cf53e4bb510d07511fe63a312556d2a2e108c70",
+      "sourceSha256": "35fe2ce496a837186931acc5afedcdf53ef22d1aaf6d01ad1dcd416c5ff68cea",
+      "sha256": "f6332a1b772d9a62d8ec29cf0d9f4db5086d956ae75e1a92a9e2acdb37e1ac38",
+      "rawSha256": "bc8781d6cc1180422851427065bd6f20bd6dc4c9d06ef1b90bcdfe798b877fe3",
+      "profile": "Gaussian sigma 1 / EMA alpha=0.1 beta=0.1 / separate 0.5; IS-FAST UniformCircle lens",
+      "patterns": [
+        "noise/real/temporal/exp/real_uniform_gauss1_0_exp0101_separate05",
+        "noise/vector2/temporal/exp/vector2_uniform_gauss1_0_exp0101_separate05",
+        "noise/sphere/exp/sphere_coshemi_gauss1_0_exp0101_separate05"
+      ],
+      "lensSource": {
+        "revision": "1ed845ecaf0857ce26c296c11763f0a51994a91d",
+        "distribution": "UniformCircle",
+        "sha256": [
+          "bd7d4649ec3c0af50e98ac5b40910a8373840d915088cfe6ddd9e6a416f1494a",
+          "f250970445120580cda78acf5f4bf4921193a8430597c6500cd68d01f238d6e5",
+          "6a96ca0f1e355bd63c4922b3037bdac4d6804894c89c4243e3ac94182234a40c",
+          "e796254f7fcd4bdccc6daa6bb9caf619e789462d25115fbead5cc5716bda77f3",
+          "3082c8395f10d1552a8d7516f82eaf0ad20077a87e49f6a3fff792ae4d7ea0ab",
+          "5b53b1dd2d684bb8c7ab02eb6aacd6fd8fde0c39d0e55c68dc700a7e3a1837b1",
+          "ae3c8fc7eb7478bad526556c2e84614309e8a682c7475f899df86a7dad0a7361",
+          "c6c9f08f80d353508240df4d9f91ed9802f7fd5b6d500e62c8b7391b8d569749",
+          "c147b219d6a59c97c3ea94770e85e53967acdae82a49f4ed2757b1355dd55908",
+          "53fbf2ec532996e937adf81e941bbe7f72c3fdf8891575bbf93c1fff4b9db604",
+          "5a1aea179edb2b85f7d102086500ab06c1bf29610c7d76b2b0ee7ece8ed3ec39",
+          "aa0b84758a865b4c4d1b3fb2c02518d43808ba43badd3f6eb63a3cc5003730c7",
+          "5ce7b4b21bd4078d6fe888c34d9c553e70841e37b11cf69e5cb7b61383f6cd51",
+          "74f33aca430d8ed7a7a3f4d4771dd057d9cc05973d9c795b67b1af9ac205415d",
+          "bccd20bdc82d4e5192263b5dc61939c0ed41c2091d92255be59926ef8128e766",
+          "7b6dd3fb567c5e6fbaf441889032c6789de06f22da20886ab2a8834625d74a14",
+          "0c94fd13ce70ed7237cee1c8bb86058da00399dd70a750975faca64c2068f252",
+          "935316d5080dc82bd852ad5ad759a3a12f721149460c981edf32ad61b07aa5b6",
+          "53ca778c509a9c78c76da1a371e1394e1eda18f32cc051901fa99c7fd2038eaa",
+          "936ad2ac2a7aff5bc6a81cb9ba545fd766a14bc993b81c8667880004b3f9fe1b",
+          "9a0e3329b229a42b118f39e03f3b674de5fa83ee4de2fbd5e977e36e3f99ee13",
+          "06b06eb266218d8fa4491be598f4dff8a5534ccd118cd188e16bdf791a728cdc",
+          "aea2262590471bb4f3c866eb6fad5ece79977e50a077f853182b2745807dfc49",
+          "83583ad44934c3fe4b79554dbbb7e6a21765afda5bce50ea5981ee927435b246",
+          "e166df46ed8abb7e7abcc88bc483e62c4e16d8c1bb48ee4808a54a3e6c87991c",
+          "09f0f678c20bb59c16121e329685b03bf827bc1debc534bec869767e6031963d",
+          "1a72e47cb4e9056e388c86f5af433333d9a353e992772090689781477a4f67f0",
+          "eaee45884300dcca7a5c4e0cc50388cb07f5619c3cc58926fea637582683cecc",
+          "77a0914d3c90cbc1e80e4aab71f4b5d7b9413596715873b0274d2c074eefe835",
+          "6a247cbc602080a4e3861cdc7844a669556e9b1f66165a31fbefe55f45086b68",
+          "eac1ce0ca7381d96c4ab3aaca636ce87b3de6dd65932041f81fe7bc8da7177ca",
+          "220d000ff199de4067e0693681f479dfafc274c4b0552e29474aa0fb9bb72f0f"
+        ]
+      }
+    },
+    "stbn": {
+      "width": 128,
+      "height": 128,
+      "depth": 64,
+      "banks": [
+        "uniformScalar",
+        "uniformPair",
+        "cosineHemisphere",
+        "lensDisk"
+      ],
+      "encoding": "rgba8uint",
+      "sourcePrecision": 8,
+      "revision": "48b2839e4d8b7f0202ac72c6b0ae720d235a5b8b",
+      "sourceSha256": "f262aaa79704b913ad1ac22b11674931c5c16a788688f8ce49ec43d59eb5c747",
+      "sha256": "5c59e93288454f108b92f26e74af1e951432f84f5048fa7abeed07ee07661a7c",
+      "rawSha256": "7e4edad90285f2c67b9ff53f7b25d973cb3545367fa361c9def55745a9ff0f90",
+      "profile": "Published spatiotemporal blue noise",
+      "patterns": [
+        "STBN/stbn_scalar_2Dx1Dx1D_128x128x64x1",
+        "STBN/stbn_vec2_2Dx1D_128x128x64",
+        "STBN/stbn_unitvec3_cosine_2Dx1D_128x128x64"
+      ],
+      "lensSource": {
+        "distribution": "Cosine hemisphere XY"
+      }
+    }
+  },
+  "sobol": {
+    "revision": "20e41fd83789f12550e2c31b2047898c9e20e46c",
+    "sourceSha256": "98be104d68f0a90b4043e457b4288d7fb5b3650aae4ec60d72edc07a8435fef6",
+    "dimensions": 256,
+    "bits": 32
+  }
+}

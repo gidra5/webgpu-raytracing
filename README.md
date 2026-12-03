@@ -55,6 +55,8 @@ Captures use a fixed resolution, camera, seed, and rendered frame count. Retaine
 
 Captures use full pixel coverage unless `CAPTURE_SETTINGS.pixelRenderProbability` explicitly overrides it, independently of interactive startup preferences.
 
+Render → Quality and sampling selects prepared FAST/importance-sampled FAST, STBN, stratified, scrambled Sobol, Roberts R-sequences, or white-noise sampling. [Sampling](docs/sampling.md) describes domains, reproducible epochs, asset preparation, memory, and the coherent-GI comparison commands. Patterns are prepared offline; there is no runtime noise optimizer. `npm run sampling:verify` checks the bundled packs.
+
 Prettier is configured for source, tests, scripts, and docs. The recommended VS Code extension and format-on-save settings are checked in under `.vscode/`. Generated/downloaded assets, recordings, and research notes are excluded from bulk formatting. Use npm and `package-lock.json` for dependency changes.
 
 ## Code map

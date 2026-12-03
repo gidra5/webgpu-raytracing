@@ -152,6 +152,7 @@ export function resourcePreferences(settings: AppState['store']) {
   return {
     gi: { ...settings.gi },
     transport: { ...settings.transport },
+    sampling: { ...settings.sampling },
     resolutionScale: settings.resolutionScale,
   };
 }

@@ -1,8 +1,10 @@
+import { SampleDimension } from '../sampling/types';
 export default (
   materialCount: number,
   lightCount: number,
   emitterOffset: number,
-  emitterCount: number
+  emitterCount: number,
+  indexed = false
 ) => /* wgsl */ `
   fn emitterIdentity(choice:f32)->u32 {
     var low=0u;var high=${emitterCount}u;
@@ -48,7 +50,7 @@ export default (
   }
   fn directRadiance(surface:Surface,point:vec3f,view:vec3f)->vec3f {
     var color=punctualRadiance(surface,point,view,true);
-    if ${emitterCount}u>0u {let choice=random_1();let uv=random_2();color+=emitterRadiance(surface,point,view,vec3f(choice,uv),true);}
+    if ${emitterCount}u>0u {let choice=${indexed ? `independent1D(${SampleDimension.LightChoice}u)` : 'random_1()'};let uv=${indexed ? `sample2D(${SampleDimension.LightPoint}u)` : 'random_2()'};color+=emitterRadiance(surface,point,view,vec3f(choice,uv),true);}
     return color;
   }
 `;

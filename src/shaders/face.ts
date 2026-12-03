@@ -2,23 +2,6 @@ import type { RendererSettings } from '../store';
 import { NormalsType } from '../store';
 
 export default (store: RendererSettings) => /* wgsl */ `
-  struct FaceSample {
-    inv_pdf: f32,
-    point: vec3f,
-    normal: vec3f,
-    texture: vec2f,
-    uv: vec2f,
-    materialIdx: u32,
-  }
-
-  fn sampleFace(face: Face) -> FaceSample {
-    let uv = sample_intriangle(random_2());
-    let point = facePointOffset(face, uv);
-    let normal = faceNormal(face, uv);
-    let texture = faceTexture(face, uv);
-    return FaceSample(face.area, point, normal, texture, uv, face.materialIdx);
-  }
-
   fn faceVertex(face: Face, i: u32) -> vec3f {
     if i==0u{return face.p0;}
     return face.p0+select(face.e1,face.e2,i==2u);

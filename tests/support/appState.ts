@@ -3,12 +3,14 @@ import {
   defaultSettings,
   SampleRetention,
   TransportMethod,
+  SamplingMethod,
 } from '../../src/store';
 /** Fixtures declare their baseline independently of interactive app defaults. */
 export const testSettings = {
   ...structuredClone(defaultSettings),
   resolutionScale: 1,
   pixelRenderProbability: 1,
+  sampling: { method: SamplingMethod.WhiteNoise, giBlueNoiseBase: false },
   gi: {
     ...defaultSettings.gi,
     enabled: false,

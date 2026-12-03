@@ -5,6 +5,7 @@ import {
 } from '../store';
 import giMath, { giAtomicWGSL } from './giMath';
 import giNodes from './giNodes';
+import { SamplingPass } from '../sampling/types';
 export const GI_WORKGROUP_SIZE = 8;
 export const GI_MAX_WALK = 16;
 export const usesGINeighbors = (settings: RendererSettings) =>
@@ -141,6 +142,7 @@ export default (settings: RendererSettings) => {
     if s.birth==0u||s.objectIdx==MISS_OBJECT||giPrimary(s)||s.gi.lastUpdate!=0u{return s;}
     if frame.retainedOnly!=0u||(giParameters.paused!=0u&&counter>0u&&frame.motion==0u){return s;}
     rng_state=seed^(slot*747796405u)^0x2d783b19u;
+    beginSampling(giPixel(slot),layer,${SamplingPass.GIInitialization}u,slot%SAMPLE_CAPACITY);
     let info=giSurface(s);var firstHit:BVHIntersectionResult;
     let observation=tracePathFromSurface(&firstHit,info);
     atomicAdd(&currentHistory.giMetrics[2],1u);
@@ -303,7 +305,7 @@ export default (settings: RendererSettings) => {
     let s=loadCurrentSample(root);let info=giSurface(s);
     let initial=s.contribution-info.surface.emission;
     var firstHit:BVHIntersectionResult;
-    let observation=traceGIFromSurface(&firstHit,info,id.xy+frame.offset)-info.surface.emission;
+    let observation=traceGIFromSurface(&firstHit,info,id.xy+frame.offset,root%SAMPLE_CAPACITY)-info.surface.emission;
     atomicAdd(&currentHistory.giMetrics[2],1u);
     atomicAdd(&currentHistory.giMetrics[0],transportQueries.x);atomicAdd(&currentHistory.giMetrics[1],transportQueries.y);
     if !all(abs(observation)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);return;}
@@ -319,7 +321,9 @@ export default (settings: RendererSettings) => {
     var surfaces:array<Surface,${walkCapacity}>;var steps:array<f32,${walkCapacity}>;
     var sampled:array<bool,${walkCapacity}>;
     var unique=1u;var length=1u;slots[0]=root;path[0]=0u;
+    beginSampling(pixel,layer,${SamplingPass.GIWalk}u,root%SAMPLE_CAPACITY);
     for(var edge=1u;edge<min(giParameters.walkDepth,${walkCapacity}u);edge++) {
+      sampleContext.vertex=edge;
       let sourceSlot=slots[path[edge-1u]];var next=0xffffffffu;
       if random_1()<giParameters.layerProbability{next=giConnection(sourceSlot,pixel,edge==1u);}
       if next==0xffffffffu {
@@ -340,7 +344,7 @@ export default (settings: RendererSettings) => {
       steps[k]=giAlpha(s.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent);
       if random_1()<probability&&giSlotRenders(slots[k]) {
         var firstHit:BVHIntersectionResult;
-        let observation=traceGIFromSurface(&firstHit,info,giPixel(slots[k]))-info.surface.emission;
+        let observation=traceGIFromSurface(&firstHit,info,giPixel(slots[k]),k)-info.surface.emission;
         atomicAdd(&currentHistory.giMetrics[2],1u);
         if !all(abs(observation)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}
         sampled[k]=true;

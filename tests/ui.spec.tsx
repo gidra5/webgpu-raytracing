@@ -14,6 +14,7 @@ import {
   SampleRetention,
   TransportMethod,
   TransportCorrectness,
+  SamplingMethod,
 } from '../src/store';
 it('shows allocation shares separately from real device limits without inventing total VRAM', () => {
   const host = document.createElement('div');
@@ -135,6 +136,28 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     edit('Aperture radius', '0.1');
     expect(input('Focus distance')).toBeTruthy();
     tab('Render').click();
+    const pattern = host.querySelector<HTMLSelectElement>(
+      'select[aria-label="Sampling pattern"]'
+    )!;
+    expect(pattern.options).toHaveLength(6);
+    expect([...pattern.options].map((x) => x.textContent)).toContain(
+      'R sequence (Roberts)'
+    );
+    expect([...pattern.options].map((x) => x.textContent)).toContain(
+      'Scrambled Sobol'
+    );
+    const samplingRevision = appState.runtime.historyRevision;
+    pattern.value = String(SamplingMethod.STBN);
+    pattern.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.sampling.method).toBe(SamplingMethod.STBN);
+    expect(appState.runtime.historyRevision).toBeGreaterThan(samplingRevision);
+    pattern
+      .closest('details')!
+      .querySelector<HTMLButtonElement>('button.reset')!
+      .click();
+    expect(appState.store.sampling.method).toBe(
+      defaultSettings.sampling.method
+    );
     const reconstruction = host.querySelector<HTMLSelectElement>(
       'select[aria-label="Reconstruction"]'
     )!;
@@ -298,6 +321,13 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       'Tracked allocations'
     );
     const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const samplingStatus = { ...appState.runtime.sampling };
+    appState.setRuntime('sampling', {
+      ...samplingStatus,
+      active: SamplingMethod.FAST,
+      profile:
+        'Gaussian sigma 1 / EMA alpha=0.1 beta=0.1 / separate 0.5; IS-FAST UniformCircle lens',
+    });
     host.style.cssText = 'position: fixed; inset: 0;';
     try {
       await page.viewport(320, 240);
@@ -320,6 +350,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       expect(scroll.scrollTop).toBeGreaterThan(0);
     } finally {
       await page.viewport(viewport.width, viewport.height);
+      appState.setRuntime('sampling', samplingStatus);
     }
   } finally {
     dispose();

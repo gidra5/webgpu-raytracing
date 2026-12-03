@@ -500,7 +500,13 @@ export async function createGPU(context: GPUCanvasContext) {
           dimension,
         });
         const valueType =
-          type === 'float' || type === 'unfilterable-float' ? 'f32' : type;
+          type === 'float' || type === 'unfilterable-float'
+            ? 'f32'
+            : type === 'uint'
+              ? 'u32'
+              : type === 'sint'
+                ? 'i32'
+                : type;
         const containerType =
           texture.dimension === '1d'
             ? 'texture_1d'

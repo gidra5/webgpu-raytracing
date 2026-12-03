@@ -4,7 +4,8 @@ import {
   usesLegacyGI,
   type RendererSettings,
 } from '../store';
-import giSampling from './giSampling';
+import { giSamplingModule } from './giSampling';
+import { SamplingPass, SampleDimension } from '../sampling/types';
 /** One integrator; GI additionally records local suffixes and accepts a retained root. */
 export default (
   store: RendererSettings,
@@ -27,7 +28,7 @@ export default (
       ? `{let term=${value};giTraceLocal+=term;color+=throughput*term;}`
       : `color+=throughput*${value};`;
   return /* wgsl */ `
-  ${coherent ? giSampling : ''}
+  ${coherent ? giSamplingModule(true) : ''}
   ${gi ? 'struct GITraceVertex {sample:HistorySample,local:vec3f,edge:vec3f} var<private> giTraceLocal:vec3f; var<private> giTraceSunFlags:u32;' : ''}
   fn ${gi ? 'tracePathCore' : 'tracePath'}(
     firstHit:ptr<function,BVHIntersectionResult>,initialRay:Ray
@@ -39,6 +40,7 @@ export default (
     ${gi ? 'giTraceSunFlags=0u;' : ''}
     ${recordSuffix ? `var giVertices:array<GITraceVertex,${vertices}>;var giStored=0u;var giTerminal=vec3f(0);` : ''}
     for(var bounce=0u;bounce<${vertices}u;bounce++) {
+      sampleContext.vertex=bounce;
       ${progressive ? `if bounce>=${store.gi.bouncesDepth}u&&!reuseCached{break;}` : ''}
       ${gi ? 'giTraceLocal=vec3f(0);' : ''}
       var hit:BVHIntersectionResult;
@@ -99,7 +101,7 @@ export default (
       ${
         environment
           ? `
-        var environmentUV=random_2();
+        var environmentUV=sample2D(${SampleDimension.Environment}u);
         ${coherent ? 'if reuseCached&&bounce==0u{environmentUV=giCoherent2(environmentUV,observationPixel,seed,layer,viewport,0x91e10da5u);}' : ''}
         let environmentSample=importanceSampleSkybox(environmentUV);
         let direction=uv_to_direction(environmentSample.xy);let cosine=max(0.0,dot(normal,direction));
@@ -148,7 +150,7 @@ export default (
       ${
         coherent
           ? `
-      var bsdfUV=random_2();
+      var bsdfUV=sample2D(${SampleDimension.BSDF}u);
       if reuseCached&&bounce==0u{bsdfUV=giCoherent2(bsdfUV,observationPixel,seed,layer,viewport,0x735a2d97u);}
       let next=sampleBSDFWithUV(surface,-ray.dir,bsdfUV);
       `
@@ -160,7 +162,7 @@ export default (
       previousBSDFPDF=next.pdf;ray=Ray(point,next.direction);
       if bounce>=2u {
         let survive=clamp(max(throughput.x,max(throughput.y,throughput.z)),0.05,0.95);
-        if random_1()>survive{${recordSuffix ? 'giVertices[bounce].edge=vec3f(0);' : ''}break;}
+        if independent1D(${SampleDimension.Roulette}u)>survive{${recordSuffix ? 'giVertices[bounce].edge=vec3f(0);' : ''}break;}
         throughput/=survive;${recordSuffix ? 'giVertices[bounce].edge/=survive;' : ''}
       }
     }
@@ -185,7 +187,8 @@ export default (
     fn tracePathFromSurface(firstHit:ptr<function,BVHIntersectionResult>,root:GIRecordSurface)->vec3f {
       return tracePathCore(firstHit,root.ray,root,true${progressive ? ',false' : ''}${coherent ? ',vec2u(0)' : ''});
     }
-    fn traceGIFromSurface(firstHit:ptr<function,BVHIntersectionResult>,root:GIRecordSurface,pixel:vec2u)->vec3f {
+    fn traceGIFromSurface(firstHit:ptr<function,BVHIntersectionResult>,root:GIRecordSurface,pixel:vec2u,observation:u32)->vec3f {
+      beginSampling(pixel,layer,${SamplingPass.GIObservation}u,observation);
       return tracePathCore(firstHit,root.ray,root,true${progressive ? ',true' : ''}${coherent ? ',pixel' : ''});
     }`
       : ''

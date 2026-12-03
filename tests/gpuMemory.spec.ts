@@ -29,7 +29,7 @@ it('keeps small source textures small and splits arrays at actual layer limits',
   );
   const constrained = planTextureArrays(images, {
     ...limits,
-    maxSampledTexturesPerShaderStage: 5,
+    maxSampledTexturesPerShaderStage: 6,
   });
   expect(constrained.arrays.length).toBe(2);
   expect(
@@ -40,7 +40,7 @@ it('keeps small source textures small and splits arrays at actual layer limits',
   expect(() =>
     planTextureArrays(images, {
       ...limits,
-      maxSampledTexturesPerShaderStage: 4,
+      maxSampledTexturesPerShaderStage: 5,
     })
   ).toThrow('Reduced preview');
   expect(planTextureArrays([], limits).arrays).toEqual([

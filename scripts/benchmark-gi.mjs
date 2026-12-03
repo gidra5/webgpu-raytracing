@@ -24,20 +24,61 @@ const options = {
       : process.env.BENCH_COHERENT !== '0',
   capture: process.env.BENCH_CAPTURE === '1',
   profile: process.env.BENCH_PROFILE ?? 'full',
+  samplers: process.env.BENCH_SAMPLERS === '1',
+  wallMs: Number(process.env.BENCH_WALL_MS ?? 1000),
 };
 const scenes = process.argv.slice(2);
 if (!scenes.length) scenes.push('reference');
 const selectedVariants = (process.env.BENCH_VARIANTS ?? '')
   .split(',')
   .filter(Boolean);
-const variants = [
+const giVariants = [
   { name: 'path-1', enabled: false, bouncesDepth: 1, policy: 0 },
   { name: 'path-2', enabled: false, bouncesDepth: 2, policy: 0 },
   { name: 'path-3', enabled: false, bouncesDepth: 3, policy: 0 },
   { name: 'gi-1-keep', enabled: true, bouncesDepth: 1, policy: 2 },
   { name: 'gi-1-replace', enabled: true, bouncesDepth: 1, policy: 0 },
   { name: 'frozen-keep', enabled: false, bouncesDepth: 1, policy: 2 },
-].filter(
+];
+const samplerNames = [
+  'FAST',
+  'STBN',
+  'Stratified',
+  'Sobol',
+  'WhiteNoise',
+  'RSequence',
+];
+const samplerVariants = [
+  { name: 'path-1', enabled: false, bouncesDepth: 1, policy: 0, method: 4 },
+  ...samplerNames.flatMap((name, method) => [
+    {
+      name: name + '-path',
+      enabled: false,
+      bouncesDepth: 2,
+      policy: 0,
+      method,
+      coherent: false,
+    },
+    ...[false, true].map((coherent) => ({
+      name: name + '-gi-' + (coherent ? 'coherent' : 'independent'),
+      enabled: true,
+      bouncesDepth: 1,
+      policy: 0,
+      method,
+      coherent,
+    })),
+  ]),
+  {
+    name: 'FAST-gi-blue-base',
+    enabled: true,
+    bouncesDepth: 1,
+    policy: 0,
+    method: 0,
+    coherent: true,
+    blueBase: true,
+  },
+];
+const variants = (options.samplers ? samplerVariants : giVariants).filter(
   (variant) =>
     !selectedVariants.length || selectedVariants.includes(variant.name)
 );
@@ -66,7 +107,12 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
-    if (message.text().startsWith('[benchmark]')) console.log(message.text());
+    if (
+      message.text().startsWith('[benchmark]') ||
+      message.text().startsWith('[capture]') ||
+      message.type() === 'error'
+    )
+      console.log(message.text());
   });
   await page.goto('http://127.0.0.1:3119/webgpu-raytracing/?capture&manual=1');
   await page.waitForFunction(() => window.rendererTest, undefined, {
@@ -201,7 +247,9 @@ try {
               gi: {
                 enabled: variant.enabled,
                 progressive: true,
-                coherentSampling: options.coherentSampling ?? sceneCoherence,
+                coherentSampling: options.samplers
+                  ? (variant.coherent ?? false)
+                  : (options.coherentSampling ?? sceneCoherence),
                 bouncesDepth: variant.bouncesDepth,
                 samplesPerBounce: 1,
                 walkDepth: options.walkDepth,
@@ -214,11 +262,20 @@ try {
                 paused: false,
               },
               transport: { method: 0 },
+              ...(options.samplers
+                ? {
+                    sampling: {
+                      method: variant.method,
+                      giBlueNoiseBase: variant.blueBase ?? false,
+                    },
+                  }
+                : {}),
             });
             t.state.setCamera(camera.position, camera.orientation);
             const warmupStart = performance.now();
             for (let i = 0; i < options.warmup; i++) await render(i);
             const warmupMs = performance.now() - warmupStart;
+            if (options.samplers) await t.renderer.restartSampling();
             const historyRevision = t.state.runtime.historyRevision;
             const frameMs = [];
             submissions = 0;
@@ -269,10 +326,55 @@ try {
               );
             if (t.state.runtime.historyRevision !== historyRevision)
               throw new Error('Benchmark unexpectedly reset lighting history');
+            const sampling = JSON.parse(
+              JSON.stringify(t.state.runtime.sampling)
+            );
+            let wallTime;
+            if (options.samplers) {
+              await t.renderer.restartSampling();
+              const start = performance.now();
+              let frames = 0;
+              while (performance.now() - start < options.wallMs) {
+                await render(frames);
+                frames++;
+              }
+              const elapsedMs = performance.now() - start;
+              const linear = await t.renderer.captureLinear();
+              if (
+                !linear.pixels.every(Number.isFinite) ||
+                validation.length ||
+                t.state.runtime.error
+              )
+                throw Error(
+                  'Invalid wall-time benchmark: ' +
+                    (validation.join('\n') ||
+                      t.state.runtime.error ||
+                      'nonfinite radiance')
+                );
+              wallTime = {
+                frames,
+                elapsedMs,
+                width: linear.width,
+                height: linear.height,
+                pixels: options.capture ? Array.from(linear.pixels) : undefined,
+                meanRadiance:
+                  linear.pixels.reduce(
+                    (s, v, i) => s + (i % 4 === 3 ? 0 : v),
+                    0
+                  ) /
+                  (linear.width * linear.height * 3),
+                sampling: JSON.parse(JSON.stringify(t.state.runtime.sampling)),
+              };
+            }
             runs.push({
               ...variant,
               settings: JSON.parse(JSON.stringify(t.state.store)),
               warmupMs,
+              fixedFrameCount: options.samplers
+                ? options.frames + 1
+                : options.warmup + options.frames + 1,
+              sampling,
+              wallTime,
               medianMs: median(frameMs),
               frameMs,
               submissionsPerFrame: submissions / options.frames,
@@ -335,6 +437,24 @@ try {
     result.browserVersion = await browser.version();
     await mkdir(resolve(output, '..'), { recursive: true });
     for (const run of result.runs) {
+      if (run.wallTime?.pixels) {
+        const path = resolve(
+          output,
+          '..',
+          basename(output, '.json') +
+            '-' +
+            scene +
+            '-' +
+            run.name +
+            '-wall.rgba32f'
+        );
+        await writeFile(
+          path,
+          Buffer.from(new Float32Array(run.wallTime.pixels).buffer)
+        );
+        delete run.wallTime.pixels;
+        run.wallTime.linearPath = path;
+      }
       if (!run.snapshot) continue;
       const png = new PNG({
         width: run.snapshot.width,
@@ -351,6 +471,7 @@ try {
       run.capturePath = path;
     }
     results.push(result);
+    await writeFile(output, JSON.stringify(results, null, 2) + '\n');
     console.log(
       JSON.stringify(
         result.runs.map(({ name, medianMs, ratioToPath1, stages }) => ({

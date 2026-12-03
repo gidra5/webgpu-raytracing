@@ -2,6 +2,8 @@ import { mat4, quat, vec2, vec3 } from 'gl-matrix';
 import { batch, createRoot, createMemo, type Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import type { GPUMemoryReport } from './gpuMemory';
+import { SamplingMethod, initialSamplingStatus } from './sampling/types';
+export { SamplingMethod } from './sampling/types';
 export enum NormalsType {
   Flat,
   Interpolated,
@@ -295,6 +297,7 @@ export enum BlitView {
   TransportCoverage,
 }
 export const defaultSettings = {
+  sampling: { method: SamplingMethod.FAST, giBlueNoiseBase: false },
   shadingModel: ShadingModel.Diffuse,
   randomSeed: 0,
   exposure: 1,
@@ -537,6 +540,13 @@ export function normalizeSettings(
       } else next[a] = value;
     }
   }
+  if (
+    !Object.values(SamplingMethod).includes(next.sampling.method) ||
+    typeof next.sampling.method !== 'number'
+  )
+    throw new Error('Invalid sampling method');
+  if (typeof next.sampling.giBlueNoiseBase !== 'boolean')
+    throw new Error('Invalid GI tile source');
   for (const p of reconstructionParameters)
     if (
       typeof next.reconstructionOptions[p.key] !==
@@ -670,6 +680,7 @@ export function createAppState() {
       structuredClone(defaultSettings)
     );
     const [runtime, setRuntime] = createStore({
+      sampling: { ...initialSamplingStatus },
       position: vec3.fromValues(0, 0, 0),
       orientation: quat.create(),
       view: vec2.fromValues(1, 1),

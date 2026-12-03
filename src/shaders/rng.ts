@@ -1,18 +1,5 @@
 import constants from './constants';
 
-const phi = (d: number) => {
-  const k = 1 / (d + 1);
-  let x = (d + 2) * k;
-  for (let i = 0; i < 10; i++) x = Math.pow(1 + x, k);
-  return x;
-};
-const alpha = (d: number) => {
-  const g = phi(d);
-  const a = Array<number>(d).fill(0);
-  for (let i = 0; i < d; i++) a[i] = Math.pow(1 / g, i + 1);
-  return a;
-};
-
 const randVectors = ['vec2', 'vec3', 'vec4']
   .map((t, i) => {
     const outCount = i + 2;
@@ -49,31 +36,15 @@ const randUtils = /* wgsl */ `
   
   @must_use
   fn random_1() -> f32 {
-    return f32(random_1u()) / f32(0xffffffffu);
+    return f32(random_1u() >> 8u) / 16777216.0;
   }
 
   ${randVectors}
 `;
 
-const randUtilsLowDiscrepancy = ['f32', 'vec2f', 'vec3f', 'vec4f']
-  .map((t, i) => {
-    let _i = i + 1;
-    return /* wgsl */ `
-      const rng_state_ld_${_i}_a = ${t}(${alpha(_i).join(', ')});
-      var<private> rng_state_ld_${_i} = ${t}(0);
-      @must_use
-      fn random_ld_${_i}() -> ${t} {
-        rng_state_ld_${_i} = fract(rng_state_ld_${_i} + rng_state_ld_${_i}_a);
-        return rng_state_ld_${_i};
-      }
-    `;
-  })
-  .join('\n\n');
-
 export default /* wgsl */ `
   ${constants}
   ${randUtils}
-  ${randUtilsLowDiscrepancy}
 
   fn sample_circle(t: f32) -> vec2f {
     let phi = t * TWO_PI;
@@ -95,17 +66,11 @@ export default /* wgsl */ `
   }
 
   fn sample_cosine_weighted_hemisphere(t: vec2f, p: f32, n: vec3f) -> vec3f {
-    // let phi = TWO_PI * t.y;
-    // let cos_theta = pow(t.x, 1 / (1 + p));
-    // let sin_theta = sqrt(1. - cos_theta * cos_theta);
-    // let x = sin_theta * cos(phi);
-    // let y = sin_theta * sin(phi);
-    // let z = cos_theta;
-    // return vec3(x, y, z);
-    return normalize(n + sample_sphere(t));
-    // let s = sample_sphere(t);
-    // let q = 2 * (1 + dot(s, n));
-    // return (n + s) * inverseSqrt(q);
+    // A local basis avoids normalize(0) at the sphere-warp endpoint.
+    let d=sample_cosine_weighted_sphere(t,p);
+    let axis=select(vec3f(0,1,0),vec3f(1,0,0),abs(n.y)>0.99);
+    let tangent=normalize(cross(axis,n));
+    return normalize(tangent*d.x+cross(n,tangent)*d.y+n*d.z);
   }
 
   fn sample_sphere(t: vec2f) -> vec3f {
@@ -136,7 +101,7 @@ export default /* wgsl */ `
   }
 
   fn sample_intriangle(t: vec2f) -> vec2f {
-    return select(t, vec2f(1. - t.y, t.x), t.x < t.y);
+    return select(t, vec2f(1.0)-t, t.x+t.y>1.0);
   }
 
   fn pdf_inv_cosine_weighted_hemisphere(s: vec3f, p: f32) -> f32 {

@@ -4,6 +4,7 @@ export const memoryCategories = {
   materials: 'Material and light data',
   materialTextures: 'Material textures',
   environment: 'Environment maps',
+  sampling: 'Sampling patterns and tables',
   history: 'Sample history and GI',
   frameImages: 'Frame images',
   uniforms: 'Camera and render parameters',

@@ -1,3 +1,4 @@
+import { SampleDimension } from '../sampling/types';
 export function textureSamplingModule(arrayCount = 1) {
   const names = Array.from({ length: arrayCount }, (_, i) =>
     i ? 'materialTextures' + i : 'materialTextures'
@@ -36,7 +37,9 @@ export function textureSamplingModule(arrayCount = 1) {
 `;
 }
 export const textureSamplingWGSL = textureSamplingModule();
-const materialBody = /* wgsl */ ` fn worldNormalForGeometry(g:Geometry)->vec3f {
+const materialBody = (
+  indexed: boolean
+) => /* wgsl */ ` fn worldNormalForGeometry(g:Geometry)->vec3f {
     let inverse=models[g.objectIdx].inverseWorld;
     return normalize(transpose(mat3x3f(inverse[0].xyz,inverse[1].xyz,inverse[2].xyz))*faces[g.faceIdx].plane.xyz);
   }
@@ -107,13 +110,17 @@ const materialBody = /* wgsl */ ` fn worldNormalForGeometry(g:Geometry)->vec3f {
   }
   struct BSDFSample {direction:vec3f,weight:vec3f,pdf:f32}
   fn sampleBSDF(s:Surface,v:vec3f)->BSDFSample {
-    return sampleBSDFWithUV(s,v,random_2());
+    return sampleBSDFCore(s,v,${indexed ? `sample2D(${SampleDimension.BSDF}u)` : 'random_2()'},${indexed});
   }
   fn sampleBSDFWithUV(s:Surface,v:vec3f,u:vec2f)->BSDFSample {
+    return sampleBSDFCore(s,v,u,false);
+  }
+  fn sampleBSDFCore(s:Surface,v:vec3f,u:vec2f,nativeDiffuse:bool)->BSDFSample {
     let probability=select(0.5,0.0,s.metallic<0.0);
     var direction=sample_cosine_weighted_hemisphere(u,1,s.normal);
-    if random_1()<probability {
-      let u=random_2();let a=s.roughness*s.roughness;
+    ${indexed ? 'if nativeDiffuse{direction=sampleDiffuseDirection(s.normal);}' : ''}
+    if ${indexed ? `independent1D(${SampleDimension.Lobe}u)` : 'random_1()'}<probability {
+      let u=${indexed ? 'u' : 'random_2()'};let a=s.roughness*s.roughness;
       let cosTheta=sqrt((1.0-u.x)/(1.0+(a*a-1.0)*u.x));let sinTheta=sqrt(max(0.0,1.0-cosTheta*cosTheta));let phi=2.0*PI*u.y;
       let axis=select(vec3f(0,1,0),vec3f(1,0,0),abs(s.normal.y)>0.99);
       let t=normalize(cross(axis,s.normal));let b=cross(s.normal,t);
@@ -125,6 +132,6 @@ const materialBody = /* wgsl */ ` fn worldNormalForGeometry(g:Geometry)->vec3f {
     return BSDFSample(direction,brdf(s,v,direction)*nl/max(pdf,1e-8),pdf);
   }
 `;
-export const materialModule = (arrayCount = 1) =>
-  textureSamplingModule(arrayCount) + materialBody;
+export const materialModule = (arrayCount = 1, indexed = false) =>
+  textureSamplingModule(arrayCount) + materialBody(indexed);
 export default materialModule();

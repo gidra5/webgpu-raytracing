@@ -6,6 +6,7 @@ import {
 } from '../store';
 import { sampleRetentionWGSL } from './sampleHistory';
 import { GI_WORKGROUP_SIZE } from './giAccumulation';
+import { SamplingPass, SampleDimension } from '../sampling/types';
 /** Backward gather of immutable records, followed by sampling/reconstruction. */
 export default (settings: RendererSettings) => /* wgsl */ `
   ${sampleRetentionWGSL(settings.gBuffer.samples, settings.gBuffer.policy)}
@@ -54,7 +55,8 @@ export default (settings: RendererSettings) => /* wgsl */ `
   // for backward projection. Cached candidates need no rays unless requested.
   struct ReprojectionAnchor {sample:HistorySample,normal:vec3f}
   fn historyAnchor(pixel:vec2u)->ReprojectionAnchor {
-    let film=vec2f(pixel)+vec2f(0.5)+(random_2()-0.5)*${settings.camera.jitterStrength};
+    beginSampling(pixel,layer,${SamplingPass.Reprojection}u,0u);
+    let film=vec2f(pixel)+vec2f(0.5)+(sample2D(${SampleDimension.Film}u)-0.5)*${settings.camera.jitterStrength};
     let ray=cameraRay(film,viewMatrix);
     var hit=scene(ray,Interval(${settings.camera.near},${settings.camera.far}));
     for(var peel=0u;peel<layer;peel++) {
@@ -202,7 +204,8 @@ export default (settings: RendererSettings) => /* wgsl */ `
       for (var i = 0u; i < ${settings.gi.samplesPerBounce}u; i++) {
         ${usesLegacyGI(settings) && settings.camera.jitterStrength === 0 && settings.camera.circleOfConfusion === 0 ? 'if counter>0u&&frame.motion==0u&&giHasPrimary(&selected,count){break;}' : ''}
         ${settings.gBuffer.policy === SampleRetention.KeepFirst ? `if count >= SAMPLE_CAPACITY ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }` : ''}
-        let film = vec2f(pixel) + vec2f(0.5) + (random_2() - 0.5) * ${settings.camera.jitterStrength};
+        beginSampling(pixel,layer,${SamplingPass.Camera}u,i);
+        let film = vec2f(pixel) + vec2f(0.5) + (sample2D(${SampleDimension.Film}u) - 0.5) * ${settings.camera.jitterStrength};
         let ray = cameraRay(film, viewMatrix);
         var hit: BVHIntersectionResult;
         let contribution = tracePath(&hit, ray);

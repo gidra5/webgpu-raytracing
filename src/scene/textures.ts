@@ -24,9 +24,9 @@ export function planTextureArrays(
   const groups = [...buckets]
     .sort((a, b) => a[0] - b[0])
     .map(([size, indices]) => ({ size, indices }));
-  // Reserve the environment's three sampled texture bindings. Merge the smallest
+  // Reserve three environment bindings and one prepared sampling atlas. Merge the smallest
   // buckets if necessary; this preserves detail without imposing a byte budget.
-  const maxArrays = Math.max(1, limits.maxSampledTexturesPerShaderStage - 3);
+  const maxArrays = Math.max(1, limits.maxSampledTexturesPerShaderStage - 4);
   const maxLayers = Math.min(65536, limits.maxTextureArrayLayers);
   const arrayCount = () =>
     groups.reduce(
