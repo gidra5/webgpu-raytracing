@@ -141,6 +141,7 @@ function App() {
       actions={{
         inspectTransport: async () => renderer?.inspectTransport(),
         inspectGI: async () => renderer?.inspectGI(),
+        cacheSnapshot: async () => renderer?.cacheSnapshot(),
         restartSampling: async () => {
           await renderer?.restartSampling();
         },

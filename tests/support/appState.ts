@@ -9,6 +9,7 @@ import {
 export const testSettings = {
   ...structuredClone(defaultSettings),
   resolutionScale: 1,
+  multiview: { ...structuredClone(defaultSettings.multiview), enabled: false },
   pixelRenderProbability: 1,
   sampling: { method: SamplingMethod.WhiteNoise, giBlueNoiseBase: false },
   gi: {
@@ -20,6 +21,7 @@ export const testSettings = {
   transport: { ...defaultSettings.transport, method: TransportMethod.Off },
   gBuffer: {
     ...defaultSettings.gBuffer,
+    samples: 4,
     policy: SampleRetention.ReplaceOldest,
   },
 };

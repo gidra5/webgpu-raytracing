@@ -5,12 +5,17 @@ export default /* wgsl */ `
     let h=cross(ray.dir,e2);let det=dot(e1,h);
     if abs(det)<1e-10 || (backface && det>=0.0) {return FaceIntersectonResult(vec3f(interval.max,0,0),false);}
     let inverseDet=1.0/det;let s=ray.pos-p0;let u=dot(s,h)*inverseDet;
-    if u<0.0||u>1.0{return FaceIntersectonResult(vec3f(interval.max,0,0),false);}
+    // A shared edge must not become a crack when the two f32 evaluations round
+    // outward. Limit acceptance to four unit-range ulps and clamp only the
+    // interpolation coordinates; the ray distance and stored point stay exact.
+    let edgeTolerance=4.7683716e-7;
+    if u< -edgeTolerance||u>1.0+edgeTolerance{return FaceIntersectonResult(vec3f(interval.max,0,0),false);}
     let q=cross(s,e1);let v=dot(ray.dir,q)*inverseDet;
-    if v<0.0||u+v>1.0{return FaceIntersectonResult(vec3f(interval.max,0,0),false);}
+    if v< -edgeTolerance||u+v>1.0+edgeTolerance{return FaceIntersectonResult(vec3f(interval.max,0,0),false);}
     let t=dot(e2,q)*inverseDet;
-    let accepted=intervalSurrounds(interval,t)&&visibleMaterial(face,vec2f(u,v),det>0.0);
-    return FaceIntersectonResult(vec3f(t,u,v),accepted);
+    var uv=max(vec2f(u,v),vec2f(0));if uv.x+uv.y>1.0{uv/=uv.x+uv.y;}
+    let accepted=intervalSurrounds(interval,t)&&visibleMaterial(face,uv,det>0.0);
+    return FaceIntersectonResult(vec3f(t,uv),accepted);
   }
   fn rayIntersectFace(ray:Ray,face:Face,interval:Interval)->FaceIntersectonResult{return intersectTriangle(ray,face,interval,false);}
   fn rayIntersectBackface(ray:Ray,face:Face,interval:Interval)->FaceIntersectonResult{return intersectTriangle(ray,face,interval,true);}

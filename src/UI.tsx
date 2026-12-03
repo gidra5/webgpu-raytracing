@@ -24,9 +24,12 @@ import {
 import type { SceneCamera } from './scene/gltf';
 import './ui.css';
 import MemoryReport from './MemoryReport';
+import { MultiviewSettingsPanel, MultiviewPreview } from './MultiviewSettings';
+import type { CacheSnapshot } from './multiview/cache';
 import { samplingNotices } from './sampling/notices';
 import { sampleHistoryLayout, guideTileCount } from './shaders/sampleHistory';
 export type UIActions = {
+  cacheSnapshot?: () => Promise<CacheSnapshot | undefined>;
   restartSampling?: () => Promise<void>;
   inspectTransport?: () => Promise<unknown>;
   inspectGI?: () => Promise<unknown>;
@@ -730,38 +733,47 @@ export default function UI(props: { actions: UIActions }) {
               false,
               ['exposure', 'tonemapping']
             )}
-            {group(
-              'Sample history',
-              <>
-                {number('Depth layers', 'gBuffer.layers', 1, 4, 1)}
-                {number(
-                  'Retained samples per pixel / layer (N)',
-                  'gBuffer.samples',
-                  1,
-                  64,
-                  1
-                )}
-                {select('Retention policy', 'gBuffer.policy', SampleRetention)}
-                <p class="hint">
-                  History allocation: {historyMemoryMiB().toFixed(0)} MiB.
-                  Per-buffer limit:{' '}
-                  {runtime.historyBufferLimitBytes
-                    ? (runtime.historyBufferLimitBytes / 1048576).toFixed(0) +
-                      ' MiB'
-                    : '—'}
-                  . See the Memory tab for the full resource breakdown.
-                </p>
-                <p class="hint">
-                  Each retained record keeps its own position and contribution.
-                  Replace oldest keeps tracing; uniform reservoir retains
-                  random-priority samples; keep first stops inserting into full
-                  lists. GI lighting updates continue, including during camera
-                  movement, until paused.
-                </p>
-              </>,
-              false,
-              ['gBuffer.layers', 'gBuffer.samples', 'gBuffer.policy']
-            )}
+            <MultiviewSettingsPanel
+              state={appState}
+              defaults={() => props.actions.defaults().multiview}
+            >
+              {group(
+                'Viewport observations and sample retention',
+                <>
+                  {number('Camera-ray depth peels', 'gBuffer.layers', 1, 16, 1)}
+                  {number(
+                    'Base retained samples per cell (N)',
+                    'gBuffer.samples',
+                    1,
+                    64,
+                    1
+                  )}
+                  {select(
+                    'Retention policy',
+                    'gBuffer.policy',
+                    SampleRetention
+                  )}
+                  <p class="hint">
+                    History allocation: {historyMemoryMiB().toFixed(0)} MiB.
+                    Per-buffer limit:{' '}
+                    {runtime.historyBufferLimitBytes
+                      ? (runtime.historyBufferLimitBytes / 1048576).toFixed(0) +
+                        ' MiB'
+                      : '—'}
+                    . See the Memory tab for the full resource breakdown.
+                  </p>
+                  <p class="hint">
+                    Each retained record keeps its own position and
+                    contribution. Replace oldest keeps tracing; uniform
+                    reservoir retains random-priority samples; keep first stops
+                    inserting into full lists. GI lighting updates continue,
+                    including during camera movement, until paused.
+                  </p>
+                </>,
+                false,
+                ['gBuffer.layers', 'gBuffer.samples', 'gBuffer.policy']
+              )}
+            </MultiviewSettingsPanel>{' '}
             {group(
               'Sample transport (experimental)',
               <>
@@ -1015,16 +1027,26 @@ export default function UI(props: { actions: UIActions }) {
                     usesTransportHistory(store)
                   }
                 >
-                  {number(
-                    'Gather radius (pixels)',
-                    'reprojection.searchRadius',
-                    0,
-                    4
-                  )}
-                  {check(
-                    'Check cached sample visibility',
-                    'reprojection.visibilityCheck'
-                  )}
+                  <Show
+                    when={!runtime.multiview.active}
+                    fallback={
+                      <p class="hint">
+                        Multiview projects exact points and always checks their
+                        visibility.
+                      </p>
+                    }
+                  >
+                    {number(
+                      'Gather radius (pixels)',
+                      'reprojection.searchRadius',
+                      0,
+                      4
+                    )}
+                    {check(
+                      'Check cached sample visibility',
+                      'reprojection.visibilityCheck'
+                    )}
+                  </Show>
                   {number(
                     'Surface matching tolerance',
                     'reprojection.pointAccuracy',
@@ -1065,6 +1087,7 @@ export default function UI(props: { actions: UIActions }) {
             aria-labelledby="tab-Debug"
             hidden={tab() !== 'Debug'}
           >
+            <MultiviewPreview snapshot={props.actions.cacheSnapshot} />
             {group(
               'Diagnostic views',
               <>

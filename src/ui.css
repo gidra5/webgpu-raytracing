@@ -198,3 +198,31 @@
 .memory-row > span:last-of-type {
   text-align: right;
 }
+
+.cache-plane-row {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+.cache-plane-row label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.cache-plane-row input[type='number'] {
+  min-width: 0;
+  width: 70px;
+}
+.cache-preview {
+  width: 100%;
+  max-height: 300px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: #000;
+}
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

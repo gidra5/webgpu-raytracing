@@ -153,6 +153,7 @@ export function resourcePreferences(settings: AppState['store']) {
     gi: { ...settings.gi },
     transport: { ...settings.transport },
     sampling: { ...settings.sampling },
+    multiview: JSON.parse(JSON.stringify(settings.multiview)),
     resolutionScale: settings.resolutionScale,
   };
 }

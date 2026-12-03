@@ -15,6 +15,7 @@ const options = {
   probability: Number(process.env.BENCH_PROBABILITY ?? 1),
   walkDepth: Number(process.env.BENCH_WALK ?? 1),
   motion: process.env.BENCH_MOTION === '1',
+  multiview: process.env.BENCH_MULTIVIEW === '1',
   visibilityCheck: process.env.BENCH_VISIBILITY_CHECK === '1',
   searchRadius: Number(process.env.BENCH_SEARCH_RADIUS ?? 1),
   rebuild: process.env.BENCH_REBUILD === '1',
@@ -233,6 +234,7 @@ try {
             console.log('[benchmark] ' + scene + ' ' + variant.name);
             t.state.setSettings({
               randomSeed: 20250802,
+              multiview: { enabled: options.multiview },
               pixelRenderProbability: options.probability,
               resolutionScale: 1,
               reprojection: {

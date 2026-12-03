@@ -313,18 +313,21 @@ export function sampleHistoryAccessors(
   gi: boolean,
   lens: boolean,
   writable = true,
-  reservoir = false
+  reservoir = false,
+  multiview = false
 ) {
   const ownership =
     gi && !transport
       ? /* wgsl */ `
     ${writable ? 'var<private> giNodesReady:bool=false;' : ''}
     fn currentNodeSlot(slot:u32)->u32 {
+      ${multiview ? 'if mvArchived(slot){return mvCurrentOwner(slot);}' : ''}
       ${writable ? 'if !giNodesReady{return slot;}' : ''}
       let owner=currentHistory.states[slot].owner;
       return select(slot,owner-1u,owner>0u);
     }
     fn previousNodeSlot(slot:u32)->u32 {
+      ${multiview ? 'if mvArchived(slot){return slot;}' : ''}
       let owner=previousHistory.states[slot].owner;
       return select(slot,owner-1u,owner>0u);
     }
@@ -336,14 +339,16 @@ export function sampleHistoryAccessors(
       if (transport)
         return `fn load${name}Sample(slot:u32)->HistorySample{return ${history}.samples[slot];}`;
       return /* wgsl */ `
-    fn ${name.toLowerCase()}SampleBirth(slot:u32)->u32{return ${history}.births[slot];}
+    fn ${name.toLowerCase()}SampleBirth(slot:u32)->u32{${multiview ? 'if mvArchived(slot){return mvLoad(slot&MV_MASK).birth;}' : ''}return ${history}.births[slot];}
     fn loadRaw${name}Radiance(slot:u32)->vec3f {
+      ${multiview ? `if mvArchived(slot){return ${name === 'Current' ? 'mvCurrentSample(slot)' : 'mvLoad(slot&MV_MASK)'}.contribution;}` : ''}
       let p=${history}.radiance[slot];return vec3f(p.x,p.y,p.z);
     }
     fn load${name}Radiance(slot:u32)->vec3f {
       return loadRaw${name}Radiance(${gi ? `${name.toLowerCase()}NodeSlot(slot)` : 'slot'});
     }
     fn load${name}Geometry(slot:u32)->HistorySample {
+      ${multiview ? 'if mvArchived(slot){return mvLoad(slot&MV_MASK);}' : ''}
       var s:HistorySample;let surface=${history}.surfaces[slot];
       let p=${history}.positions[slot];s.position=vec3f(p.x,p.y,p.z);
       s.birth=${history}.births[slot];${reservoir ? `s.priority=${history}.priorities[slot];` : ''}s.faceIdx=surface.x;
@@ -353,6 +358,7 @@ export function sampleHistoryAccessors(
       return s;
     }
     fn load${name}Sample(slot:u32)->HistorySample {
+      ${multiview ? `if mvArchived(slot){return ${name === 'Current' ? 'mvCurrentSample(slot)' : 'mvLoad(slot&MV_MASK)'};}` : ''}
       var s=load${name}Geometry(slot);s.contribution=load${name}Radiance(slot);
       ${gi ? `let node=${name.toLowerCase()}NodeSlot(slot);s.gi=${history}.states[node];s.gi.flags=${history}.states[slot].flags;` : ''}
       return s;
@@ -387,6 +393,7 @@ export function sampleHistoryAccessors(
       ? `fn storeCurrentSample(slot:u32,s:HistorySample){currentHistory.samples[slot]=s;}`
       : /* wgsl */ `
     fn storeCurrentSample(slot:u32,s:HistorySample) {
+      ${multiview ? 'mvMark(slot,s);' : ''}
       currentHistory.births[slot]=s.birth;
       ${reservoir ? 'currentHistory.priorities[slot]=s.priority;' : ''}
       let object=select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==MISS_OBJECT);

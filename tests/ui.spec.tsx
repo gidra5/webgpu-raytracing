@@ -7,6 +7,9 @@ import UI from '../src/UI';
 import { testSettings as defaultSettings } from './support/appState';
 import { validateSampleHistoryAllocation } from '../src/shaders/sampleHistory';
 import MemoryReport from '../src/MemoryReport';
+import { MultiviewSettingsPanel } from '../src/MultiviewSettings';
+import { createTestState } from './support/appState';
+import { defaultMultiviewSettings } from '../src/multiview/types';
 import {
   appState,
   ProjectionType,
@@ -16,6 +19,55 @@ import {
   TransportCorrectness,
   SamplingMethod,
 } from '../src/store';
+it('applies multiview drafts without resetting sampling and fits a narrow panel', () => {
+  const state = createTestState(),
+    host = document.createElement('div');
+  host.className = 'settings-panel';
+  host.style.cssText = 'position:relative;width:280px;max-width:280px';
+  document.body.append(host);
+  const dispose = render(
+    () => (
+      <MultiviewSettingsPanel
+        state={state}
+        defaults={defaultMultiviewSettings}
+      />
+    ),
+    host
+  );
+  try {
+    host.querySelector('details')!.open = true;
+    const input = [
+      ...host.querySelectorAll<HTMLInputElement>('label input'),
+    ].find((e) => e.parentElement?.textContent?.includes('Depth axis D'))!;
+    const revision = state.runtime.historyRevision;
+    input.value = '64';
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(state.store.multiview.depthResolution).toBe(128);
+    [...host.querySelectorAll('button')]
+      .find((e) => e.textContent === 'Apply cache layout')!
+      .click();
+    expect(state.store.multiview.depthResolution).toBe(64);
+    expect(state.runtime.historyRevision).toBe(revision);
+    const forward = host.querySelectorAll('details')[1];
+    forward.open = false;
+    state.setRuntime('sceneId', 'other');
+    expect(forward.open).toBe(false);
+    expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth + 1);
+    [...host.querySelectorAll('button')]
+      .find((e) => e.textContent === 'Reset draft')!
+      .click();
+    expect(state.store.multiview.depthResolution).toBe(64);
+    [...host.querySelectorAll('button')]
+      .find((e) => e.textContent === 'Apply cache layout')!
+      .click();
+    expect(state.store.multiview.depthResolution).toBe(128);
+    expect(document.pointerLockElement).toBeNull();
+  } finally {
+    dispose();
+    state.disposeState();
+    host.remove();
+  }
+});
 it('shows allocation shares separately from real device limits without inventing total VRAM', () => {
   const host = document.createElement('div');
   const report = {
@@ -225,8 +277,8 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       'Depth bins'
     );
     for (const name of [
-      'Depth layers',
-      'Retained samples per pixel / layer (N)',
+      'Camera-ray depth peels',
+      'Base retained samples per cell (N)',
     ])
       expect(input(name).closest('[role="tabpanel"]')?.id).toBe('panel-Render');
     edit('Samples per frame', '3');
@@ -251,7 +303,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(disclosure('Reprojection').querySelector('fieldset')!.disabled).toBe(
       false
     );
-    edit('Retained samples per pixel / layer (N)', '12');
+    edit('Base retained samples per cell (N)', '12');
     expect(appState.store.gBuffer.samples).toBe(12);
     const policy = [...host.querySelectorAll('label')]
       .find((e) => e.querySelector('span')?.textContent === 'Retention policy')!
@@ -269,7 +321,10 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     });
     try {
       [...host.querySelectorAll<HTMLButtonElement>('button')]
-        .find((e) => e.textContent === 'Reset sample history')!
+        .find(
+          (e) =>
+            e.textContent === 'Reset viewport observations and sample retention'
+        )!
         .click();
       expect(appState.store.gBuffer.samples).toBe(
         defaultSettings.gBuffer.samples
@@ -277,12 +332,12 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       expect(appState.store.gBuffer.policy).toBe(
         defaultSettings.gBuffer.policy
       );
-      edit('Retained samples per pixel / layer (N)', '16');
+      edit('Base retained samples per cell (N)', '16');
       expect(appState.store.gBuffer.samples).toBe(
         defaultSettings.gBuffer.samples
       );
       expect(appState.runtime.error).toContain('per buffer');
-      expect(input('Retained samples per pixel / layer (N)').value).toBe(
+      expect(input('Base retained samples per cell (N)').value).toBe(
         String(defaultSettings.gBuffer.samples)
       );
     } finally {

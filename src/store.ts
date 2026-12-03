@@ -2,6 +2,11 @@ import { mat4, quat, vec2, vec3 } from 'gl-matrix';
 import { batch, createRoot, createMemo, type Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import type { GPUMemoryReport } from './gpuMemory';
+import {
+  defaultMultiviewSettings,
+  validateMultiview,
+  emptyMultiviewMetrics,
+} from './multiview/types';
 import { SamplingMethod, initialSamplingStatus } from './sampling/types';
 export { SamplingMethod } from './sampling/types';
 export enum NormalsType {
@@ -297,6 +302,7 @@ export enum BlitView {
   TransportCoverage,
 }
 export const defaultSettings = {
+  multiview: defaultMultiviewSettings(),
   sampling: { method: SamplingMethod.FAST, giBlueNoiseBase: false },
   shadingModel: ShadingModel.Diffuse,
   randomSeed: 0,
@@ -316,12 +322,12 @@ export const defaultSettings = {
     pointAccuracy: 1e-4,
     debug: false,
   },
-  gBuffer: { layers: 2, samples: 4, policy: SampleRetention.KeepFirst },
+  gBuffer: { layers: 2, samples: 1, policy: SampleRetention.KeepFirst },
   depthLayer: 0,
-  resolutionScale: 0.6,
+  resolutionScale: 0.3,
   pixelRenderProbability: 0.01,
   gi: {
-    enabled: true,
+    enabled: false,
     progressive: true,
     coherentSampling: true,
     coverage: TransportCoverage.FullScene,
@@ -334,7 +340,7 @@ export const defaultSettings = {
     offset: 1,
     exponent: 0.51,
     paused: false,
-    bouncesDepth: 2,
+    bouncesDepth: 1,
     samplesPerBounce: 1,
   },
   transport: {
@@ -490,7 +496,7 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'camera.runSpeed': [1, 100],
   'reprojection.pointAccuracy': [1e-8, 1],
   'reprojection.searchRadius': [0, 4],
-  'gBuffer.layers': [1, 4, true],
+  'gBuffer.layers': [1, 16, true],
   'gBuffer.samples': [1, 64, true],
   'gi.layerProbability': [0, 1],
   'gi.cacheSize': [0, 32, true],
@@ -540,6 +546,7 @@ export function normalizeSettings(
       } else next[a] = value;
     }
   }
+  validateMultiview(next.multiview);
   if (
     !Object.values(SamplingMethod).includes(next.sampling.method) ||
     typeof next.sampling.method !== 'number'
@@ -642,6 +649,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
   const controls = ['camera.speed', 'camera.runSpeed', 'camera.sensitivity'];
   const preservesHistory = (path: string) =>
     controls.includes(path) ||
+    path.startsWith('multiview.') ||
     path.startsWith('reconstructionOptions.') ||
     [
       'exposure',
@@ -681,6 +689,7 @@ export function createAppState() {
     );
     const [runtime, setRuntime] = createStore({
       sampling: { ...initialSamplingStatus },
+      multiview: emptyMultiviewMetrics(),
       position: vec3.fromValues(0, 0, 0),
       orientation: quat.create(),
       view: vec2.fromValues(1, 1),
