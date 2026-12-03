@@ -119,12 +119,55 @@ it('compiles all reconstruction passes and releases resources when disabled', as
       )
     ).toEqual(rawHistories);
     renderer.debugGPU!.device.pushErrorScope('validation');
-    state.setSettings({ reconstructionOptions: { fillHoles: false } });
+    state.setSettings({ reconstructionOptions: { fillHoles: true } });
     expect(await renderer.debugGPU!.device.popErrorScope()).toBeNull();
     state.setSettings({ reconstruction: ReconstructionFilter.None });
     expect(
+      renderer.memoryReport.resources.filter((resource) =>
+        resource.label.startsWith('Reconstruction ')
+      )
+    ).toHaveLength(4);
+    renderer.debugGPU!.device.pushErrorScope('validation');
+    state.setSettings({ reconstructionOptions: { fillHoles: false } });
+    expect(await renderer.debugGPU!.device.popErrorScope()).toBeNull();
+    expect(
+      renderer.memoryReport.resources.filter((resource) =>
+        resource.label.startsWith('Reconstruction ')
+      )
+    ).toHaveLength(0);
+    expect(
       renderer.memoryReport.resources.some((resource) =>
         resource.label.startsWith('A-SVGF ')
+      )
+    ).toBe(false);
+    renderer.debugGPU!.device.pushErrorScope('validation');
+    state.setSettings({
+      reconstructionOptions: { emaEnabled: true, emaRate: 0.25 },
+    });
+    expect(await renderer.debugGPU!.device.popErrorScope()).toBeNull();
+    expect(
+      renderer.memoryReport.resources.filter((resource) =>
+        resource.label.startsWith('Reconstruction EMA history')
+      )
+    ).toHaveLength(2);
+    renderer.debugGPU!.device.pushErrorScope('validation');
+    const emaHistory = [...renderer.debugGPU!.resources].filter((resource) =>
+      resource.label.startsWith('Reconstruction EMA history')
+    );
+    state.setSettings({ reconstructionOptions: { emaRate: 0.5 } });
+    const afterRateChange = [...renderer.debugGPU!.resources].filter(
+      (resource) => resource.label.startsWith('Reconstruction EMA history')
+    );
+    expect(afterRateChange[0]).toBe(emaHistory[0]);
+    expect(afterRateChange[1]).toBe(emaHistory[1]);
+    state.setSettings({ reconstructionOptions: { fillHoles: true } });
+    expect(await renderer.debugGPU!.device.popErrorScope()).toBeNull();
+    state.setSettings({
+      reconstructionOptions: { emaEnabled: false, fillHoles: false },
+    });
+    expect(
+      renderer.memoryReport.resources.some((resource) =>
+        resource.label.startsWith('Reconstruction ')
       )
     ).toBe(false);
   } finally {

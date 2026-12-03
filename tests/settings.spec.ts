@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { reconstructionSteps } from '../src/shaders/reconstruction';
+import {
+  reconstructionSteps,
+  reconstructionOutputIndex,
+} from '../src/shaders/reconstruction';
 import {
   createAppState,
   normalizeSettings,
@@ -95,6 +98,33 @@ describe('settings changes', () => {
     } finally {
       state.disposeState();
     }
+  });
+  it('supports EMA independently and selects the correct output before and after hole filling', () => {
+    const options = {
+      ...defaultSettings.reconstructionOptions,
+      emaEnabled: true,
+    };
+    expect(reconstructionOutputIndex(ReconstructionFilter.None, options)).toBe(
+      1
+    );
+    expect(
+      reconstructionOutputIndex(ReconstructionFilter.None, {
+        ...options,
+        fillHoles: true,
+      })
+    ).toBe(1);
+    expect(
+      reconstructionOutputIndex(ReconstructionFilter.Gaussian, options)
+    ).toBe(0);
+    const normalized = normalizeSettings(defaultSettings, {
+      reconstructionOptions: { emaRate: 2 },
+    });
+    expect(normalized.reconstructionOptions.emaRate).toBe(1);
+    expect(
+      classifySettings({
+        reconstructionOptions: { emaEnabled: true, emaRate: 0.25 },
+      })
+    ).toBe('display');
   });
   it('defaults to approximate gathering and preserves history when its controls change', () => {
     const state = createAppState();

@@ -38,7 +38,7 @@ export type MultiviewSettings = {
 };
 export function defaultMultiviewSettings(): MultiviewSettings {
   return {
-    enabled: true,
+    enabled: false,
     selection: PlaneSelection.TransformedCell,
     worldThreshold: 1,
     cellThreshold: 1,

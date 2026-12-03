@@ -13,7 +13,20 @@ export function reconstructionSteps(
         { length: options.iterations },
         (_, i) => options.firstStep * options.stepScale ** i
       )
-    : [1];
+    : filter === Filter.None
+      ? []
+      : [1];
+}
+export function reconstructionOutputIndex(
+  filter: Filter,
+  options = defaultReconstructionOptions
+) {
+  return (
+    (reconstructionSteps(filter, options).length +
+      (options.fillHoles ? 4 : 0) +
+      (options.emaEnabled ? 1 : 0)) %
+    2
+  );
 }
 function binomialKernel(radius: number) {
   const weights = [1];
@@ -272,7 +285,8 @@ export const temporalShader = (
 export const spatialShader = (
   filter: Filter,
   step: number,
-  o: ReconstructionOptions = defaultReconstructionOptions
+  o: ReconstructionOptions = defaultReconstructionOptions,
+  holesOnly = false
 ) => /* wgsl */ `
   ${reconstructionTypes}
   @compute @workgroup_size(8,8)
@@ -282,7 +296,7 @@ export const spatialShader = (
     let idx=id.x+id.y*size.x+id.z*size.x*size.y;
     let center=textureLoad(inputImage,id.xy,id.z);
     let geometry=currentReconstruction[idx];
-    ${filter >= Filter.Bilateral && !o.fillHoles ? 'if center.w<0.0{textureStore(outputImage,id.xy,id.z,center);return;}' : ''}
+    ${holesOnly ? 'if center.w>=0.0{textureStore(outputImage,id.xy,id.z,center);return;}' : !o.fillHoles ? 'if center.w<0.0{textureStore(outputImage,id.xy,id.z,center);return;}' : ''}
     var sum=vec3f(0);var total=0.0;var variance=0.0;
     for(var y=-${filter < Filter.Atrous ? o.radius : o.waveletRadius};y<=${filter < Filter.Atrous ? o.radius : o.waveletRadius};y++){for(var x=-${filter < Filter.Atrous ? o.radius : o.waveletRadius};x<=${filter < Filter.Atrous ? o.radius : o.waveletRadius};x++){
       let p=vec2i(id.xy)+vec2i(x,y)*${step};
@@ -317,5 +331,69 @@ export const spatialShader = (
     var result=center;
     if total>0.0 {result=vec4f(sum/total,variance/(total*total));}
     textureStore(outputImage,id.xy,id.z,result);
+  }
+`;
+
+/** Reprojected linear-HDR EMA, before hole filling. Geometry validation is
+ * independent of radiance validity; inferred spatial fills never enter history. */
+export const emaShader = (
+  rate: number,
+  o: ReconstructionOptions = defaultReconstructionOptions
+) => /* wgsl */ `
+  ${reconstructionTypes}
+  fn emaSurfaceMatches(a:ReconstructionPixel,b:ReconstructionPixel)->bool {
+    if a.moments.w==0.0||b.moments.w==0.0||bitcast<u32>(a.position.w)!=bitcast<u32>(b.position.w){return false;}
+    if bitcast<u32>(a.position.w)==0xffffffffu {
+      return dot(a.position.xyz,b.position.xyz)>=f32(${o.backgroundAgreement});
+    }
+    let delta=b.position.xyz-a.position.xyz;
+    let footprint=max(f32(${o.depthFloor}),length(a.position.xyz-viewMatrix[3].xyz)/f32(min(viewport.x,viewport.y)));
+    return dot(a.normal.xyz,b.normal.xyz)>=f32(${o.historyNormal})&&
+      max(abs(dot(delta,a.normal.xyz)),abs(dot(delta,b.normal.xyz)))<=footprint*f32(${o.historyDepth});
+  }
+  @compute @workgroup_size(8,8)
+  fn main(@builtin(global_invocation_id) id:vec3u) {
+    let size=textureDimensions(inputImage);if any(id.xy>=size){return;}
+    let idx=id.x+id.y*size.x+id.z*size.x*size.y;
+    let geometry=currentReconstruction[idx];
+    let current=textureLoad(inputImage,id.xy,id.z);
+    var previous=vec3f(0);var total=0.0;
+    // View-dependent shading can reset the tracer counter on camera movement.
+    // EMA still reprojects in that frame, subject to geometry/history validity.
+    if (frame.counter>0u||frame.motion!=0u)&&geometry.moments.w>0.0 {
+      var projected=vec3f(vec2f(id.xy)+0.5,1);
+      if frame.motion!=0u {
+        var sample:HistorySample;
+        sample.position=geometry.position.xyz;sample.objectIdx=bitcast<u32>(geometry.position.w);
+        let old=projectHistorySampleInView(sample,previousViewInvMatrix);
+        let now=projectHistorySampleInView(sample,viewInvMatrix);
+        // Move the pixel center by the surface's motion, preserving subpixel
+        // sample offsets rather than repeatedly resampling stationary jitter.
+        projected=vec3f(old.xy-now.xy+vec2f(id.xy)+0.5,min(old.z,now.z));
+      }
+      if projected.z>0.0&&all(projected.xy>=vec2f(0))&&all(projected.xy<viewportf) {
+        let origin=vec2i(floor(projected.xy-0.5));let fraction=fract(projected.xy-0.5);
+        for(var y=0;y<2;y++){for(var x=0;x<2;x++){
+          let p=origin+vec2i(x,y);
+          if any(p<vec2i(0))||any(p>=vec2i(size)){continue;}
+          let oldGeometry=previousReconstruction[u32(p.x)+u32(p.y)*size.x+id.z*size.x*size.y];
+          if !emaSurfaceMatches(geometry,oldGeometry){continue;}
+          let value=textureLoad(previousEMA,p,id.z);if value.w<=0.0{continue;}
+          let weight=select(1.0-fraction.x,fraction.x,x==1)*select(1.0-fraction.y,fraction.y,y==1);
+          previous+=value.rgb*weight;total+=weight;
+        }}
+      }
+    }
+    let validHistory=total>0.001;
+    if validHistory{previous/=total;}
+    var result=current;var history=vec4f(0);
+    if current.w>=0.0 {
+      if validHistory{result=vec4f(mix(previous,current.rgb,f32(${rate})),current.w);}
+      history=vec4f(result.rgb,1);
+    }else if validHistory {
+      result=vec4f(previous,0);history=vec4f(previous,1);
+    }
+    textureStore(outputImage,id.xy,id.z,result);
+    textureStore(currentEMA,id.xy,id.z,history);
   }
 `;

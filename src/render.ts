@@ -57,10 +57,12 @@ import {
 } from './shaders/sampleHistory';
 import sampleResolve from './shaders/sampleResolve';
 import {
+  emaShader,
   anchorShader,
   gradientShader,
   reconstructionTypes,
   reconstructionSteps,
+  reconstructionOutputIndex,
   temporalShader,
   spatialShader,
 } from './shaders/reconstruction';
@@ -202,7 +204,11 @@ function validateFrameSize(
     settings.camera.circleOfConfusion > 0,
     settings.gBuffer.policy === SampleRetention.UniformReservoir
   );
-  if (settings.reconstruction !== ReconstructionFilter.None) {
+  if (
+    settings.reconstruction !== ReconstructionFilter.None ||
+    settings.reconstructionOptions.fillHoles ||
+    settings.reconstructionOptions.emaEnabled
+  ) {
     const bytes = width * height * settings.gBuffer.layers * 64;
     if (
       bytes >
@@ -348,18 +354,31 @@ function createFramePipeline(
       ),
     }));
   });
+  const reconstructionResetKey = createMemo(() =>
+    JSON.stringify({ ...store.reconstructionOptions, emaRate: undefined })
+  );
   const reconstructionData = createMemo(
     (
       previous:
-        | { buffers: GPUBuffer[]; images: GPUTexture[]; probes: GPUTexture[] }
+        | {
+            buffers: GPUBuffer[];
+            images: GPUTexture[];
+            probes: GPUTexture[];
+            ema: GPUTexture[];
+          }
         | undefined
     ) => {
       // Parameter edits reset reconstruction history while retaining raw samples.
-      JSON.stringify(store.reconstructionOptions);
+      reconstructionResetKey();
       if (previous)
         for (const list of Object.values(previous))
           for (const resource of list) resource.destroy();
-      if (store.reconstruction === ReconstructionFilter.None) return undefined;
+      if (
+        store.reconstruction === ReconstructionFilter.None &&
+        !store.reconstructionOptions.fillHoles &&
+        !store.reconstructionOptions.emaEnabled
+      )
+        return undefined;
       const width = runtime.view[0],
         height = runtime.view[1],
         depthOrArrayLayers = store.gBuffer.layers;
@@ -385,6 +404,20 @@ function createFramePipeline(
             'frameImages'
           )
         ),
+        ema: store.reconstructionOptions.emaEnabled
+          ? Array.from({ length: 2 }, (_, i) =>
+              gpu.tagResource(
+                createTexture(
+                  { width, height, depthOrArrayLayers },
+                  {
+                    label: 'Reconstruction EMA history ' + i,
+                    usage: GPUTextureUsage.STORAGE_BINDING,
+                  }
+                ),
+                'frameImages'
+              )
+            )
+          : [],
         probes:
           store.reconstruction === ReconstructionFilter.ASVGF
             ? Array.from({ length: 2 }, (_, i) =>
@@ -615,7 +648,7 @@ function createFramePipeline(
 
       ${x.bindStorageTexture('imageTexture', 'read-only', imageTextureArray(), true)}
       ${x.bindStorageTexture('prevImageTexture', 'read-only', prevImageTextureArray(), true)}
-      ${store.reconstruction !== ReconstructionFilter.None ? x.bindStorageTexture('reconstructedImage', 'read-only', reconstructionData().images[reconstructionSteps(store.reconstruction, store.reconstructionOptions).length % 2], true) : ''}
+      ${store.reconstruction !== ReconstructionFilter.None || store.reconstructionOptions.fillHoles || store.reconstructionOptions.emaEnabled ? x.bindStorageTexture('reconstructedImage', 'read-only', reconstructionData().images[reconstructionOutputIndex(store.reconstruction, store.reconstructionOptions)], true) : ''}
       ${structs}
       ${historyTypes(true)}
       ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
@@ -679,7 +712,7 @@ function createFramePipeline(
         }
 
         if ${store.blitView == BlitView.Image} {
-          let value = ${store.reconstruction === ReconstructionFilter.None ? 'textureLoad(imageTexture, upos, layer)' : 'vec4f(textureLoad(reconstructedImage, upos, layer).rgb, 1)'};
+          let value = ${store.reconstruction === ReconstructionFilter.None && !store.reconstructionOptions.fillHoles && !store.reconstructionOptions.emaEnabled ? 'textureLoad(imageTexture, upos, layer)' : 'vec4f(textureLoad(reconstructedImage, upos, layer).rgb, 1)'};
           let color = value.rgb / max(value.w, 1.0) * exposure;
           if is_nan3(color) {
             return vec3f(1, 0, 0);
@@ -1119,8 +1152,8 @@ function createFramePipeline(
   const anchorPipeline = createMemo<TransportPipeline | undefined>(
     (previous) => {
       if (
-        store.reconstruction < ReconstructionFilter.Bilateral ||
-        !store.reconstructionOptions.fillHoles
+        !store.reconstructionOptions.fillHoles &&
+        !store.reconstructionOptions.emaEnabled
       )
         return undefined;
       return gpu.computePipeline(
@@ -1160,7 +1193,12 @@ function createFramePipeline(
   );
   const reconstructionPipeline = createMemo<TransportPipeline | undefined>(
     (previous) => {
-      if (store.reconstruction === ReconstructionFilter.None) return undefined;
+      if (
+        store.reconstruction === ReconstructionFilter.None &&
+        !store.reconstructionOptions.fillHoles &&
+        !store.reconstructionOptions.emaEnabled
+      )
+        return undefined;
       return gpu.computePipeline(
         {
           shader: (x) => `
@@ -1184,7 +1222,7 @@ function createFramePipeline(
       const viewport=vec2u(${runtime.view[0]},${runtime.view[1]});
       const viewportf=vec2f(viewport);const jitter=vec2f(0);
       ${reproject(store)}
-      ${temporalShader(store.reconstruction, usesTransportHistory(store), !usesSampleField(store), store.reconstruction >= ReconstructionFilter.Bilateral && store.reconstructionOptions.fillHoles, store.reconstructionOptions)}
+      ${temporalShader(store.reconstruction, usesTransportHistory(store), !usesSampleField(store), store.reconstructionOptions.fillHoles || store.reconstructionOptions.emaEnabled, store.reconstructionOptions)}
     `,
         },
         previous?.pipeline
@@ -1192,20 +1230,52 @@ function createFramePipeline(
     }
   );
   const spatialPipelines = createMemo<TransportPipeline[]>((previous) => {
-    if (store.reconstruction === ReconstructionFilter.None) return [];
+    if (
+      store.reconstruction === ReconstructionFilter.None &&
+      !store.reconstructionOptions.fillHoles &&
+      !store.reconstructionOptions.emaEnabled
+    )
+      return [];
     const steps = reconstructionSteps(
       store.reconstruction,
       store.reconstructionOptions
-    );
-    return steps.map((step, i) =>
+    ).map((step) => ({ step, holesOnly: false, ema: false }));
+    if (store.reconstructionOptions.emaEnabled)
+      steps.push({ step: 1, holesOnly: false, ema: true });
+    if (store.reconstructionOptions.fillHoles)
+      steps.push(
+        ...[1, 2, 4, 8].map((step) => ({ step, holesOnly: true, ema: false }))
+      );
+    return steps.map(({ step, holesOnly, ema }, i) =>
       gpu.computePipeline(
         {
           shader: (x) => `
       ${x.bindStorageTexture('inputImage', 'read-only', reconstructionData().images[i % 2], true)}
       ${x.bindStorageTexture('outputImage', 'write-only', reconstructionData().images[(i + 1) % 2], true)}
-      ${x.bindVarBuffer('read-only-storage', 'currentReconstruction:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()])}
-      ${x.bindVarBuffer('uniform', 'filterView:mat4x4f', viewBuffer)}
-      ${spatialShader(store.reconstruction, step, store.reconstructionOptions)}
+      ${
+        ema
+          ? `
+        ${x.bindStorageTexture('previousEMA', 'read-only', reconstructionData().ema[prevHistoryIndex()], true)}
+        ${x.bindStorageTexture('currentEMA', 'write-only', reconstructionData().ema[historyIndex()], true)}
+        struct EMAFrame {counter:u32,motion:u32,offset:vec2u}
+        ${x.bindVarBuffer('uniform', 'frame:EMAFrame', frameTiles().buffer, { size: 16 })}
+        ${x.bindVarBuffer('read-only-storage', 'currentReconstruction:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()])}
+        ${x.bindVarBuffer('read-only-storage', 'previousReconstruction:array<ReconstructionPixel>', reconstructionData().buffers[prevHistoryIndex()])}
+        ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
+        ${x.bindVarBuffer('uniform', 'viewInvMatrix:mat4x4f', viewInvBuffer)}
+        ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', previousViewInvBuffer)}
+        struct HistorySample {position:vec3f,objectIdx:u32,lens:vec2f}
+        const MISS_OBJECT=0xffffffffu;
+        const viewport=vec2u(${runtime.view[0]},${runtime.view[1]});const viewportf=vec2f(viewport);const jitter=vec2f(0);
+        ${reproject(store)}
+        ${emaShader(store.reconstructionOptions.emaRate, store.reconstructionOptions)}
+      `
+          : `
+        ${x.bindVarBuffer('read-only-storage', 'currentReconstruction:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()])}
+        ${x.bindVarBuffer('uniform', 'filterView:mat4x4f', viewBuffer)}
+        ${spatialShader(holesOnly ? ReconstructionFilter.Atrous : store.reconstruction, step, { ...store.reconstructionOptions, fillHoles: holesOnly }, holesOnly)}
+      `
+      }
     `,
         },
         previous?.[i]?.pipeline

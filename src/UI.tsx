@@ -698,6 +698,24 @@ export default function UI(props: { actions: UIActions }) {
                   'reconstruction',
                   ReconstructionFilter
                 )}
+                {check('Pixel color EMA', 'reconstructionOptions.emaEnabled')}
+                <Show when={store.reconstructionOptions.emaEnabled}>
+                  {number(
+                    'EMA rate (new color weight)',
+                    'reconstructionOptions.emaRate',
+                    0,
+                    1
+                  )}
+                  <p class="hint">
+                    Applied before hole filling. 1 uses the current color; 0
+                    retains existing history. History reprojects with camera
+                    movement; newly visible surfaces start fresh.
+                  </p>
+                </Show>
+                {check(
+                  'Fill unsampled pixels',
+                  'reconstructionOptions.fillHoles'
+                )}
                 <For
                   each={reconstructionParameters.filter((p) =>
                     p.methods.includes(store.reconstruction)
@@ -717,7 +735,8 @@ export default function UI(props: { actions: UIActions }) {
                 </For>
                 <Show when={store.reconstruction === ReconstructionFilter.None}>
                   <p class="hint">
-                    Choose a method to configure reconstruction.
+                    Denoising is off. EMA and hole filling can be enabled
+                    independently.
                   </p>
                 </Show>
               </>,

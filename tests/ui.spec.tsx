@@ -257,7 +257,17 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.store.reconstructionOptions).toEqual(
       defaultSettings.reconstructionOptions
     );
-    expect(reconstructionSection.querySelectorAll('input')).toHaveLength(0);
+    expect(reconstructionSection.querySelectorAll('input')).toHaveLength(2);
+    input('Pixel color EMA').click();
+    edit('EMA rate (new color weight)', '0.25');
+    expect(appState.store.reconstructionOptions.emaEnabled).toBe(true);
+    expect(appState.store.reconstructionOptions.emaRate).toBe(0.25);
+    expect(appState.store.reconstruction).toBe(ReconstructionFilter.None);
+    input('Pixel color EMA').click();
+    input('Fill unsampled pixels').click();
+    expect(appState.store.reconstructionOptions.fillHoles).toBe(true);
+    expect(appState.store.reconstruction).toBe(ReconstructionFilter.None);
+    input('Fill unsampled pixels').click();
 
     expect(input('Check cached sample visibility').checked).toBe(false);
     expect(input('Gather radius (pixels)').value).toBe(

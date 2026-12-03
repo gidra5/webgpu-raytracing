@@ -59,6 +59,8 @@ export const defaultReconstructionOptions = {
   luminanceFloor: 0.01,
   separateObjects: true,
   fillHoles: true,
+  emaEnabled: true,
+  emaRate: 0.02,
   varianceRadius: 1,
   varianceFloor: 1,
   temporalAlpha: 0.05,
@@ -139,7 +141,9 @@ export const reconstructionParameters = [
     0.001
   ),
   parameter('separateObjects', 'Separate objects', guidedFilters),
-  parameter('fillHoles', 'Fill unsampled pixels', guidedFilters),
+  parameter('fillHoles', 'Fill unsampled pixels', []),
+  parameter('emaEnabled', 'Pixel color EMA', []),
+  parameter('emaRate', 'EMA rate (new color weight)', [], 0, 1, 0.01),
   parameter(
     'varianceRadius',
     'Variance neighborhood radius (px)',
@@ -322,7 +326,7 @@ export const defaultSettings = {
     pointAccuracy: 1e-4,
     debug: false,
   },
-  gBuffer: { layers: 2, samples: 1, policy: SampleRetention.KeepFirst },
+  gBuffer: { layers: 2, samples: 1, policy: SampleRetention.ReplaceOldest },
   depthLayer: 0,
   resolutionScale: 0.3,
   pixelRenderProbability: 0.01,

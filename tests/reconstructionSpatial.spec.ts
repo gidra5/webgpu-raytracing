@@ -2,7 +2,10 @@ import { expect, it } from 'vitest';
 import { mat4 } from 'gl-matrix';
 import { createGPU } from '../src/gpu';
 import { spatialShader } from '../src/shaders/reconstruction';
-import { ReconstructionFilter as Filter } from '../src/store';
+import {
+  ReconstructionFilter as Filter,
+  defaultReconstructionOptions,
+} from '../src/store';
 
 it('normalizes spatial kernels at image borders and prevents cross-surface bleeding', async () => {
   const canvas = document.createElement('canvas');
@@ -156,7 +159,10 @@ it('fills unsampled pixels from their visible surface without filling real black
       for (let y = 0; y < height; y++)
         for (let x = 0; x < width; x++) {
           const idx = x + y * width + l * width * height;
-          const value = x === 8 && y === 2 ? 0 : expected(x, l);
+          const value =
+            x === 8 && y === 2
+              ? 0
+              : expected(x, l) + (x === 9 && y === 6 ? 0.13 : 0);
           pixels.set(
             hole(x, y) ? [0, 0, 0, -1] : [value, value, value, 0],
             idx * 4
@@ -225,7 +231,7 @@ it('fills unsampled pixels from their visible surface without filling real black
           ${x.bindStorageTexture('outputImage', 'write-only', textures[(i + 1) % 2], true)}
           ${x.bindVarBuffer('read-only-storage', 'currentReconstruction:array<ReconstructionPixel>', geometry)}
           ${x.bindVarBuffer('uniform', 'filterView:mat4x4f', camera)}
-          ${spatialShader(filter, step)}
+          ${spatialShader(filter, step, { ...defaultReconstructionOptions, fillHoles: true }, true)}
         `,
         });
         gpu.computePass(encoder, {}, (pass) => {
@@ -255,7 +261,9 @@ it('fills unsampled pixels from their visible surface without filling real black
           for (let x = 0; x < width; x++) {
             const idx = (y + l * height) * 64 + x * 4;
             expect(result[idx]).toBeCloseTo(
-              x === 8 && y === 2 ? 0 : expected(x, l),
+              hole(x, y)
+                ? expected(x, l)
+                : pixels[(x + y * width + l * width * height) * 4],
               4
             );
             expect(result[idx + 3]).toBeGreaterThanOrEqual(0);
