@@ -11,7 +11,6 @@
 blue noise
 [12/1/2026 12:56 AM] Roman Храновський: multiview rendering
 [12/1/2026 1:14 AM] Roman Храновський: Make sample storage soft capped - we generate up to n samples, but allow additional m, so that we can smoothly move camera without discarding overflowing samples. Ideally total is proportional to Jacobian determinant aka area of the surface under the pixel
-[12/1/2026 2:10 AM] Roman Храновський: We can offset pixels by half step, add another row col and reuse 4 adjacent samples per pixel for nothing almost.
 [12/1/2026 2:52 AM] Roman Храновський: Random tournament selection for importance sampling
 [12/1/2026 8:58 AM] Roman Храновський: what do these do
     walkDepth: 1,
@@ -27,9 +26,6 @@ reuse, resample,
 > ‎⁨motion blur⁩
 bloom
 [12/1/2026 11:00 AM] Roman Храновський: in general need to review gi handling
-[12/1/2026 11:00 AM] Roman Храновський in reply to Roman Храновський:
-> ‎⁨motion blur⁩
-dynamic exposure?
 [12/1/2026 11:02 AM] Roman Храновський in reply to Roman Храновський:
 > ‎⁨in general need to review gi handling⁩
 Stochastic gi accumulation. Not every pixel is required to do the accumulation pass
@@ -40,9 +36,6 @@ And edge sampling instead of fully connected graphs.
 [12/1/2026 11:05 AM] Roman Храновський in reply to Roman Храновський:
 > ‎⁨Higher order, and sidepaths. Maybe that would be enough for 1...
 Sampling prioritization. Sample in "high variance" points and pixels
-[12/1/2026 11:07 AM] Roman Храновський in reply to Roman Храновський:
-> ‎⁨stochastic layers⁩
-Sparse layers, separation heuristic
 [12/1/2026 11:21 AM] Roman Храновський in reply to Roman Храновський:
 > ‎⁨good for static scene. for dynamic need to transport the...
 Transport should move samples towards high frequency areas, while for static samples it should effectively move importance weight to its probability density, so that the whole term is approaching the target integral
@@ -52,14 +45,10 @@ Apply more sofisticated aggregation into final frame. Reproject old frames and s
 [12/1/2026 11:23 AM] Roman Храновський in reply to Roman Храновський:
 > ‎⁨Stochastic gi accumulation. Not every pixel is required to do...
 Extend diffuse gi to general radiance function terms
-[12/1/2026 11:24 AM] Roman Храновський: Chatgpt - measures can be "factorized" into a set of submanifolds, one for each subdimension. Can we represent each in a general basis?
 [12/1/2026 11:56 AM] Roman Храновський in reply to Roman Храновський:
 > ‎⁨Transport should move samples towards high frequency areas,...
 Dithering kind of does exactly the type of transport we need
-[12/1/2026 1:37 PM] Roman Храновський: тренировка, одежда, голова, работа, рейтрейсер, Валя деньги реабилитация, перчатки
 [12/1/2026 2:43 PM] Roman Храновський in reply to Roman Храновський:
-> ‎⁨We can offset pixels by half step,...
-next lets adjust sampling logic. For actual rays extend by one more pixel width and height, so that each samples is effectively at grid intersection of the original one. use this frame as storage size of gbuffer. then during presentation we take samples from all of the neighbors of this pixel in the buffer to construct the actual color. Or even better probably, take the samples that overlap with the pixel's footprint in screen space. Then each pixel effectively takes quarter of the samples at each buffer position.
 [12/1/2026 4:02 PM] Roman Храновський in reply to Roman Храновський:
 > ‎⁨blue noise⁩
 lets integrate blue noise sampling. i think the best approach is based on Importance Sampled FAST Noise, FAST: Filter-Adapted Spatio-Temporal Sampling for Real-Time Rendering, Spatiotemporal Blue Noise Masks, low discrepancy sequences like https://web.archive.org/web/20260627202419/http://extremelearning.com.au/unreasonable-effectiveness-of-quasirandom-sequences/, https://blog.demofox.org/2017/10/25/transmuting-white-noise-to-blue-red-green-purple/. this should be at the core of the source of randomness used in shaders.
@@ -73,47 +62,46 @@ stronger RR survival rate
 [12/2/2026 9:20 AM] Roman Храновський in reply to Roman Храновський:
 > ‎⁨Transport should move samples towards high frequency areas,...
 Flow matching and mean flow
-[12/2/2026 5:12 PM] Roman Храновський: more detailed memory usage breakdown. Like within specific buffers how much space each record takes and how its structured within. move it into separate tab or under debug. In ui add max height smaller than viewport, so that it doesnt overflow and make scrollbars appear.
 
-how do we use birth/identity? why cant we use position as its identity?
+rendering seems to get slower as more samples are accumulated. Why is that? i think it shouldnt scale with samples collected...
 
 depth check should be enough as well - it should rougly match current sample's depth within expected bounds based on the normal as more extreme angles allow for wider range of depths.
 reprojection errors false positives seem to increase now. thats ok for now i guess.
 
-Power preference High performance
-Requested limits Adapter maximums
-these lines in ui are redundant i think
+azdo - make sure we have almost zero driver overhead with indiect instanced dispatches.
 
 multiview rendering plan
 Lets implement additional views and projection planes. We need 6 views for every view side. we align the frustrums with no overlap. The back frustrum matches forward one, while sideways frustrums are square and lower res. each frustrum has 5 planes - xy, zx+, zx-, zy+, zy-. secondary planes are built along center of the frame primary axes. each axis has its own resolution in each frustrum. each plane has its own layers. their depth may vary depending on what view and plane it is - fewer for primary plane, fewer for secondary views.
 
 deeper layers should use sparse representation, as more and more of the pixels are going to be empty. 
 
-sample assignment and reprojection is based on surface normal and minimum separation depth of layers. when normal on the sample is >1/sqrt(3) of the angle we accept is, otherwise defer to other planes. based on the normal and location of the sample we calculate span of the fragment. 
-
-Rather than independently defining three camera projections, I would first transform the camera frustum into a rectangular coordinate domain:
-
+Transform the camera frustum into a rectangular coordinate domain:
 \[ \boxed{ \Phi(x,y,z)= \left( \frac{x}{z}, \frac{y}{z}, g(z) \right). } \]
-
 Denote these coordinates by \(u,v,w\). Then the three buffers simply store projections of this transformed space:
-
 \[ \begin{aligned} P_0(x,y,z)&=(u,v),\\ P_1(x,y,z)&=(u,w),\\ P_2(x,y,z)&=(v,w). \end{aligned} \]
 
-\[ H_z=\eta f \log\frac{z_{\max}+b}{z_{\min}+b}. \]
+transform with 
+\[
+\boxed{
+g(z)=
+\frac{\log\frac{b+z}{b+z_{\min}}}
+{\log\frac{b+z_{\max}}{b+z_{\min}}}
+}
+\]
+with b being a range of the approx linear segment.
 
-\[ \boxed{ g(z)\propto\frac12\log(z^2+b^2). } \]
-\[ \boxed{ g(z)=a\log\left(1+\frac{z}{b}\right). } \]
-Its derivative is
+sample assignment and reprojection is based on surface normal and minimum separation depth of layers. when dot(normal, ray)>p/sqrt(3), or equiv \[|n_z|\geq\tau\max(|n_x|,|n_y|,|n_z|), \] on the sample we accept it, otherwise defer to the next best plane. based on the normal and location of the sample we calculate span of the fragment. If the projected pixel has world-space width \(h\), the characteristic depth variation across that pixel is
+\[
+\boxed{
+\delta_z\approx
+h\frac{\sqrt{1-n_z^2}}{|n_z|}\le\sqrt 2 h
+}
+\]
 
-\[ g'(z)=\frac{a}{z+b}. \]
-
-Near the camera:
-
-\[ g(z)\approx\frac{a}{b}z, \qquad z\ll b. \]
-
-Farther away:
-
-\[ g(z)\approx a\log\frac{z}{b}, \qquad z\gg b. \]
+the maximum depth variation across the entire square pixel footprint is
+\[
+\boxed{\Delta z_{\max}\leq 2h.}
+\]
 
 we need to explicitly render each of the planes - we either generate corresponding rays for each of the pixels or rasterize and save depth maps for each of the layers. This is separate from actual raytracing, although initially they may be combined for simplicity of the pipeline.
 

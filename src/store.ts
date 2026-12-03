@@ -28,6 +28,227 @@ export enum Tonemapping {
   Lottes,
   None,
 }
+export enum ReconstructionFilter {
+  None,
+  Box,
+  Tent,
+  Gaussian,
+  Bilateral,
+  Atrous,
+  SVGF,
+  ASVGF,
+}
+export const defaultReconstructionOptions = {
+  radius: 1,
+  gaussianSigma: 0.6,
+  waveletRadius: 2,
+  iterations: 4,
+  firstStep: 1,
+  stepScale: 2,
+  normalPower: 32,
+  depthSigma: 1,
+  depthFloor: 0.0001,
+  luminanceSigma: 4,
+  luminanceFloor: 0.01,
+  separateObjects: true,
+  fillHoles: true,
+  varianceRadius: 1,
+  varianceFloor: 1,
+  temporalAlpha: 0.05,
+  momentsAlpha: 0.2,
+  maxHistory: 32,
+  varianceWarmup: 4,
+  historyNormal: 0.8,
+  historyDepth: 2,
+  backgroundAgreement: 0.99,
+  gradientTileSize: 3,
+  gradientRadius: 1,
+  gradientSigma: 1,
+  gradientScale: 1,
+  gradientLuminanceFloor: 0.01,
+  gradientDepth: 2,
+  gradientBackgroundPower: 32,
+  gradientFaceCheck: true,
+};
+export type ReconstructionOptions = typeof defaultReconstructionOptions;
+const basicFilters = [
+  ReconstructionFilter.Box,
+  ReconstructionFilter.Tent,
+  ReconstructionFilter.Gaussian,
+  ReconstructionFilter.Bilateral,
+];
+const guidedFilters = [
+  ReconstructionFilter.Bilateral,
+  ReconstructionFilter.Atrous,
+  ReconstructionFilter.SVGF,
+  ReconstructionFilter.ASVGF,
+];
+const waveletFilters = [
+  ReconstructionFilter.Atrous,
+  ReconstructionFilter.SVGF,
+  ReconstructionFilter.ASVGF,
+];
+const temporalFilters = [ReconstructionFilter.SVGF, ReconstructionFilter.ASVGF];
+const adaptiveFilters = [ReconstructionFilter.ASVGF];
+const parameter = (
+  key: keyof ReconstructionOptions,
+  label: string,
+  methods: ReconstructionFilter[],
+  min?: number,
+  max?: number,
+  step?: number
+) => ({ key, label, methods, min, max, step });
+export const reconstructionParameters = [
+  parameter('radius', 'Kernel radius (px)', basicFilters, 0, 8, 1),
+  parameter(
+    'gaussianSigma',
+    'Spatial sigma (px)',
+    [ReconstructionFilter.Gaussian, ReconstructionFilter.Bilateral],
+    0.05,
+    8,
+    0.05
+  ),
+  parameter('waveletRadius', 'Wavelet radius (px)', waveletFilters, 1, 4, 1),
+  parameter('iterations', 'Wavelet iterations', waveletFilters, 1, 6, 1),
+  parameter('firstStep', 'First wavelet step (px)', waveletFilters, 1, 4, 1),
+  parameter('stepScale', 'Wavelet step multiplier', waveletFilters, 1, 4, 1),
+  parameter('normalPower', 'Normal edge sharpness', guidedFilters, 0, 128, 1),
+  parameter('depthSigma', 'Depth tolerance', guidedFilters, 0.01, 10, 0.05),
+  parameter(
+    'depthFloor',
+    'Minimum depth tolerance',
+    guidedFilters,
+    0.000001,
+    0.1,
+    0.0001
+  ),
+  parameter('luminanceSigma', 'Luminance sigma', guidedFilters, 0.01, 16, 0.1),
+  parameter(
+    'luminanceFloor',
+    'Minimum luminance sigma',
+    guidedFilters,
+    0.000001,
+    1,
+    0.001
+  ),
+  parameter('separateObjects', 'Separate objects', guidedFilters),
+  parameter('fillHoles', 'Fill unsampled pixels', guidedFilters),
+  parameter(
+    'varianceRadius',
+    'Variance neighborhood radius (px)',
+    guidedFilters,
+    1,
+    4,
+    1
+  ),
+  parameter(
+    'varianceFloor',
+    'Spatial variance floor multiplier',
+    guidedFilters,
+    0,
+    4,
+    0.05
+  ),
+  parameter(
+    'temporalAlpha',
+    'Minimum fresh-frame weight',
+    temporalFilters,
+    0.001,
+    1,
+    0.01
+  ),
+  parameter(
+    'momentsAlpha',
+    'Minimum moments weight',
+    temporalFilters,
+    0.001,
+    1,
+    0.01
+  ),
+  parameter('maxHistory', 'Maximum history length', temporalFilters, 1, 256, 1),
+  parameter(
+    'varianceWarmup',
+    'Variance warmup frames',
+    temporalFilters,
+    1,
+    32,
+    1
+  ),
+  parameter(
+    'historyNormal',
+    'Surface normal agreement',
+    guidedFilters,
+    0,
+    1,
+    0.01
+  ),
+  parameter(
+    'historyDepth',
+    'Surface depth tolerance',
+    guidedFilters,
+    0.01,
+    16,
+    0.1
+  ),
+  parameter(
+    'backgroundAgreement',
+    'Background direction agreement',
+    guidedFilters,
+    0,
+    1,
+    0.001
+  ),
+  parameter(
+    'gradientTileSize',
+    'Gradient probe spacing (px)',
+    adaptiveFilters,
+    1,
+    8,
+    1
+  ),
+  parameter(
+    'gradientRadius',
+    'Gradient reconstruction radius',
+    adaptiveFilters,
+    0,
+    4,
+    1
+  ),
+  parameter(
+    'gradientSigma',
+    'Gradient spatial sigma',
+    adaptiveFilters,
+    0.05,
+    4,
+    0.05
+  ),
+  parameter('gradientScale', 'Gradient response', adaptiveFilters, 0, 8, 0.05),
+  parameter(
+    'gradientLuminanceFloor',
+    'Gradient luminance floor',
+    adaptiveFilters,
+    0.000001,
+    1,
+    0.001
+  ),
+  parameter(
+    'gradientDepth',
+    'Gradient depth tolerance',
+    adaptiveFilters,
+    0.01,
+    16,
+    0.1
+  ),
+  parameter(
+    'gradientBackgroundPower',
+    'Gradient direction sharpness',
+    adaptiveFilters,
+    0,
+    128,
+    1
+  ),
+  parameter('gradientFaceCheck', 'Reject changed probe faces', adaptiveFilters),
+];
 export enum SkyboxType {
   None,
   Plain,
@@ -79,6 +300,8 @@ export const defaultSettings = {
   exposure: 1,
   normalsType: NormalsType.Interpolated,
   tonemapping: Tonemapping.Aces,
+  reconstruction: ReconstructionFilter.None,
+  reconstructionOptions: { ...defaultReconstructionOptions },
   skybox: SkyboxType.Plain,
   environmentIntensity: 1,
   sunIntensity: 2,
@@ -92,12 +315,12 @@ export const defaultSettings = {
   },
   gBuffer: { layers: 2, samples: 4, policy: SampleRetention.KeepFirst },
   depthLayer: 0,
-  resolutionScale: 1,
+  resolutionScale: 0.6,
   pixelRenderProbability: 0.01,
   gi: {
-    enabled: false,
+    enabled: true,
     progressive: true,
-    coherentSampling: false,
+    coherentSampling: true,
     coverage: TransportCoverage.FullScene,
     layerProbability: 1,
     cacheSize: 8,
@@ -108,7 +331,7 @@ export const defaultSettings = {
     offset: 1,
     exponent: 0.51,
     paused: false,
-    bouncesDepth: 1,
+    bouncesDepth: 2,
     samplesPerBounce: 1,
   },
   transport: {
@@ -282,6 +505,9 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'bvh.maxDepth': [2, 32, true],
   'bvh.leafSoftMaxSize': [1, 64, true],
 };
+for (const p of reconstructionParameters)
+  if (p.min !== undefined)
+    ranges['reconstructionOptions.' + p.key] = [p.min, p.max!, p.step === 1];
 export function normalizeSettings(
   current: RendererSettings,
   patch: SettingsPatch
@@ -311,6 +537,12 @@ export function normalizeSettings(
       } else next[a] = value;
     }
   }
+  for (const p of reconstructionParameters)
+    if (
+      typeof next.reconstructionOptions[p.key] !==
+      typeof defaultReconstructionOptions[p.key]
+    )
+      throw new Error('Invalid reconstruction option: ' + p.key);
   if (next.camera.near >= next.camera.far)
     throw new Error('Near clipping distance must be less than far');
   if (
@@ -324,6 +556,7 @@ export function normalizeSettings(
   for (const [key, values] of Object.entries({
     normalsType: NormalsType,
     tonemapping: Tonemapping,
+    reconstruction: ReconstructionFilter,
     skybox: SkyboxType,
     shadingModel: ShadingModel,
     blitView: BlitView,
@@ -399,9 +632,11 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
   const controls = ['camera.speed', 'camera.runSpeed', 'camera.sensitivity'];
   const preservesHistory = (path: string) =>
     controls.includes(path) ||
+    path.startsWith('reconstructionOptions.') ||
     [
       'exposure',
       'tonemapping',
+      'reconstruction',
       'blitView',
       'depthLayer',
       'debugBVH',

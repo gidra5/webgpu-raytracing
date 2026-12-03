@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
+import { reconstructionSteps } from '../src/shaders/reconstruction';
 import {
   createAppState,
   normalizeSettings,
   defaultSettings,
   classifySettings,
+  ReconstructionFilter,
   TransportMethod,
   TransportCorrectness,
   ShadingModel,
@@ -13,6 +15,87 @@ import {
   validateCameraProjection,
 } from '../src/store';
 describe('settings changes', () => {
+  it('validates reconstruction choices and keeps retained samples when switching filters', () => {
+    const state = createAppState();
+    try {
+      state.setRuntime('counter', 12);
+      const revision = state.runtime.historyRevision;
+      for (const reconstruction of [
+        ReconstructionFilter.None,
+        ReconstructionFilter.SVGF,
+        ReconstructionFilter.ASVGF,
+      ]) {
+        state.setSettings({ reconstruction });
+        expect(state.store.reconstruction).toBe(reconstruction);
+        expect(state.runtime.counter).toBe(12);
+        expect(state.runtime.historyRevision).toBe(revision);
+        expect(classifySettings({ reconstruction })).toBe('display');
+      }
+      expect(() =>
+        normalizeSettings(defaultSettings, {
+          reconstruction: 999 as ReconstructionFilter,
+        })
+      ).toThrow('Invalid setting: reconstruction');
+    } finally {
+      state.disposeState();
+    }
+  });
+  it('normalizes reconstruction parameters without resetting traced samples', () => {
+    const state = createAppState();
+    try {
+      state.setRuntime('counter', 12);
+      const revision = state.runtime.historyRevision;
+      state.setSettings({
+        reconstructionOptions: {
+          iterations: 3,
+          firstStep: 2,
+          stepScale: 3,
+          gradientTileSize: 4,
+          gaussianSigma: 0.85,
+        },
+      });
+      expect(
+        reconstructionSteps(
+          ReconstructionFilter.Atrous,
+          state.store.reconstructionOptions
+        )
+      ).toEqual([2, 6, 18]);
+      expect(
+        reconstructionSteps(
+          ReconstructionFilter.Gaussian,
+          state.store.reconstructionOptions
+        )
+      ).toEqual([1]);
+      expect(state.store.reconstructionOptions.gaussianSigma).toBe(0.85);
+      expect(state.runtime.counter).toBe(12);
+      expect(state.runtime.historyRevision).toBe(revision);
+      expect(
+        classifySettings({ reconstructionOptions: { fillHoles: false } })
+      ).toBe('display');
+      const options = normalizeSettings(defaultSettings, {
+        reconstructionOptions: {
+          iterations: 99,
+          gradientTileSize: 0,
+          temporalAlpha: -1,
+        },
+      }).reconstructionOptions;
+      expect(options.iterations).toBe(6);
+      expect(options.gradientTileSize).toBe(1);
+      expect(options.temporalAlpha).toBe(0.001);
+      expect(() =>
+        normalizeSettings(defaultSettings, {
+          reconstructionOptions: { gaussianSigma: NaN },
+        })
+      ).toThrow('finite');
+      expect(() =>
+        normalizeSettings(defaultSettings, {
+          reconstructionOptions: { fillHoles: 1 as any },
+        })
+      ).toThrow('Invalid reconstruction option');
+    } finally {
+      state.disposeState();
+    }
+  });
   it('defaults to approximate gathering and preserves history when its controls change', () => {
     const state = createAppState();
     try {

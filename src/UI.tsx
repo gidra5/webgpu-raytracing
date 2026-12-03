@@ -6,6 +6,8 @@ import {
   LensShape,
   NormalsType,
   Tonemapping,
+  ReconstructionFilter,
+  reconstructionParameters,
   SkyboxType,
   BlitView,
   SampleRetention,
@@ -180,9 +182,13 @@ export default function UI(props: { actions: UIActions }) {
         >
           {([k, v]) => (
             <option value={v}>
-              {k === 'Exr'
-                ? 'HDR environment'
-                : k.replace(/([a-z])([A-Z])/g, '$1 $2')}
+              {k === 'ASVGF'
+                ? 'A-SVGF'
+                : k === 'Atrous'
+                  ? 'À-trous'
+                  : k === 'Exr'
+                    ? 'HDR environment'
+                    : k.replace(/([a-z])([A-Z])/g, '$1 $2')}
             </option>
           )}
         </For>
@@ -631,6 +637,40 @@ export default function UI(props: { actions: UIActions }) {
                 'shadingModel',
                 'normalsType',
               ]
+            )}
+            {group(
+              'Reconstruction',
+              <>
+                {select(
+                  'Reconstruction',
+                  'reconstruction',
+                  ReconstructionFilter
+                )}
+                <For
+                  each={reconstructionParameters.filter((p) =>
+                    p.methods.includes(store.reconstruction)
+                  )}
+                >
+                  {(p) =>
+                    typeof store.reconstructionOptions[p.key] === 'boolean'
+                      ? check(p.label, 'reconstructionOptions.' + p.key)
+                      : number(
+                          p.label,
+                          'reconstructionOptions.' + p.key,
+                          p.min,
+                          p.max,
+                          p.step === 1 ? 1 : 'any'
+                        )
+                  }
+                </For>
+                <Show when={store.reconstruction === ReconstructionFilter.None}>
+                  <p class="hint">
+                    Choose a method to configure reconstruction.
+                  </p>
+                </Show>
+              </>,
+              false,
+              ['reconstruction', 'reconstructionOptions']
             )}
             {group(
               'Display',

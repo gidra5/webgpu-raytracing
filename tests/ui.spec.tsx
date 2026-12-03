@@ -10,6 +10,7 @@ import MemoryReport from '../src/MemoryReport';
 import {
   appState,
   ProjectionType,
+  ReconstructionFilter,
   SampleRetention,
   TransportMethod,
   TransportCorrectness,
@@ -134,6 +135,55 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     edit('Aperture radius', '0.1');
     expect(input('Focus distance')).toBeTruthy();
     tab('Render').click();
+    const reconstruction = host.querySelector<HTMLSelectElement>(
+      'select[aria-label="Reconstruction"]'
+    )!;
+    expect(
+      [...reconstruction.options].map((option) => option.textContent)
+    ).toEqual([
+      'None',
+      'Box',
+      'Tent',
+      'Gaussian',
+      'Bilateral',
+      'À-trous',
+      'SVGF',
+      'A-SVGF',
+    ]);
+    reconstruction.value = String(ReconstructionFilter.ASVGF);
+    reconstruction.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.reconstruction).toBe(ReconstructionFilter.ASVGF);
+    const reconstructionSection = reconstruction.closest('details')!;
+    expect(reconstructionSection.querySelector('summary')!.textContent).toBe(
+      'Reconstruction'
+    );
+    expect(input('Wavelet iterations').closest('details')).toBe(
+      reconstructionSection
+    );
+    expect(input('Gradient probe spacing (px)')).toBeTruthy();
+    edit('Wavelet iterations', '3');
+    edit('Gradient probe spacing (px)', '4');
+    expect(appState.store.reconstructionOptions.iterations).toBe(3);
+    expect(appState.store.reconstructionOptions.gradientTileSize).toBe(4);
+    reconstruction.value = String(ReconstructionFilter.Gaussian);
+    reconstruction.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(reconstructionSection.textContent).not.toContain(
+      'Gradient probe spacing'
+    );
+    expect(reconstructionSection.textContent).not.toContain(
+      'Wavelet iterations'
+    );
+    edit('Spatial sigma (px)', '0.85');
+    expect(appState.store.reconstructionOptions.gaussianSigma).toBe(0.85);
+    reconstructionSection
+      .querySelector<HTMLButtonElement>('button.reset')!
+      .click();
+    expect(appState.store.reconstruction).toBe(defaultSettings.reconstruction);
+    expect(appState.store.reconstructionOptions).toEqual(
+      defaultSettings.reconstructionOptions
+    );
+    expect(reconstructionSection.querySelectorAll('input')).toHaveLength(0);
+
     expect(input('Check cached sample visibility').checked).toBe(false);
     expect(input('Gather radius (pixels)').value).toBe(
       String(defaultSettings.reprojection.searchRadius)
