@@ -235,13 +235,25 @@ export async function createGPU(context: GPUCanvasContext) {
   const reactiveUniformBuffer = <T extends number | Iterable<number>>(
     size: number,
     value: Accessor<T>,
-    usage: GPUBufferUsageFlags = 0
+    usage: GPUBufferUsageFlags = 0,
+    label?: string
   ) => {
     const buffer = createUniformBuffer(
       size * Float32Array.BYTES_PER_ELEMENT,
-      undefined,
+      label,
       usage
     );
+    memory.tag(buffer, 'uniforms', [
+      {
+        name: 'Values',
+        type: 'f32',
+        offset: 0,
+        bytes: size * 4,
+        count: size,
+        stride: 4,
+      },
+    ]);
+    memoryChanged();
     createEffect(() => {
       const data = value();
       writeBuffer(
@@ -355,7 +367,7 @@ export async function createGPU(context: GPUCanvasContext) {
   };
   const createTexture = (
     source: CreateTextureSource,
-    options?: CreateTextureOptions
+    options?: CreateTextureOptions & { label?: string }
   ) => {
     const depth = source.depthOrArrayLayers ?? 1;
     const texture = device.createTexture({
@@ -797,9 +809,10 @@ export async function createGPU(context: GPUCanvasContext) {
     resources,
     tagResource: <T extends GPUBuffer | GPUTexture | GPUQuerySet>(
       resource: T,
-      category: Parameters<typeof memory.tag>[1]
+      category: Parameters<typeof memory.tag>[1],
+      layout?: Parameters<typeof memory.tag>[2]
     ) => {
-      memory.tag(resource, category);
+      memory.tag(resource, category, layout);
       memoryChanged();
       return resource;
     },

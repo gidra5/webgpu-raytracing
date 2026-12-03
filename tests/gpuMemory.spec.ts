@@ -72,3 +72,101 @@ it('counts array layers, 3D mip depth, packed formats and multisampling correctl
     })
   ).toBe(64 * 4 * 4);
 });
+
+import { createMemoryTracker } from '../src/gpuMemory';
+import { recordLayout } from '../src/memoryLayout';
+import { defs } from '../src/shaders/structs';
+import { sampleHistoryLayout } from '../src/shaders/sampleHistory';
+import { sampleHistoryMemoryLayout } from '../src/shaders/sampleHistoryMemory';
+
+it('reflects history sections and record strides for every active layout', () => {
+  for (const transport of [false, true])
+    for (const gi of [undefined, { cacheSize: 3 }])
+      for (const lens of [false, true])
+        for (const reservoir of [false, true]) {
+          const layout = sampleHistoryLayout(
+            15,
+            3,
+            transport,
+            2,
+            gi,
+            lens,
+            reservoir
+          );
+          const sections = sampleHistoryMemoryLayout(
+            15,
+            3,
+            transport,
+            2,
+            gi,
+            lens,
+            true,
+            reservoir
+          );
+          const end = Math.max(...sections.map((s) => s.offset + s.bytes));
+          expect(end).toBe(layout.bytes);
+          expect(sections.reduce((sum, s) => sum + s.bytes, 0)).toBe(
+            layout.bytes
+          );
+          for (const array of layout.sampleArrays) {
+            const section = sections.find((s) => s.name === array.name)!;
+            expect(section.offset).toBe(array.offset);
+            expect(section.stride).toBe(array.stride);
+            expect(section.count).toBe(layout.slots);
+          }
+          if (transport) {
+            expect(sections.find((s) => s.name === 'samples')!.stride).toBe(
+              layout.sampleBytes
+            );
+            expect(sections.find((s) => s.name === 'guides')!.offset).toBe(
+              layout.guideOffset
+            );
+          }
+          if (gi && !transport)
+            expect(
+              sections.find((s) => s.name === 'giCandidates')!.stride
+            ).toBe(layout.giCandidateBytes);
+        }
+});
+
+it('reports allocations in size order and updates when resources are retagged or released', () => {
+  const triangle = {
+    size: 192,
+    usage: GPUBufferUsage.STORAGE,
+    label: 'Triangle data',
+  } as GPUBuffer;
+  const history = {
+    size: 1024,
+    usage: GPUBufferUsage.STORAGE,
+    label: 'Sample history 0',
+  } as GPUBuffer;
+  const resources = new Set([triangle, history]);
+  const tracker = createMemoryTracker(resources, {
+    ...limits,
+    maxBufferSize: 65536,
+    maxStorageBufferBindingSize: 32768,
+  });
+  tracker.tag(
+    triangle,
+    'geometry',
+    recordLayout('Triangles', defs.structs.Face, 2)
+  );
+  tracker.tag(history, 'history');
+  const first = tracker.report();
+  expect(first.totalBytes).toBe(1216);
+  expect(first.resources.map((r) => r.label)).toEqual([
+    'Sample history 0',
+    'Triangle data',
+  ]);
+  const record = first.resources[1].layout![0];
+  expect(record.stride).toBe(96);
+  expect(record.count).toBe(2);
+  expect(record.fields!.reduce((sum, f) => sum + f.bytes, 0)).toBe(96);
+  expect(tracker.report()).toBe(first);
+  tracker.tag(history, 'other');
+  expect(tracker.report().resources[0].category).toBe('other');
+  resources.delete(history);
+  tracker.invalidate();
+  expect(tracker.report().totalBytes).toBe(192);
+  expect(tracker.report().resources[0].id).toBe(first.resources[1].id);
+});

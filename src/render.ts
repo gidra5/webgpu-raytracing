@@ -1,4 +1,5 @@
 import { mat4, vec2 } from 'gl-matrix';
+import { sampleHistoryMemoryLayout } from './shaders/sampleHistoryMemory';
 import { createGPU, type GPUContext, type PipelineBuilder } from './gpu';
 import {
   appState,
@@ -281,9 +282,20 @@ function createFramePipeline(
       store.camera.circleOfConfusion > 0,
       store.gBuffer.policy === SampleRetention.UniformReservoir
     );
+    const allocationLayout = sampleHistoryMemoryLayout(
+      layout.pixels,
+      layout.capacity,
+      layout.transport,
+      layout.guides,
+      usesLegacyGI(store) ? store.gi : undefined,
+      layout.lens,
+      true,
+      layout.reservoir
+    );
     return Array.from({ length: 2 }, (_, index) => ({
       imageTexture: gpu.tagResource(
         createTexture(options, {
+          label: 'Frame radiance ' + index,
           dimension: '2d',
           usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
         }),
@@ -295,7 +307,8 @@ function createFramePipeline(
           'Sample history ' + index,
           GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
         ),
-        'history'
+        'history',
+        allocationLayout
       ),
     }));
   });
@@ -336,21 +349,36 @@ function createFramePipeline(
   const [prevView, setPrevView] = createSignal<mat4>(mat4.create(), {
     equals: (a, b) => a && mat4.exactEquals(a, b),
   });
-  const viewInvBuffer = reactiveUniformBuffer(16, viewInvMatrix);
-  const previousViewInvBuffer = reactiveUniformBuffer(16, () =>
-    mat4.invert(mat4.create(), prevView())
-  );
-  const previousCameraBuffer = reactiveUniformBuffer(4, () => [
-    ...Array.from(prevView()).slice(12, 15),
+  const viewInvBuffer = reactiveUniformBuffer(
+    16,
+    viewInvMatrix,
     0,
-  ]);
+    'Camera inverse view'
+  );
+  const previousViewInvBuffer = reactiveUniformBuffer(
+    16,
+    () => mat4.invert(mat4.create(), prevView()),
+    0,
+    'Previous inverse view'
+  );
+  const previousCameraBuffer = reactiveUniformBuffer(
+    4,
+    () => [...Array.from(prevView()).slice(12, 15), 0],
+    0,
+    'Previous camera position'
+  );
   const viewBuffer = reactiveUniformBuffer(
     16,
     viewMatrix,
-    GPUBufferUsage.COPY_SRC
+    GPUBufferUsage.COPY_SRC,
+    'Camera world'
   );
-  viewBuffer.label = 'Camera world';
-  const viewProjBuffer = reactiveUniformBuffer(16, viewProjectionMatrix);
+  const viewProjBuffer = reactiveUniformBuffer(
+    16,
+    viewProjectionMatrix,
+    0,
+    'Camera view projection'
+  );
   const {
     materialsBuffer,
     facesBuffer,
@@ -411,11 +439,32 @@ function createFramePipeline(
     }
   });
   let previousBlit: GPURenderPipeline | undefined;
-  const seedUniformBuffer = createUniformBuffer(4);
+  const seedUniformBuffer = gpu.tagResource(
+    createUniformBuffer(4, 'Random seed'),
+    'uniforms',
+    [{ name: 'Seed', type: 'u32', offset: 0, bytes: 4 }]
+  );
   const giParametersBuffer = createUniformBuffer(
     32,
     'GI accumulation parameters'
   );
+  gpu.tagResource(giParametersBuffer, 'uniforms', [
+    ...[
+      'gain',
+      'offset',
+      'exponent',
+      'layerProbability',
+      'coupling',
+      'references',
+      'walkDepth',
+      'paused',
+    ].map((name, i) => ({
+      name,
+      type: i < 6 ? 'f32' : 'u32',
+      offset: i * 4,
+      bytes: 4,
+    })),
+  ]);
   createEffect(() => {
     const data = new ArrayBuffer(32),
       values = new Float32Array(data),
@@ -748,7 +797,46 @@ function createFramePipeline(
             tile++;
           }
       return {
-        buffer: createUniformBuffer(data.byteLength, 'Frame tile parameters'),
+        buffer: gpu.tagResource(
+          createUniformBuffer(data.byteLength, 'Frame tile parameters'),
+          'uniforms',
+          [
+            {
+              name: 'Tile / sample batch parameters',
+              offset: 0,
+              bytes: data.byteLength,
+              count: count * batches,
+              stride,
+              fields: [
+                ...[
+                  'counter',
+                  'motion',
+                  'offset.x',
+                  'offset.y',
+                  'paused',
+                  'retainedOnly',
+                  'sampleOffset',
+                  'renderProbability',
+                  'inheritNeighbors',
+                ].map((name, i) => ({
+                  name,
+                  type: i === 7 ? 'f32' : 'u32',
+                  offset: i * 4,
+                  bytes: 4,
+                })),
+                ...(stride > 36
+                  ? [
+                      {
+                        name: 'Dynamic uniform alignment padding',
+                        offset: 36,
+                        bytes: stride - 36,
+                      },
+                    ]
+                  : []),
+              ],
+            },
+          ]
+        ),
         data,
         count,
         batches,

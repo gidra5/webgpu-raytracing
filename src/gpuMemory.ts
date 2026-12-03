@@ -21,6 +21,7 @@ export type GPUMemoryLimits = Pick<
 export type GPUMemoryReport = {
   totalBytes: number;
   totalAvailableBytes: null;
+  resources: MemoryAllocation[];
   categories: {
     id: MemoryCategory;
     label: string;
@@ -32,6 +33,25 @@ export type GPUMemoryReport = {
   largestStorageBufferBytes: number;
   largestTextureDimension: number;
   largestTextureLayers: number;
+};
+
+export type MemoryLayout = {
+  name: string;
+  type?: string;
+  offset: number;
+  bytes: number;
+  count?: number;
+  stride?: number;
+  fields?: MemoryLayout[];
+};
+export type MemoryAllocation = {
+  id: number;
+  label: string;
+  kind: 'Buffer' | 'Texture' | 'Query set';
+  category: MemoryCategory;
+  bytes: number;
+  description: string;
+  layout?: MemoryLayout[];
 };
 
 /** Logical texture payload, including mipmaps, layers/depth and multisampling.
@@ -90,10 +110,18 @@ export function createMemoryTracker(
   limits: GPUMemoryLimits
 ) {
   const categories = new WeakMap<Resource, MemoryCategory>();
+  const layouts = new WeakMap<Resource, MemoryLayout[]>();
+  const ids = new WeakMap<Resource, number>();
+  let nextId = 1;
   let cached: GPUMemoryReport | undefined;
   return {
-    tag<T extends Resource>(resource: T, category: MemoryCategory): T {
+    tag<T extends Resource>(
+      resource: T,
+      category: MemoryCategory,
+      layout?: MemoryLayout[]
+    ): T {
       categories.set(resource, category);
+      if (layout) layouts.set(resource, layout);
       cached = undefined;
       return resource;
     },
@@ -112,10 +140,18 @@ export function createMemoryTracker(
         largestStorageBufferBytes = 0,
         largestTextureDimension = 0,
         largestTextureLayers = 0;
+      const allocations: MemoryAllocation[] = [];
       for (const resource of resources) {
         let bytes: number;
+        let kind: MemoryAllocation['kind'];
+        let description: string;
         let category = categories.get(resource);
         if ('size' in resource) {
+          kind = 'Buffer';
+          description = Object.entries(GPUBufferUsage)
+            .filter(([, flag]) => resource.usage & flag)
+            .map(([name]) => name)
+            .join(' · ');
           bytes = resource.size;
           largestBufferBytes = Math.max(largestBufferBytes, bytes);
           if (resource.usage & GPUBufferUsage.STORAGE)
@@ -130,6 +166,8 @@ export function createMemoryTracker(
                 ? 'diagnostics'
                 : 'other';
         } else if ('width' in resource) {
+          kind = 'Texture';
+          description = `${resource.width} × ${resource.height} × ${resource.depthOrArrayLayers} · ${resource.format} · ${resource.mipLevelCount} mip levels · ${resource.sampleCount} samples`;
           bytes = textureAllocationBytes(resource);
           if (resource.dimension === '2d') {
             largestTextureDimension = Math.max(
@@ -143,16 +181,31 @@ export function createMemoryTracker(
             );
           }
         } else {
+          kind = 'Query set';
+          description = `${resource.count} queries × 8 B`;
           bytes = resource.count * 8;
           category ??= 'diagnostics';
         }
         const row = rows.find((row) => row.id === (category ?? 'other'))!;
         row.bytes += bytes;
         row.count++;
+        if (!ids.has(resource)) ids.set(resource, nextId++);
+        allocations.push({
+          id: ids.get(resource)!,
+          label:
+            resource.label ||
+            `Unlabelled ${kind.toLowerCase()} ${ids.get(resource)}`,
+          kind,
+          category: row.id,
+          bytes,
+          description,
+          layout: layouts.get(resource),
+        });
       }
       return (cached = {
         totalBytes: rows.reduce((sum, row) => sum + row.bytes, 0),
         totalAvailableBytes: null,
+        resources: allocations.sort((a, b) => b.bytes - a.bytes || a.id - b.id),
         categories: rows.filter((row) => row.count > 0),
         limits: {
           maxBufferSize: limits.maxBufferSize,

@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest';
 import { render } from 'solid-js/web';
+import { page } from '@vitest/browser/context';
+import { recordLayout } from '../src/memoryLayout';
+import { defs } from '../src/shaders/structs';
 import UI from '../src/UI';
 import { testSettings as defaultSettings } from './support/appState';
 import { validateSampleHistoryAllocation } from '../src/shaders/sampleHistory';
@@ -16,6 +19,17 @@ it('shows allocation shares separately from real device limits without inventing
   const report = {
     totalBytes: 3 * 1048576,
     totalAvailableBytes: null,
+    resources: [
+      {
+        id: 1,
+        label: 'Triangle data',
+        kind: 'Buffer' as const,
+        category: 'geometry' as const,
+        bytes: 1048576,
+        description: 'STORAGE',
+        layout: recordLayout('Triangles', defs.structs.Face, 3),
+      },
+    ],
     categories: [
       {
         id: 'geometry' as const,
@@ -45,6 +59,10 @@ it('shows allocation shares separately from real device limits without inventing
   try {
     expect(host.textContent).toContain('Not reported by WebGPU');
     expect(host.textContent).toContain('3.0 MiB');
+    expect(host.textContent).toContain('Triangle data · 1.0 MiB · 33.3%');
+    expect(host.textContent).toContain('3 records × 96 B');
+    expect(host.textContent).toContain('materialIdx');
+    expect(host.textContent).toContain('Alignment padding');
     const meter = host.querySelector<HTMLMeterElement>(
       '[aria-label="Sample history and GI share of tracked memory"]'
     )!;
@@ -221,6 +239,38 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(disclosure('Reprojection').open).toBe(true);
     expect(tab('Render').getAttribute('aria-selected')).toBe('true');
     expect(document.pointerLockElement).toBe(null);
+    tab('Memory').click();
+    expect(tab('Memory').getAttribute('aria-selected')).toBe('true');
+    expect(host.querySelector('#panel-Memory')!.hasAttribute('hidden')).toBe(
+      false
+    );
+    expect(host.querySelector('#panel-Render')!.textContent).not.toContain(
+      'Tracked allocations'
+    );
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    host.style.cssText = 'position: fixed; inset: 0;';
+    try {
+      await page.viewport(320, 240);
+      tab('Render').click();
+      for (const detail of host.querySelectorAll<HTMLDetailsElement>(
+        '#panel-Render details'
+      ))
+        detail.open = true;
+      const panel = host.querySelector<HTMLElement>('.settings-panel')!;
+      const scroll = host.querySelector<HTMLElement>('.settings-scroll')!;
+      expect(panel.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        window.innerHeight - 8
+      );
+      expect(panel.getBoundingClientRect().right).toBeLessThanOrEqual(
+        window.innerWidth
+      );
+      expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+      expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
+      scroll.scrollTop = scroll.scrollHeight;
+      expect(scroll.scrollTop).toBeGreaterThan(0);
+    } finally {
+      await page.viewport(viewport.width, viewport.height);
+    }
   } finally {
     dispose();
     host.remove();

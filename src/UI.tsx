@@ -38,7 +38,7 @@ export type UIActions = {
   defaults: () => RendererSettings;
   cameras: () => SceneCamera[];
 };
-const tabs = ['Scene', 'Camera', 'Render', 'Debug'];
+const tabs = ['Scene', 'Camera', 'Render', 'Memory', 'Debug'];
 export default function UI(props: { actions: UIActions }) {
   const { store, runtime, setRuntime, setSettings } = appState;
   const historyMemoryMiB = () => {
@@ -395,7 +395,7 @@ export default function UI(props: { actions: UIActions }) {
                   </For>
                 </Show>
               </>,
-              true,
+              false,
               ['skybox', 'environmentIntensity', 'sunIntensity', 'sunDirection']
             )}
             {group(
@@ -554,7 +554,7 @@ export default function UI(props: { actions: UIActions }) {
                   )}
                 </Show>
               </>,
-              true,
+              false,
               [
                 'camera.projectionType',
                 'camera.fov',
@@ -623,7 +623,7 @@ export default function UI(props: { actions: UIActions }) {
                 {select('Shading model', 'shadingModel', ShadingModel)}
                 {select('Surface normals', 'normalsType', NormalsType)}
               </>,
-              true,
+              false,
               [
                 'resolutionScale',
                 'pixelRenderProbability',
@@ -632,14 +632,13 @@ export default function UI(props: { actions: UIActions }) {
                 'normalsType',
               ]
             )}
-            {group('GPU memory', <MemoryReport report={runtime.memory} />)}
             {group(
               'Display',
               <>
                 {number('Exposure multiplier', 'exposure', 0.00001)}
                 {select('Tone mapping', 'tonemapping', Tonemapping)}
               </>,
-              true,
+              false,
               ['exposure', 'tonemapping']
             )}
             {group(
@@ -661,7 +660,7 @@ export default function UI(props: { actions: UIActions }) {
                     ? (runtime.historyBufferLimitBytes / 1048576).toFixed(0) +
                       ' MiB'
                     : '—'}
-                  . See GPU memory for the full resource breakdown.
+                  . See the Memory tab for the full resource breakdown.
                 </p>
                 <p class="hint">
                   Each retained record keeps its own position and contribution.
@@ -671,7 +670,7 @@ export default function UI(props: { actions: UIActions }) {
                   movement, until paused.
                 </p>
               </>,
-              true,
+              false,
               ['gBuffer.layers', 'gBuffer.samples', 'gBuffer.policy']
             )}
             {group(
@@ -964,6 +963,14 @@ export default function UI(props: { actions: UIActions }) {
             )}
           </section>
           <section
+            id="panel-Memory"
+            role="tabpanel"
+            aria-labelledby="tab-Memory"
+            hidden={tab() !== 'Memory'}
+          >
+            <MemoryReport report={runtime.memory} />
+          </section>
+          <section
             id="panel-Debug"
             role="tabpanel"
             aria-labelledby="tab-Debug"
@@ -994,7 +1001,7 @@ export default function UI(props: { actions: UIActions }) {
                 {check('Show instance BVH', 'debugBVH')}
                 {check('Retained samples only', 'reprojection.debug')}
               </>,
-              true,
+              false,
               ['blitView', 'depthLayer', 'debugBVH', 'reprojection.debug']
             )}
             {group(

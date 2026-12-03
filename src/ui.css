@@ -1,6 +1,10 @@
 .settings-panel {
   box-sizing: border-box;
   position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
   width: min(360px, calc(100vw - 16px));
   margin: 8px;
   color: #e8e8e8;
@@ -14,6 +18,7 @@
   pointer-events: auto;
 }
 .settings-panel header {
+  flex-shrink: 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -68,10 +73,31 @@
   border-color: #797f89;
 }
 .settings-scroll {
-  max-height: calc(100dvh - 118px);
+  min-height: 0;
   overflow: auto;
   padding: 2px 10px 10px;
   scrollbar-width: thin;
+}
+.settings-panel > div:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.settings-panel nav {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.memory-allocation summary {
+  overflow-wrap: anywhere;
+}
+.memory-layout {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 2px solid #ffffff25;
+  overflow-wrap: anywhere;
+}
+.memory-layout p {
+  font-variant-numeric: tabular-nums;
 }
 .settings-panel details {
   border-bottom: 1px solid #ffffff19;

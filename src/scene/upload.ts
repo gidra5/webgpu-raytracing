@@ -6,6 +6,7 @@ import { defs } from '../shaders/structs';
 import { buildInstanceBVH, refitInstances } from './acceleration';
 import { hierarchyDepth } from '../bv';
 import type { MemoryCategory } from '../gpuMemory';
+import { recordLayout } from '../memoryLayout';
 
 /** Each upload owns its layout. Shared meshes are stored once, instances carry transforms. */
 export function createSceneUploader(gpu: GPUContext) {
@@ -25,7 +26,40 @@ export function createSceneUploader(gpu: GPUContext) {
       GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | usage,
       true
     );
-    gpu.tagResource(result, category);
+    const type = {
+      'Triangle data': defs.structs.Face,
+      'Mesh and instance BVHs': defs.structs.BoundingVolume,
+      Instances: defs.structs.Model,
+      'PBR materials and lights': defs.structs.Material,
+    }[label];
+    const layout = type
+      ? recordLayout(label, type, data.byteLength / type.size)
+      : label === 'Mesh normals'
+        ? [
+            {
+              name: 'Normals',
+              offset: 0,
+              bytes: data.byteLength,
+              count: data.byteLength / 16,
+              stride: 16,
+              fields: [
+                { name: 'xyz · vec3f', offset: 0, bytes: 12 },
+                { name: 'Alignment padding', offset: 12, bytes: 4 },
+              ],
+            },
+          ]
+        : label === 'Mesh UVs'
+          ? [
+              {
+                name: 'UV · vec2f',
+                offset: 0,
+                bytes: data.byteLength,
+                count: data.byteLength / 8,
+                stride: 8,
+              },
+            ]
+          : undefined;
+    gpu.tagResource(result, category, layout);
     new Uint8Array(result.getMappedRange()).set(new Uint8Array(data));
     result.unmap();
     return result;
@@ -237,6 +271,28 @@ export function createSceneUploader(gpu: GPUContext) {
         'acceleration'
       ),
       modelsBuffer = buffer(modelData, 'Instances');
+    gpu.tagResource(bvhFacesBuffer, 'acceleration', [
+      {
+        name: 'BVH primitive indices · u32',
+        offset: 0,
+        bytes: emitterOffset * 4,
+        count: emitterOffset,
+        stride: 4,
+      },
+      {
+        name: 'Emissive triangles',
+        offset: emitterOffset * 4,
+        bytes: emitterCount * 16,
+        count: emitterCount,
+        stride: 16,
+        fields: [
+          { name: 'Instance index · u32', offset: 0, bytes: 4 },
+          { name: 'Face index · u32', offset: 4, bytes: 4 },
+          { name: 'Cumulative probability · f32', offset: 8, bytes: 4 },
+          { name: 'Area · f32', offset: 12, bytes: 4 },
+        ],
+      },
+    ]);
     return {
       facesBuffer,
       normalsBuffer,

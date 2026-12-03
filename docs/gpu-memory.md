@@ -14,7 +14,7 @@ settings containing them are accepted and those fields are discarded. There is
 no replacement hidden byte budget. History is validated against the actual
 texture-dimension, storage-binding and buffer limits before settings commit.
 
-**Render → GPU memory** reports estimated live allocation payload for mesh and
+The **Memory** tab reports estimated live allocation payload for mesh and
 instance data, acceleration structures, material/light buffers, material textures,
 environment maps, sample history/GI, frame images, uniforms, and diagnostics or
 readback buffers. Texture estimates include mipmaps, layers/depth and sample
@@ -22,6 +22,15 @@ count. Query entries count their logical 64-bit payload. The report is cached
 until allocations, releases or categories change, rather than rescanning resources
 on every frame. Coalesced allocation notifications refresh the panel between
 frames too, including during loading, resize and disposal.
+
+Individual allocations are listed by size with their share of the tracked total.
+Expand buffers to inspect section offsets, record counts, record strides, field
+sizes, and alignment padding. Geometry and history layouts are reflected from
+the WGSL definitions used by the renderer, including the active history mode,
+GI, reservoir, and lens options. Counts describe allocated capacity, not how many
+records currently hold useful samples. Texture entries show dimensions, format,
+mip levels, and sample count. The settings panel stays below viewport height and
+scrolls its content while keeping the header and tabs visible.
 
 Category bars show shares of the renderer's tracked total. Separate gauges compare
 the largest buffer, largest storage buffer, 2D texture dimension and array-layer
