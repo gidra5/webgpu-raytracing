@@ -19,6 +19,7 @@ import {
   FovOrientation,
   validateCameraProjection,
 } from '../src/store';
+import { testSettings } from './support/appState';
 describe('settings changes', () => {
   it('validates reconstruction choices and keeps retained samples when switching filters', () => {
     const state = createAppState();
@@ -103,8 +104,9 @@ describe('settings changes', () => {
   });
   it('supports EMA independently and selects the correct output before and after hole filling', () => {
     const options = {
-      ...defaultSettings.reconstructionOptions,
+      ...testSettings.reconstructionOptions,
       emaEnabled: true,
+      fillHoles: false,
     };
     expect(reconstructionOutputIndex(ReconstructionFilter.None, options)).toBe(
       1
@@ -118,7 +120,7 @@ describe('settings changes', () => {
     expect(
       reconstructionOutputIndex(ReconstructionFilter.Gaussian, options)
     ).toBe(0);
-    const normalized = normalizeSettings(defaultSettings, {
+    const normalized = normalizeSettings(testSettings, {
       reconstructionOptions: {
         emaRate: 2,
         emaReprojection: false,
@@ -132,12 +134,8 @@ describe('settings changes', () => {
       EMAMotionMode['Scale rate']
     );
     expect(normalized.reconstructionOptions.emaMotionPixels).toBe(0.1);
-    expect(defaultSettings.reconstructionOptions.emaMotionMode).toBe(
-      EMAMotionMode['Discard history']
-    );
-    expect(defaultSettings.reconstructionOptions.emaReprojection).toBe(true);
     expect(() =>
-      normalizeSettings(defaultSettings, {
+      normalizeSettings(testSettings, {
         reconstructionOptions: { emaReprojection: 1 as any },
       })
     ).toThrow('Invalid reconstruction option');

@@ -1,6 +1,7 @@
 import {
   createAppState,
   defaultSettings,
+  EMAMotionMode,
   SampleRetention,
   TransportMethod,
   SamplingMethod,
@@ -12,6 +13,10 @@ export const testSettings = {
   reconstructionOptions: {
     ...defaultSettings.reconstructionOptions,
     emaEnabled: false,
+    emaRate: 0.05,
+    emaReprojection: true,
+    emaMotionMode: EMAMotionMode['Discard history'],
+    emaMotionPixels: 32,
     fillHoles: false,
   },
   multiview: { ...structuredClone(defaultSettings.multiview), enabled: false },
