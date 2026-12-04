@@ -10,6 +10,7 @@ import {
   defaultSettings,
   classifySettings,
   ReconstructionFilter,
+  EMAMotionMode,
   TransportMethod,
   TransportCorrectness,
   ShadingModel,
@@ -118,12 +119,37 @@ describe('settings changes', () => {
       reconstructionOutputIndex(ReconstructionFilter.Gaussian, options)
     ).toBe(0);
     const normalized = normalizeSettings(defaultSettings, {
-      reconstructionOptions: { emaRate: 2 },
+      reconstructionOptions: {
+        emaRate: 2,
+        emaReprojection: false,
+        emaMotionMode: EMAMotionMode['Scale rate'],
+        emaMotionPixels: 0,
+      },
     });
     expect(normalized.reconstructionOptions.emaRate).toBe(1);
+    expect(normalized.reconstructionOptions.emaReprojection).toBe(false);
+    expect(normalized.reconstructionOptions.emaMotionMode).toBe(
+      EMAMotionMode['Scale rate']
+    );
+    expect(normalized.reconstructionOptions.emaMotionPixels).toBe(0.1);
+    expect(defaultSettings.reconstructionOptions.emaMotionMode).toBe(
+      EMAMotionMode['Discard history']
+    );
+    expect(defaultSettings.reconstructionOptions.emaReprojection).toBe(true);
+    expect(() =>
+      normalizeSettings(defaultSettings, {
+        reconstructionOptions: { emaReprojection: 1 as any },
+      })
+    ).toThrow('Invalid reconstruction option');
     expect(
       classifySettings({
-        reconstructionOptions: { emaEnabled: true, emaRate: 0.25 },
+        reconstructionOptions: {
+          emaEnabled: true,
+          emaRate: 0.25,
+          emaReprojection: false,
+          emaMotionMode: EMAMotionMode['Scale rate'],
+          emaMotionPixels: 4,
+        },
       })
     ).toBe('display');
   });

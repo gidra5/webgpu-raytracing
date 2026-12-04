@@ -14,6 +14,7 @@ import {
   appState,
   ProjectionType,
   ReconstructionFilter,
+  EMAMotionMode,
   SampleRetention,
   TransportMethod,
   TransportCorrectness,
@@ -259,9 +260,41 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     );
     expect(reconstructionSection.querySelectorAll('input')).toHaveLength(2);
     input('Pixel color EMA').click();
-    edit('EMA rate (new color weight)', '0.25');
+    expect(input('EMA samples').valueAsNumber).toBe(
+      2 / defaultSettings.reconstructionOptions.emaRate - 1
+    );
+    edit('EMA samples', '7');
     expect(appState.store.reconstructionOptions.emaEnabled).toBe(true);
     expect(appState.store.reconstructionOptions.emaRate).toBe(0.25);
+    edit('EMA samples', '1');
+    expect(appState.store.reconstructionOptions.emaRate).toBe(1);
+    edit('EMA samples', '0');
+    expect(input('EMA samples').valueAsNumber).toBe(1);
+    expect(appState.store.reconstructionOptions.emaRate).toBe(1);
+    edit('EMA samples', '99');
+    expect(appState.store.reconstructionOptions.emaRate).toBe(0.02);
+    expect(input('Reproject EMA history').checked).toBe(true);
+    const motionMode = () =>
+      host.querySelector<HTMLSelectElement>(
+        'select[aria-label="EMA during movement"]'
+      )!;
+    expect(motionMode().selectedOptions[0].textContent).toBe('Use base rate');
+    input('Reproject EMA history').click();
+    expect(appState.store.reconstructionOptions.emaReprojection).toBe(false);
+    expect(motionMode().selectedOptions[0].textContent).toBe('Discard history');
+    expect(Number(motionMode().value)).toBe(EMAMotionMode['Discard history']);
+    motionMode().value = String(EMAMotionMode['Scale rate']);
+    motionMode().dispatchEvent(new Event('change', { bubbles: true }));
+    edit('Movement for full replacement (px)', '4');
+    expect(appState.store.reconstructionOptions.emaMotionMode).toBe(
+      EMAMotionMode['Scale rate']
+    );
+    expect(appState.store.reconstructionOptions.emaMotionPixels).toBe(4);
+    input('Reproject EMA history').click();
+    expect(motionMode().selectedOptions[0].textContent).toBe('Scale rate');
+    expect(input('Movement for full replacement (px)').valueAsNumber).toBe(4);
+    edit('Movement for full replacement (px)', '6');
+    expect(appState.store.reconstructionOptions.emaMotionPixels).toBe(6);
     expect(appState.store.reconstruction).toBe(ReconstructionFilter.None);
     input('Pixel color EMA').click();
     input('Fill unsampled pixels').click();

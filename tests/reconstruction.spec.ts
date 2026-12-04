@@ -4,7 +4,7 @@ import { facesBVH } from '../src/bv';
 import { createFace } from '../src/scene/geometry';
 import { createRenderer } from '../src/render';
 import { createTestState } from './support/appState';
-import { ReconstructionFilter, SkyboxType } from '../src/store';
+import { ReconstructionFilter, SkyboxType, EMAMotionMode } from '../src/store';
 
 it('compiles all reconstruction passes and releases resources when disabled', async () => {
   const canvas = document.createElement('canvas');
@@ -160,6 +160,17 @@ it('compiles all reconstruction passes and releases resources when disabled', as
     );
     expect(afterRateChange[0]).toBe(emaHistory[0]);
     expect(afterRateChange[1]).toBe(emaHistory[1]);
+    state.setSettings({ reconstructionOptions: { emaReprojection: false } });
+    expect(await renderer.debugGPU!.device.popErrorScope()).toBeNull();
+    renderer.debugGPU!.device.pushErrorScope('validation');
+    state.setSettings({
+      reconstructionOptions: { emaMotionMode: EMAMotionMode['Scale rate'] },
+    });
+    expect(await renderer.debugGPU!.device.popErrorScope()).toBeNull();
+    renderer.debugGPU!.device.pushErrorScope('validation');
+    state.setSettings({ reconstructionOptions: { emaReprojection: true } });
+    expect(await renderer.debugGPU!.device.popErrorScope()).toBeNull();
+    renderer.debugGPU!.device.pushErrorScope('validation');
     state.setSettings({ reconstructionOptions: { fillHoles: true } });
     expect(await renderer.debugGPU!.device.popErrorScope()).toBeNull();
     state.setSettings({

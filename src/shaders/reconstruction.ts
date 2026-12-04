@@ -1,6 +1,7 @@
 import { populationConfidenceWGSL } from './reconstructionConfidence';
 import {
   ReconstructionFilter as Filter,
+  EMAMotionMode,
   defaultReconstructionOptions,
   type ReconstructionOptions,
 } from '../store';
@@ -435,8 +436,8 @@ export const spatialShader = (
   }
 `;
 
-/** Reprojected linear-HDR EMA, before hole filling. Geometry validation is
- * independent of radiance validity; inferred spatial fills never enter history. */
+/** Linear-HDR EMA, optionally surface-reprojected, before hole filling.
+ * Inferred spatial fills never enter history. */
 export const emaShader = (
   rate: number,
   o: ReconstructionOptions = defaultReconstructionOptions
@@ -452,26 +453,55 @@ export const emaShader = (
     return dot(a.normal.xyz,b.normal.xyz)>=f32(${o.historyNormal})&&
       max(abs(dot(delta,a.normal.xyz)),abs(dot(delta,b.normal.xyz)))<=footprint*f32(${o.historyDepth});
   }
+  fn emaHistoryPosition(geometry:ReconstructionPixel,pixel:vec2u)->vec3f {
+    let center=vec2f(pixel)+0.5;
+    if frame.motion==0u{return vec3f(center,1);}
+    var sample:HistorySample;
+    sample.position=geometry.position.xyz;sample.objectIdx=bitcast<u32>(geometry.position.w);
+    let old=projectHistorySampleInView(sample,previousViewInvMatrix);
+    let now=projectHistorySampleInView(sample,viewInvMatrix);
+    // Preserve subpixel sample offsets when applying the surface's motion.
+    return vec3f(old.xy-now.xy+center,min(old.z,now.z));
+  }
   @compute @workgroup_size(8,8)
   fn main(@builtin(global_invocation_id) id:vec3u) {
     let size=textureDimensions(inputImage);if any(id.xy>=size){return;}
     let idx=id.x+id.y*size.x+id.z*size.x*size.y;
     let geometry=currentReconstruction[idx];
     let current=textureLoad(inputImage,id.xy,id.z);
+    let baseRate=f32(${rate})*clamp(frame.renderProbability,0.0,1.0);
+    var blendRate=baseRate;
+    ${
+      !o.emaReprojection || o.emaMotionMode === EMAMotionMode['Scale rate']
+        ? /* wgsl */ `
+    if frame.motion!=0u {
+      blendRate=1.0;
+      ${
+        o.emaMotionMode === EMAMotionMode['Scale rate']
+          ? /* wgsl */ `
+      if geometry.moments.w>0.0 {
+        let projected=emaHistoryPosition(geometry,id.xy);
+        if projected.z>0.0 {
+          let movement=length(projected.xy-(vec2f(id.xy)+0.5));
+          blendRate=mix(baseRate,1.0,clamp(movement/f32(${o.emaMotionPixels}),0.0,1.0));
+        }
+      }
+      `
+          : ''
+      }
+    }
+    `
+        : ''
+    }
     var previous=vec3f(0);var total=0.0;
     // View-dependent shading can reset the tracer counter on camera movement.
-    // EMA still reprojects in that frame, subject to geometry/history validity.
-    if (frame.counter>0u||frame.motion!=0u)&&geometry.moments.w>0.0 {
-      var projected=vec3f(vec2f(id.xy)+0.5,1);
-      if frame.motion!=0u {
-        var sample:HistorySample;
-        sample.position=geometry.position.xyz;sample.objectIdx=bitcast<u32>(geometry.position.w);
-        let old=projectHistorySampleInView(sample,previousViewInvMatrix);
-        let now=projectHistorySampleInView(sample,viewInvMatrix);
-        // Move the pixel center by the surface's motion, preserving subpixel
-        // sample offsets rather than repeatedly resampling stationary jitter.
-        projected=vec3f(old.xy-now.xy+vec2f(id.xy)+0.5,min(old.z,now.z));
-      }
+    // EMA can still use history in that frame.
+    if (frame.counter>0u||frame.motion!=0u)&&blendRate<1.0 {
+      ${
+        o.emaReprojection
+          ? /* wgsl */ `
+      if geometry.moments.w>0.0 {
+      let projected=emaHistoryPosition(geometry,id.xy);
       if projected.z>0.0&&all(projected.xy>=vec2f(0))&&all(projected.xy<viewportf) {
         let origin=vec2i(floor(projected.xy-0.5));let fraction=fract(projected.xy-0.5);
         for(var y=0;y<2;y++){for(var x=0;x<2;x++){
@@ -484,12 +514,19 @@ export const emaShader = (
           previous+=value.rgb*weight;total+=weight;
         }}
       }
+      }
+      `
+          : /* wgsl */ `
+      let value=textureLoad(previousEMA,id.xy,id.z);
+      if value.w>0.0{previous=value.rgb;total=1.0;}
+      `
+      }
     }
     let validHistory=total>0.001;
     if validHistory{previous/=total;}
     var result=current;var history=vec4f(0);
     if current.w>=0.0 {
-      if validHistory{result=vec4f(mix(previous,current.rgb,f32(${rate})),current.w);}
+      if validHistory{result=vec4f(mix(previous,current.rgb,blendRate),current.w);}
       history=vec4f(result.rgb,1);
     }else if validHistory {
       result=vec4f(previous,0);history=vec4f(previous,1);

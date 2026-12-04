@@ -3,9 +3,15 @@ import { mat4 } from 'gl-matrix';
 import { createGPU } from '../src/gpu';
 import { emaShader } from '../src/shaders/reconstruction';
 import reproject from '../src/shaders/reprojection';
-import { defaultSettings, ProjectionType, FovOrientation } from '../src/store';
+import {
+  defaultReconstructionOptions,
+  EMAMotionMode,
+  defaultSettings,
+  ProjectionType,
+  FovOrientation,
+} from '../src/store';
 
-it('reprojects EMA across camera movement, validates surfaces, and renormalizes valid bilinear taps', async () => {
+it('handles reprojected EMA and motion-dependent screen-pixel accumulation', async () => {
   const canvas = document.createElement('canvas');
   const gpu = await createGPU(canvas.getContext('webgpu')!);
   const { device } = gpu;
@@ -57,7 +63,7 @@ it('reprojects EMA across camera movement, validates surfaces, and renormalizes 
       'Previous EMA geometry',
       GPUBufferUsage.COPY_DST
     );
-    const frame = gpu.createUniformBuffer(16),
+    const frame = gpu.createUniformBuffer(32),
       view = gpu.createUniformBuffer(64),
       oldView = gpu.createUniformBuffer(64);
     gpu.writeBuffer(view, 0, mat4.create() as Float32Array);
@@ -70,7 +76,17 @@ it('reprojects EMA across camera movement, validates surfaces, and renormalizes 
         fovOrientation: FovOrientation.Horizontal,
       },
     };
-    for (const [rate, counter, motion, shift, mismatch] of [
+    for (const [
+      rate,
+      counter,
+      motion,
+      shift,
+      mismatch,
+      reprojection = true,
+      motionMode = EMAMotionMode['Discard history'],
+      probability = 1,
+      rotation = 0,
+    ] of [
       [0, 1, 0, 0, ''],
       [0.25, 1, 0, 0, ''],
       [1, 1, 0, 0, ''],
@@ -86,6 +102,46 @@ it('reprojects EMA across camera movement, validates surfaces, and renormalizes 
       [0.25, 1, 1, 1, 'normal'],
       [0.25, 1, 1, 0.5, 'mixed'],
       [0.25, 1, 1, 1, 'missing geometry'],
+      [0.25, 1, 1, 1, '', false],
+      [0.25, 0, 1, 10, 'object', false],
+      [0.25, 1, 1, 1, 'missing geometry', false],
+      [0.25, 0, 0, 0, '', false],
+      [0.25, 1, 0, 0, '', false],
+      [0, 1, 1, 1, '', false],
+      [0.25, 1, 1, 0, '', false, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 0.5, '', false, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, -0.5, '', false, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 1, '', false, EMAMotionMode['Scale rate']],
+      [0.25, 0, 1, 1, '', false, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 2, '', false, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 10, '', false, EMAMotionMode['Scale rate']],
+      [0, 1, 1, 1, '', false, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 0.5, 'missing geometry', false, EMAMotionMode['Scale rate']],
+      [0.25, 1, 0, 0, '', true, EMAMotionMode['Discard history'], 0.25],
+      [0.25, 1, 0, 0, '', true, EMAMotionMode['Discard history'], 0],
+      [0.25, 1, 0, 0, '', false, EMAMotionMode['Discard history'], 0.25],
+      [0.25, 1, 0, 0, '', false, EMAMotionMode['Discard history'], 0],
+      [0.25, 1, 1, 1, '', false, EMAMotionMode['Discard history'], 0.25],
+      [0.25, 1, 1, 1, '', false, EMAMotionMode['Discard history'], 0],
+      [0.25, 1, 1, 0.5, '', false, EMAMotionMode['Scale rate'], 0.25],
+      [0.25, 1, 1, 0.5, '', false, EMAMotionMode['Scale rate'], 0],
+      [0.25, 1, 1, 2, '', false, EMAMotionMode['Scale rate'], 0.25],
+      [0.25, 1, 1, 2, '', false, EMAMotionMode['Scale rate'], 0],
+      [0.25, 1, 1, 0, '', false, EMAMotionMode['Scale rate'], 1, Math.PI / 3],
+      [0.25, 1, 1, 0, 'invalid projection', false, EMAMotionMode['Scale rate']],
+      [0.25, 1, 0, 0, '', true, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 0, '', true, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 0.5, '', true, EMAMotionMode['Scale rate']],
+      [0.25, 0, 1, 0.5, '', true, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 1, '', true, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, -0.5, '', true, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 2, '', true, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 0.5, '', true, EMAMotionMode['Scale rate'], 0.25],
+      [0.25, 1, 1, 0.5, '', true, EMAMotionMode['Scale rate'], 0],
+      [0.25, 1, 1, 2, '', true, EMAMotionMode['Scale rate'], 0],
+      [0.25, 1, 1, 0.5, 'mixed', true, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 0.5, 'object', true, EMAMotionMode['Scale rate']],
+      [0.25, 1, 1, 0.5, 'missing geometry', true, EMAMotionMode['Scale rate']],
     ] as const) {
       device.pushErrorScope('validation');
       const currentData = new ArrayBuffer(8 * 64),
@@ -145,8 +201,12 @@ it('reprojects EMA across camera movement, validates surfaces, and renormalizes 
       gpu.writeBuffer(oldGeometry, 0, oldData);
       const inverse = mat4.create();
       inverse[12] = shift / 2;
+      if (rotation) mat4.rotateZ(inverse, inverse, rotation);
+      if (mismatch === 'invalid projection') inverse[14] = 4;
       gpu.writeBuffer(oldView, 0, inverse as Float32Array);
-      gpu.writeBuffer(frame, 0, new Uint32Array([counter, motion, 0, 0]));
+      const frameData = new Uint32Array([counter, motion, 0, 0, 0, 0, 0, 0]);
+      new Float32Array(frameData.buffer)[7] = probability;
+      gpu.writeBuffer(frame, 0, frameData);
       const p = gpu.computePipeline({
         shader: (x) => `
         ${x.bindStorageTexture('inputImage', 'read-only', input, true)}
@@ -158,12 +218,12 @@ it('reprojects EMA across camera movement, validates surfaces, and renormalizes 
         ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', view)}
         ${x.bindVarBuffer('uniform', 'viewInvMatrix:mat4x4f', view)}
         ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', oldView)}
-        struct Frame{counter:u32,motion:u32,offset:vec2u}
+        struct Frame{counter:u32,motion:u32,offset:vec2u,paused:u32,retainedOnly:u32,sampleOffset:u32,renderProbability:f32}
         ${x.bindVarBuffer('uniform', 'frame:Frame', frame)}
         struct HistorySample{position:vec3f,objectIdx:u32,lens:vec2f}
         const MISS_OBJECT=0xffffffffu;const viewport=vec2u(4,1);const viewportf=vec2f(viewport);const jitter=vec2f(0);
         ${reproject(settings)}
-        ${emaShader(rate)}
+        ${emaShader(rate, { ...defaultReconstructionOptions, emaReprojection: reprojection, emaMotionMode: motionMode, emaMotionPixels: 2 })}
       `,
       });
       const encoder = device.createCommandEncoder();
@@ -191,22 +251,41 @@ it('reprojects EMA across camera movement, validates surfaces, and renormalizes 
       const values = new Float32Array(readback.getMappedRange());
       for (let layer = 0; layer < 2; layer++)
         for (let x = 0; x < 4; x++) {
-          const oldX = x + (motion ? shift : 0);
+          const oldX = x + (motion && reprojection ? shift : 0);
+          const baseRate = rate * probability;
+          const movement = Math.hypot(
+            shift + (Math.cos(rotation) - 1) * (x + 0.5 - 2),
+            Math.sin(rotation) * (x + 0.5 - 2)
+          );
+          const blendRate =
+            motion &&
+            (!reprojection || motionMode === EMAMotionMode['Scale rate'])
+              ? motionMode === EMAMotionMode['Scale rate'] &&
+                !['missing geometry', 'invalid projection'].includes(mismatch)
+                ? baseRate + (1 - baseRate) * Math.min(movement / 2, 1)
+                : 1
+              : baseRate;
           let sum = 0,
             total = 0;
           if (
             (counter > 0 || motion !== 0) &&
+            blendRate < 1 &&
             oldX + 0.5 >= 0 &&
             oldX + 0.5 < 4 &&
-            !['object', 'depth', 'normal', 'missing geometry'].includes(
-              mismatch
-            )
+            (!reprojection ||
+              !['object', 'depth', 'normal', 'missing geometry'].includes(
+                mismatch
+              ))
           ) {
             const origin = Math.floor(oldX),
               fraction = oldX - origin;
             for (let tap = 0; tap < 2; tap++) {
               const j = origin + tap;
-              if (j < 0 || j >= 2 || (mismatch === 'mixed' && j === 1))
+              if (
+                j < 0 ||
+                j >= 2 ||
+                (reprojection && mismatch === 'mixed' && j === 1)
+              )
                 continue;
               const w = tap ? fraction : 1 - fraction;
               sum += (2 + 2 * j + layer) * w;
@@ -218,13 +297,24 @@ it('reprojects EMA across camera movement, validates surfaces, and renormalizes 
             old = valid ? sum / total : 0;
           const expected = hasColor
             ? valid
-              ? old * (1 - rate) + (10 + layer) * rate
+              ? old * (1 - blendRate) + (10 + layer) * blendRate
               : 10 + layer
             : old;
           const offset = layer * 64 + x * 4;
           expect(
             values[offset],
-            JSON.stringify({ rate, motion, shift, mismatch, x, layer })
+            JSON.stringify({
+              rate,
+              motion,
+              shift,
+              mismatch,
+              reprojection,
+              motionMode,
+              probability,
+              rotation,
+              x,
+              layer,
+            })
           ).toBeCloseTo(expected, 5);
           expect(values[offset + 3]).toBe(hasColor ? 4 : valid ? 0 : -1);
           expect(values[128 + offset + 3]).toBe(hasColor || valid ? 1 : 0);

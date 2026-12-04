@@ -4,6 +4,13 @@ import {
   diffuseComposeShader,
 } from './shaders/reconstructionDiffuse';
 import { mat4, vec2 } from 'gl-matrix';
+import {
+  createMotionExposure,
+  shutterSamples,
+  type CameraPose,
+  type MotionExposure,
+} from './motionExposure';
+import { samplingHash } from './sampling/types';
 import { sampleHistoryMemoryLayout } from './shaders/sampleHistoryMemory';
 import { createGPU, type GPUContext, type PipelineBuilder } from './gpu';
 import {
@@ -12,6 +19,7 @@ import {
   type RendererSettings,
   Tonemapping,
   ReconstructionFilter,
+  emaNeedsGeometry,
   SkyboxType,
   BlitView,
   ShadingModel,
@@ -34,6 +42,10 @@ import rng from './shaders/rng';
 import { samplingModule } from './shaders/sampling';
 import { createSamplingResources } from './sampling/resources';
 import { createBloom } from './bloom';
+import { createMotionBlur } from './motionBlur';
+import { motionVectorShader } from './shaders/motionBlur';
+import { motionTracingShader } from './shaders/motionTracing';
+import { bloomReprojectionTypes } from './shaders/bloomReprojection';
 import { createAperture } from './aperture';
 import { bloomLayout } from './shaders/bloom';
 import {
@@ -600,32 +612,28 @@ function createFramePipeline(
     normalsBuffer,
     uvsBuffer,
   } = sceneGPU;
-  const bloom = createBloom(
-    gpu,
-    store,
-    () => {
+  const postprocessInput = () => {
+    const reconstruction = reconstructionData();
+    return {
+      texture: reconstruction
+        ? reconstruction.images[
+            reconstructionOutputIndex(
+              store.reconstruction,
+              store.reconstructionOptions,
+              diffuseActive()
+            )
+          ]
+        : imageTextureArray(),
+      normalized: !!reconstruction,
+    };
+  };
+  // Shared retained surfaces and reconstruction anchors for screen-space effects.
+  const screenGeometry = {
+    shader: (x: PipelineBuilder) => {
       const reconstruction = reconstructionData();
-      return {
-        texture: reconstruction
-          ? reconstruction.images[
-              reconstructionOutputIndex(
-                store.reconstruction,
-                store.reconstructionOptions,
-                diffuseActive()
-              )
-            ]
-          : imageTextureArray(),
-        normalized: !!reconstruction,
-      };
-    },
-    historyIndex,
-    aperture,
-    {
-      shader: (x) => {
-        const reconstruction = reconstructionData();
-        const fullSample = usesTransportHistory(store) || usesLegacyGI(store);
-        const lens = store.camera.circleOfConfusion > 0;
-        return `
+      const fullSample = usesTransportHistory(store) || usesLegacyGI(store);
+      const lens = store.camera.circleOfConfusion > 0;
+      return `
           ${structs}
           ${historyTypes(true)}
           ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
@@ -673,8 +681,33 @@ function createFramePipeline(
           fn bloomCurrentSurface(p:vec2i,layer:u32)->BloomSurface{return bloomSurface(p,layer,false);}
           fn bloomPreviousSurface(p:vec2i,layer:u32)->BloomSurface{return bloomSurface(p,layer,true);}
         `;
-      },
-    }
+    },
+  };
+  const motionBlur = createMotionBlur(
+    gpu,
+    store,
+    postprocessInput,
+    {
+      models: modelsBuffer,
+      shader: (x, previousModels) => `
+      ${bloomReprojectionTypes}
+      ${screenGeometry.shader(x)}
+      ${x.bindVarBuffer('read-only-storage', 'motionPreviousModels:array<Model>', previousModels)}
+      ${motionVectorShader(store)}
+    `,
+    },
+    trueMotionShader
+  );
+  const bloom = createBloom(
+    gpu,
+    store,
+    () =>
+      store.motionBlur.enabled
+        ? { texture: motionBlur.output(), normalized: true }
+        : postprocessInput(),
+    historyIndex,
+    aperture,
+    screenGeometry
   );
   type SkyboxData = {
     texture: GPUTexture;
@@ -803,7 +836,8 @@ function createFramePipeline(
       ${x.bindStorageTexture('imageTexture', 'read-only', imageTextureArray(), true)}
       ${x.bindStorageTexture('prevImageTexture', 'read-only', prevImageTextureArray(), true)}
       ${store.bloom.enabled ? x.bindStorageTexture('bloomImage', 'read-only', bloom.output(), true) : ''}
-      ${store.reconstruction !== ReconstructionFilter.None || store.reconstructionOptions.fillHoles || store.reconstructionOptions.emaEnabled ? x.bindStorageTexture('reconstructedImage', 'read-only', reconstructionData().images[reconstructionOutputIndex(store.reconstruction, store.reconstructionOptions, diffuseActive())], true) : ''}
+      ${store.motionBlur.enabled ? x.bindStorageTexture('motionBlurImage', 'read-only', motionBlur.output(), true) : ''}
+      ${!store.motionBlur.enabled && (store.reconstruction !== ReconstructionFilter.None || store.reconstructionOptions.fillHoles || store.reconstructionOptions.emaEnabled) ? x.bindStorageTexture('reconstructedImage', 'read-only', reconstructionData().images[reconstructionOutputIndex(store.reconstruction, store.reconstructionOptions, diffuseActive())], true) : ''}
       ${structs}
       ${historyTypes(true)}
       ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
@@ -867,7 +901,7 @@ function createFramePipeline(
         }
 
         if ${store.blitView == BlitView.Image} {
-          let value = ${store.reconstruction === ReconstructionFilter.None && !store.reconstructionOptions.fillHoles && !store.reconstructionOptions.emaEnabled ? 'textureLoad(imageTexture, upos, layer)' : 'vec4f(textureLoad(reconstructedImage, upos, layer).rgb, 1)'};
+          let value = ${store.motionBlur.enabled ? 'textureLoad(motionBlurImage, upos, layer)' : store.reconstruction === ReconstructionFilter.None && !store.reconstructionOptions.fillHoles && !store.reconstructionOptions.emaEnabled ? 'textureLoad(imageTexture, upos, layer)' : 'vec4f(textureLoad(reconstructedImage, upos, layer).rgb, 1)'};
           let color = (value.rgb / max(value.w, 1.0) ${store.bloom.enabled ? `+ textureLoad(bloomImage, upos, layer).rgb * ${Number(store.bloom.strength).toExponential()}` : ''}) * exposure;
           if is_nan3(color) {
             return vec3f(1, 0, 0);
@@ -1305,6 +1339,42 @@ function createFramePipeline(
     pipeline: GPUComputePipeline;
     bindGroups: GPUBindGroup[];
   };
+  function trueMotionShader(x: PipelineBuilder) {
+    return motionTracingShader(
+      store,
+      {
+        textures: sceneGPU.materialTextures.length,
+        materials: sceneGPU.materialCount,
+        lights: sceneGPU.lightCount,
+        emitterOffset: sceneGPU.emitterOffset,
+        emitters: sceneGPU.emitterCount,
+      },
+      {
+        bindings: `
+      ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'normals:array<vec3f>', normalsBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'uvs:array<vec2f>', uvsBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'materials:array<Material>', materialsBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', modelsBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'bvh:array<BoundingVolume>', bvhBuffer)}
+      ${x.bindVarBuffer('read-only-storage', 'bvhFaces:array<u32>', bvhFacesBuffer)}
+      ${sceneGPU.materialTextures.map((texture, i) => x.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
+      ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
+      ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
+      `,
+        traversal: bvh(
+          sceneGPU.tlasOffset,
+          sceneGPU.meshStackDepth,
+          sceneGPU.instanceStackDepth
+        ),
+        scene: scene(),
+        skybox: skyboxModule(x),
+        aperture: aperture.sampling(x),
+        environment: store.skybox === SkyboxType.Exr && !!skybox(),
+      }
+    );
+  }
+
   // Geometry/reference reconstruction needs no sample-history writes, sampling
   // tables or aperture CDF. Keep this layout within 10-storage-buffer adapters.
   const reconstructionReferenceShader = (x: PipelineBuilder) => `
@@ -1347,7 +1417,7 @@ function createFramePipeline(
     (previous) => {
       if (
         !store.reconstructionOptions.fillHoles &&
-        !store.reconstructionOptions.emaEnabled
+        !emaNeedsGeometry(store.reconstructionOptions)
       )
         return undefined;
       return gpu.computePipeline(
@@ -1428,7 +1498,7 @@ function createFramePipeline(
       ${reproject(store)}
       ${low ? x.bindVarBuffer('read-only-storage', 'geometryAnchors:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()]) : ''}
       ${diffuseActive() && !low ? x.bindVarBuffer('read-only-storage', 'diffuseGuides:array<DiffuseGuide>', reconstructionData().diffuseGuides[historyIndex()]) + '\n' + diffuseTypes : ''}
-      ${temporalShader(low ? ReconstructionFilter.SVGF : store.reconstruction, usesTransportHistory(store), !usesSampleField(store) && !diffuseActive(), store.reconstructionOptions.fillHoles || store.reconstructionOptions.emaEnabled, store.reconstructionOptions, usesLegacyGI(store) ? (diffuseActive() && !low ? 'directGI' : 'gi') : 'mc', low ? 'geometryAnchors' : 'currentReconstruction', diffuseActive() && !low)}
+      ${temporalShader(low ? ReconstructionFilter.SVGF : store.reconstruction, usesTransportHistory(store), !usesSampleField(store) && !diffuseActive(), store.reconstructionOptions.fillHoles || emaNeedsGeometry(store.reconstructionOptions), store.reconstructionOptions, usesLegacyGI(store) ? (diffuseActive() && !low ? 'directGI' : 'gi') : 'mc', low ? 'geometryAnchors' : 'currentReconstruction', diffuseActive() && !low)}
     `;
   const reconstructionPipeline = createMemo<TransportPipeline | undefined>(
     (previous) => {
@@ -1528,8 +1598,8 @@ function createFramePipeline(
             ? `
           ${x.bindStorageTexture('previousEMA', 'read-only', reconstructionData().ema[prevHistoryIndex()], true)}
           ${x.bindStorageTexture('currentEMA', 'write-only', reconstructionData().ema[historyIndex()], true)}
-          struct EMAFrame{counter:u32,motion:u32,offset:vec2u}
-          ${x.bindVarBuffer('uniform', 'frame:EMAFrame', frameTiles().buffer, { size: 16 })}
+          struct EMAFrame{counter:u32,motion:u32,offset:vec2u,paused:u32,retainedOnly:u32,sampleOffset:u32,renderProbability:f32}
+          ${x.bindVarBuffer('uniform', 'frame:EMAFrame', frameTiles().buffer, { size: 32 })}
           ${x.bindVarBuffer('read-only-storage', 'currentReconstruction:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()])}
           ${x.bindVarBuffer('read-only-storage', 'previousReconstruction:array<ReconstructionPixel>', reconstructionData().buffers[prevHistoryIndex()])}
           ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
@@ -1725,13 +1795,15 @@ function createFramePipeline(
   let bloomInvalid = true;
   async function renderFrame(
     now: number,
-    capture = false
+    capture = false,
+    exposure?: MotionExposure
   ): Promise<CapturedFrame | void> {
     setEnabled(true);
     await environmentPromise;
     await sampling.ready();
     await aperture.ready();
     if (disposed || !gpu.isCurrent) return;
+    motionBlur.prepareTrace();
     const view = viewMatrix();
     const motion = !mat4.exactEquals(view, prevView());
     const canReproject =
@@ -2126,6 +2198,36 @@ function createFramePipeline(
           store.gBuffer.layers
         );
       });
+    }
+    motionBlur.encode(encoder, exposure?.vectorScale ?? 1);
+    if (store.motionBlur.enabled && store.motionBlur.sampleTrue) {
+      // Finish the center frame before changing shared geometry/lighting buffers.
+      await submitIntermediate();
+      const count = store.motionBlur.trueSamples;
+      const seed = samplingHash(
+        sampling.clock.resolvedSeed ^
+          Math.imul(sampling.clock.frame + 1, 0x85ebca6b)
+      );
+      const times = shutterSamples(count, seed);
+      const duration =
+        store.motionBlur.shutterAngle / (360 * store.motionBlur.frameRate);
+      try {
+        for (let i = 0; i < count; i++) {
+          const time = times[i];
+          const sampleView = exposure?.at((time - 0.5) * duration) ?? view;
+          motionBlur.encodeTrace(
+            encoder,
+            time,
+            sampleView,
+            samplingHash(seed ^ Math.imul(i + 1, 0x02e5be93))
+          );
+          motionBlur.encodeSample(encoder, time, i);
+          // Queue writes for the next time must follow this time's path dispatch.
+          await submitIntermediate();
+        }
+      } finally {
+        exposure?.restore();
+      }
     }
     bloom.encode(
       encoder,
@@ -2647,6 +2749,7 @@ function createFramePipeline(
       await environmentPromise;
       await sampling.ready();
       await aperture.ready();
+      motionBlur.prepareTrace();
       if (environmentFailure) throw environmentFailure;
     },
   };
@@ -2695,7 +2798,8 @@ export async function createRenderer(
     | {
         renderFrame: (
           now: number,
-          capture?: boolean
+          capture?: boolean,
+          exposure?: MotionExposure
         ) => Promise<CapturedFrame | void>;
         resize: () => void;
         captureLinear: (layer?: number) => Promise<CapturedLinearFrame>;
@@ -2723,6 +2827,7 @@ export async function createRenderer(
         updateLights: () => void;
       }
     | undefined;
+  let previousMotionCamera: CameraPose | undefined;
   let accelerationRevision = state.runtime.accelerationRevision;
   let stopped = false,
     generation = 0;
@@ -2813,6 +2918,7 @@ export async function createRenderer(
         },
       };
       previous?.dispose();
+      previousMotionCamera = undefined;
       state.setRuntime(
         'clips',
         input.clips?.map((c) => ({
@@ -2971,7 +3077,27 @@ export async function createRenderer(
         }
         const releaseSettings = state.holdSettings();
         try {
-          const result = await active?.renderFrame(now, capture);
+          const camera: CameraPose = {
+            position: Array.from(state.runtime.position),
+            orientation: Array.from(state.runtime.orientation),
+          };
+          const exposure =
+            active &&
+            state.store.motionBlur.enabled &&
+            state.store.motionBlur.sampleTrue
+              ? createMotionExposure(
+                  active.input,
+                  { ...state.runtime.animation },
+                  camera,
+                  previousMotionCamera,
+                  state.runtime.timings.dt,
+                  state.store.motionBlur.frameRate,
+                  active.updateGeometry,
+                  active.updateLights
+                )
+              : undefined;
+          const result = await active?.renderFrame(now, capture, exposure);
+          previousMotionCamera = camera;
           publishMemory();
           return result;
         } finally {

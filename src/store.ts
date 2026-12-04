@@ -46,6 +46,10 @@ export enum ReconstructionFilter {
   SVGF,
   ASVGF,
 }
+export enum EMAMotionMode {
+  'Discard history',
+  'Scale rate',
+}
 export const defaultReconstructionOptions = {
   radius: 1,
   gaussianSigma: 0.6,
@@ -69,7 +73,10 @@ export const defaultReconstructionOptions = {
   holeStepScale: 2,
   holeRadius: 2,
   emaEnabled: true,
-  emaRate: 0.02,
+  emaReprojection: true,
+  emaRate: 0.05,
+  emaMotionMode: EMAMotionMode['Scale rate'],
+  emaMotionPixels: 32,
   diffuseLighting: true,
   indirectIterations: 4,
   indirectFirstStep: 1,
@@ -94,6 +101,9 @@ export const defaultReconstructionOptions = {
   gradientFaceCheck: true,
 };
 export type ReconstructionOptions = typeof defaultReconstructionOptions;
+export const emaNeedsGeometry = (o: ReconstructionOptions) =>
+  o.emaEnabled &&
+  (o.emaReprojection || o.emaMotionMode === EMAMotionMode['Scale rate']);
 const basicFilters = [
   ReconstructionFilter.Box,
   ReconstructionFilter.Tent,
@@ -165,7 +175,17 @@ export const reconstructionParameters = [
   parameter('holeStepScale', 'Hole-filling step multiplier', [], 1, 4, 1),
   parameter('holeRadius', 'Hole-filling kernel radius (px)', [], 1, 4, 1),
   parameter('emaEnabled', 'Pixel color EMA', []),
+  parameter('emaReprojection', 'Reproject EMA history', []),
   parameter('emaRate', 'EMA rate (new color weight)', [], 0, 1, 0.01),
+  parameter('emaMotionMode', 'EMA during movement', [], 0, 1, 1),
+  parameter(
+    'emaMotionPixels',
+    'Movement for full replacement (px)',
+    [],
+    0.1,
+    1024,
+    0.1
+  ),
   parameter(
     'varianceRadius',
     'Variance neighborhood radius (px)',
@@ -332,8 +352,19 @@ export enum BloomEstimator {
   AperturePair,
 }
 export const defaultSettings = {
+  motionBlur: {
+    enabled: false,
+    sampleTrue: true,
+    trueSamples: 1,
+    controlVariate: 1,
+    frameRate: 60,
+    shutterAngle: 180,
+    maxRadius: 32,
+    samples: 16,
+    depthThreshold: 0.05,
+  },
   bloom: {
-    enabled: true,
+    enabled: false,
     estimator: BloomEstimator.ReservoirPSF,
     apertureVarianceReduction: true,
     strength: 0.15,
@@ -368,7 +399,7 @@ export const defaultSettings = {
   gBuffer: { layers: 2, samples: 1, policy: SampleRetention.ReplaceOldest },
   depthLayer: 0,
   resolutionScale: 0.3,
-  pixelRenderProbability: 0.01,
+  pixelRenderProbability: 0.25,
   gi: {
     enabled: false,
     progressive: true,
@@ -530,6 +561,13 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'camera.paniniDistance': [0, 10],
   'camera.verticalCompression': [0, 1],
   exposure: [0.00001, 10000],
+  'motionBlur.shutterAngle': [0, 360],
+  'motionBlur.trueSamples': [1, 16, true],
+  'motionBlur.controlVariate': [0, 1],
+  'motionBlur.frameRate': [1, 240],
+  'motionBlur.maxRadius': [0, 256],
+  'motionBlur.samples': [2, 64, true],
+  'motionBlur.depthThreshold': [0, 1],
   'bloom.strength': [0, 5],
   'bloom.radius': [1, 256],
   'bloom.threshold': [0, 10000],
@@ -599,6 +637,9 @@ export function normalizeSettings(
   validateMultiview(next.multiview);
   if (typeof next.camera.apertureTexture !== 'string')
     throw new Error('Invalid aperture texture');
+  for (const key of Object.keys(defaultSettings.motionBlur))
+    if (typeof next.motionBlur[key] !== typeof defaultSettings.motionBlur[key])
+      throw new Error('Invalid motion blur option: ' + key);
   for (const key of Object.keys(defaultSettings.bloom))
     if (typeof next.bloom[key] !== typeof defaultSettings.bloom[key])
       throw new Error('Invalid bloom option: ' + key);
@@ -709,6 +750,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
     path.startsWith('multiview.') ||
     path.startsWith('reconstructionOptions.') ||
     path.startsWith('bloom.') ||
+    path.startsWith('motionBlur.') ||
     [
       'exposure',
       'tonemapping',

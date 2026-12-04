@@ -8,6 +8,8 @@ import {
   Tonemapping,
   SamplingMethod,
   ReconstructionFilter,
+  EMAMotionMode,
+  emaNeedsGeometry,
   BloomEstimator,
   reconstructionParameters,
   SkyboxType,
@@ -157,6 +159,10 @@ export default function UI(props: { actions: UIActions }) {
         }}
       />
     );
+  const emaSamples = () => {
+    const samples = 2 / store.reconstructionOptions.emaRate - 1;
+    return Number.isFinite(samples) ? samples : '';
+  };
   const check = (label: string, path: string) =>
     field(
       label,
@@ -725,16 +731,66 @@ export default function UI(props: { actions: UIActions }) {
                 )}
                 {check('Pixel color EMA', 'reconstructionOptions.emaEnabled')}
                 <Show when={store.reconstructionOptions.emaEnabled}>
-                  {number(
-                    'EMA rate (new color weight)',
-                    'reconstructionOptions.emaRate',
-                    0,
-                    1
+                  {check(
+                    'Reproject EMA history',
+                    'reconstructionOptions.emaReprojection'
                   )}
+                  {field(
+                    'EMA samples',
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      placeholder="∞"
+                      value={emaSamples()}
+                      onChange={(e) => {
+                        if (
+                          e.currentTarget.value !== '' &&
+                          e.currentTarget.validity.valid &&
+                          set(
+                            'reconstructionOptions.emaRate',
+                            2 / (e.currentTarget.valueAsNumber + 1)
+                          )
+                        )
+                          return;
+                        e.currentTarget.value = String(emaSamples());
+                      }}
+                    />
+                  )}
+                  {select(
+                    'EMA during movement',
+                    'reconstructionOptions.emaMotionMode',
+                    {
+                      [store.reconstructionOptions.emaReprojection
+                        ? 'Use base rate'
+                        : 'Discard history']: EMAMotionMode['Discard history'],
+                      'Scale rate': EMAMotionMode['Scale rate'],
+                    }
+                  )}
+                  <Show
+                    when={
+                      store.reconstructionOptions.emaMotionMode ===
+                      EMAMotionMode['Scale rate']
+                    }
+                  >
+                    {number(
+                      'Movement for full replacement (px)',
+                      'reconstructionOptions.emaMotionPixels',
+                      0.1,
+                      1024,
+                      0.1
+                    )}
+                  </Show>
                   <p class="hint">
-                    Applied before hole filling. 1 uses the current color; 0
-                    retains existing history. History reprojects with camera
-                    movement; newly visible surfaces start fresh.
+                    Applied before hole filling. Rate = 2 / (samples + 1),
+                    multiplied by pixel render probability. More samples retain
+                    more history; 1 sample uses only the current color at full
+                    render probability. Reprojection follows surfaces and
+                    rejects mismatches. Scale rate increases the rate with pixel
+                    displacement, with or without reprojection. Otherwise,
+                    movement uses the base rate with reprojection or discards
+                    history without it. Stationary pixels use the
+                    probability-scaled base rate.
                   </p>
                 </Show>
                 {check(
@@ -744,7 +800,7 @@ export default function UI(props: { actions: UIActions }) {
                 <Show
                   when={
                     store.reconstructionOptions.fillHoles ||
-                    store.reconstructionOptions.emaEnabled
+                    emaNeedsGeometry(store.reconstructionOptions)
                   }
                 >
                   {check(
@@ -898,6 +954,72 @@ export default function UI(props: { actions: UIActions }) {
               </>,
               false,
               ['bloom']
+            )}
+            {group(
+              'Motion blur',
+              <>
+                {check('Enable motion blur', 'motionBlur.enabled')}
+                <Show when={store.motionBlur.enabled}>
+                  {check('Sample true motion blur', 'motionBlur.sampleTrue')}
+                  <Show when={store.motionBlur.sampleTrue}>
+                    {number(
+                      'True shutter samples',
+                      'motionBlur.trueSamples',
+                      1,
+                      16,
+                      1
+                    )}
+                    {number(
+                      'Control variate strength',
+                      'motionBlur.controlVariate',
+                      0,
+                      1
+                    )}
+                  </Show>
+                  {number(
+                    'Shutter frame rate (fps)',
+                    'motionBlur.frameRate',
+                    1,
+                    240
+                  )}
+                  {number(
+                    'Shutter angle (°)',
+                    'motionBlur.shutterAngle',
+                    0,
+                    360
+                  )}
+                  {number(
+                    'Maximum blur radius (pixels)',
+                    'motionBlur.maxRadius',
+                    0,
+                    256
+                  )}
+                  {number(
+                    'Control variate taps',
+                    'motionBlur.samples',
+                    2,
+                    64,
+                    1
+                  )}
+                  {number(
+                    'Depth rejection threshold',
+                    'motionBlur.depthThreshold',
+                    0,
+                    1
+                  )}
+                  <p class="hint">
+                    Samples actual animated geometry, visibility, lighting and
+                    camera poses over the shutter. Motion-vector blur reduces
+                    variance; its radius, taps and depth rejection change the
+                    approximation only. Strength 0 gives ordinary shutter
+                    sampling. Disable true sampling for an approximate preview.
+                    A 180° shutter at 60 fps spans 1/120 second. More true
+                    samples cost additional path traces and animation updates.
+                  </p>
+                </Show>
+              </>,
+              false,
+              ['motionBlur']
             )}
             {group(
               'Display',
