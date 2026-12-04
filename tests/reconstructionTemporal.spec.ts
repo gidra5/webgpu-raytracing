@@ -52,7 +52,12 @@ it('denoises frozen samples, preserves deterministic detail, and adapts temporal
       transport = 0,
       missing = 0,
       historyLimit = 32,
+      sourceConfidence = 0,
     ] of [
+      [Filter.SVGF, 0, 0, 4, 0, 0, 0, 32, 1],
+      [Filter.SVGF, 0, 0, 1 + 3 / 11, 0, 0, 0, 32, 2],
+      [Filter.SVGF, 0, 0, 4, 0, 0, 0, 32, 3],
+      [Filter.SVGF, 0, 0, 4, 0, 0, 0, 32, 4],
       [Filter.SVGF, 0, 0, 1 + 3 / 11],
       [Filter.ASVGF, 0, 0, 1 + 3 / 11],
       [Filter.ASVGF, 1, 0, 4],
@@ -142,24 +147,26 @@ it('denoises frozen samples, preserves deterministic detail, and adapts temporal
       device.pushErrorScope('validation');
       const pipeline = gpu.computePipeline({
         shader: (x) => `
-        struct HistorySample{position:vec3f,objectIdx:u32,birth:u32,faceIdx:u32,frontFace:u32,contribution:vec3f,weight:f32}
-        const SAMPLE_CAPACITY=${frozenNoise === 2 ? 4 : 1}u;const MISS_OBJECT=0xffffffffu;
+        struct GIState{updates:u32,lastUpdate:u32,owner:u32,flags:u32}
+        struct HistorySample{gi:GIState,position:vec3f,objectIdx:u32,birth:u32,faceIdx:u32,frontFace:u32,contribution:vec3f,weight:f32}
+        const SAMPLE_CAPACITY=${frozenNoise === 2 || sourceConfidence === 4 ? 4 : 1}u;const MISS_OBJECT=0xffffffffu;
         const viewport=vec2u(4);const viewportf=vec2f(viewport);
         const viewMatrix=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
         const previousViewInvMatrix=viewMatrix;
         struct Model{inverseWorld:mat4x4f} const models=array<Model,1>(Model(viewMatrix));
         struct Face{plane:vec3f} const faces=array<Face,1>(Face(vec3f(0,0,1)));
         struct Frame{counter:u32} const frame=Frame(1u);
-        fn fixtureGeometry(slot:u32)->HistorySample{let bucket=slot/SAMPLE_CAPACITY;return HistorySample(vec3f(f32(bucket%4u)+0.5,f32(bucket/4u)+0.5,-2),0u,${missing ? 0 : 1}u,0u,1u,vec3f(0),1.0);}
+        fn fixtureGeometry(slot:u32)->HistorySample{let bucket=slot/SAMPLE_CAPACITY;return HistorySample(GIState(10u,1u,0u,0u),vec3f(f32(bucket%4u)+0.5,f32(bucket/4u)+0.5,-2),0u,${missing ? 0 : 1}u,0u,1u,vec3f(0),1.0);}
         ${!transport ? 'fn loadCurrentGeometry(slot:u32)->HistorySample{return fixtureGeometry(slot);}' : ''}
         fn loadCurrentSample(slot:u32)->HistorySample{var s=fixtureGeometry(slot);let bucket=slot/SAMPLE_CAPACITY;s.contribution=textureLoad(rawImage,vec2u(bucket%4u,bucket/4u),0).rgb;return s;}
+        fn loadPreviousSample(slot:u32)->HistorySample{var s=fixtureGeometry(slot);s.birth=${sourceConfidence === 2 || (!sourceConfidence && !frozenNoise) ? 42 : 1}u;s.contribution=vec3f(1);return s;}
         fn projectHistorySampleInView(s:HistorySample,m:mat4x4f)->vec3f{return vec3f(s.position.xy,2);}
         ${x.bindVarBuffer('read-only-storage', 'previousReconstruction:array<ReconstructionPixel>', previous)}
         ${x.bindVarBuffer('storage', 'currentReconstruction:array<ReconstructionPixel>', current)}
         ${x.bindStorageTexture('rawImage', 'read-only', raw, true)}
         ${x.bindStorageTexture('outputImage', 'write-only', output, true)}
         ${filter === Filter.ASVGF ? x.bindStorageTexture('probes', 'read-only', probes, true) : ''}
-        ${temporalShader(filter, Boolean(transport), true, Boolean(missing), { ...defaultReconstructionOptions, maxHistory: historyLimit })}
+        ${temporalShader(filter, Boolean(transport), sourceConfidence < 3, Boolean(missing), { ...defaultReconstructionOptions, maxHistory: historyLimit }, sourceConfidence >= 3 ? 'gi' : 'mc')}
       `,
       });
       const readback = device.createBuffer({
@@ -189,7 +196,29 @@ it('denoises frozen samples, preserves deterministic detail, and adapts temporal
             missing && oldObject !== 0 ? 0 : 1
           );
       }
+      const first = result.slice();
       readback.unmap();
+      if (sourceConfidence) {
+        const count = sourceConfidence === 1 ? 1 : 11;
+        expect(first[6]).toBeCloseTo(count, 4);
+        for (let repeat = 0; repeat < 3; repeat++) {
+          const repeatEncoder = device.createCommandEncoder();
+          repeatEncoder.copyBufferToBuffer(current, previous);
+          gpu.computePass(repeatEncoder, {}, (pass) => {
+            pass.setPipeline(pipeline.pipeline);
+            pass.setBindGroup(0, pipeline.bindGroups[0]);
+            pass.dispatchWorkgroups(1, 1, 1);
+          });
+          repeatEncoder.copyBufferToBuffer(current, readback);
+          device.queue.submit([repeatEncoder.finish()]);
+          await readback.mapAsync(GPUMapMode.READ);
+          const repeated = new Float32Array(readback.getMappedRange());
+          expect(repeated[6]).toBeCloseTo(count, 4);
+          expect(repeated[0]).toBeCloseTo(first[0], 4);
+          expect(repeated[3]).toBeCloseTo(first[3], 5);
+          readback.unmap();
+        }
+      }
       readback.destroy();
       if (frozenNoise) {
         const scratch = gpu.createTexture(

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   reconstructionSteps,
+  holeFillingSteps,
   reconstructionOutputIndex,
 } from '../src/shaders/reconstruction';
 import {
@@ -125,6 +126,25 @@ describe('settings changes', () => {
         reconstructionOptions: { emaEnabled: true, emaRate: 0.25 },
       })
     ).toBe('display');
+  });
+  it('configures hole spacing independently of denoising', () => {
+    const options = {
+      ...defaultSettings.reconstructionOptions,
+      fillHoles: true,
+      holeIterations: 3,
+      holeFirstStep: 2,
+      holeStepScale: 3,
+      emaEnabled: false,
+    };
+    expect(holeFillingSteps(options)).toEqual([2, 6, 18]);
+    expect(reconstructionOutputIndex(ReconstructionFilter.None, options)).toBe(
+      1
+    );
+    const normalized = normalizeSettings(defaultSettings, {
+      reconstructionOptions: { neighborMinimum: 20, holeIterations: 99 },
+    });
+    expect(normalized.reconstructionOptions.neighborMinimum).toBe(8);
+    expect(normalized.reconstructionOptions.holeIterations).toBe(8);
   });
   it('defaults to approximate gathering and preserves history when its controls change', () => {
     const state = createAppState();

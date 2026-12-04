@@ -266,6 +266,17 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     input('Pixel color EMA').click();
     input('Fill unsampled pixels').click();
     expect(appState.store.reconstructionOptions.fillHoles).toBe(true);
+    edit('Hole-filling passes', '3');
+    edit('First hole-filling step (px)', '2');
+    edit('Hole-filling step multiplier', '3');
+    input('Infer geometry from immediate neighbors').click();
+    edit('Minimum agreeing neighbors', '6');
+    expect(appState.store.reconstructionOptions.holeIterations).toBe(3);
+    expect(appState.store.reconstructionOptions.holeFirstStep).toBe(2);
+    expect(appState.store.reconstructionOptions.holeStepScale).toBe(3);
+    expect(appState.store.reconstructionOptions.neighborAnchors).toBe(true);
+    expect(appState.store.reconstructionOptions.neighborMinimum).toBe(6);
+
     expect(appState.store.reconstruction).toBe(ReconstructionFilter.None);
     input('Fill unsampled pixels').click();
 

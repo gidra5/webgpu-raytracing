@@ -8,6 +8,7 @@ import {
   Tonemapping,
   SamplingMethod,
   ReconstructionFilter,
+  BloomEstimator,
   reconstructionParameters,
   SkyboxType,
   BlitView,
@@ -586,9 +587,32 @@ export default function UI(props: { actions: UIActions }) {
               'Lens and focus',
               <>
                 {number('Aperture radius', 'camera.circleOfConfusion', 0, 100)}
+                {select('Lens shape', 'camera.lensShape', LensShape)}
+                <Show when={store.camera.lensShape === LensShape.Texture}>
+                  {field(
+                    'Aperture texture',
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onload = () =>
+                          change({
+                            camera: { apertureTexture: String(reader.result) },
+                          });
+                        reader.readAsDataURL(file);
+                      }}
+                    />
+                  )}
+                  <p class="hint">
+                    White opens the aperture; black and transparent pixels close
+                    it. The same texture shapes depth of field and bloom.
+                  </p>
+                </Show>
                 <Show when={store.camera.circleOfConfusion > 0}>
                   {number('Focus distance', 'camera.focusDistance', 0.001)}
-                  {select('Lens shape', 'camera.lensShape', LensShape)}
                 </Show>
               </>,
               false,
@@ -596,6 +620,7 @@ export default function UI(props: { actions: UIActions }) {
                 'camera.circleOfConfusion',
                 'camera.focusDistance',
                 'camera.lensShape',
+                'camera.apertureTexture',
               ]
             )}
             {group(
@@ -716,9 +741,82 @@ export default function UI(props: { actions: UIActions }) {
                   'Fill unsampled pixels',
                   'reconstructionOptions.fillHoles'
                 )}
+                <Show
+                  when={
+                    store.reconstructionOptions.fillHoles ||
+                    store.reconstructionOptions.emaEnabled
+                  }
+                >
+                  {check(
+                    'Infer geometry from immediate neighbors',
+                    'reconstructionOptions.neighborAnchors'
+                  )}
+                  <Show when={store.reconstructionOptions.neighborAnchors}>
+                    {number(
+                      'Minimum agreeing neighbors',
+                      'reconstructionOptions.neighborMinimum',
+                      3,
+                      8,
+                      1
+                    )}
+                    {number(
+                      'Neighbor normal agreement',
+                      'reconstructionOptions.neighborNormal',
+                      0,
+                      1
+                    )}
+                    {number(
+                      'Neighbor plane tolerance',
+                      'reconstructionOptions.neighborDepth',
+                      0.01,
+                      4
+                    )}
+                  </Show>
+                </Show>
+                <Show when={store.reconstructionOptions.fillHoles}>
+                  {number(
+                    'Hole-filling passes',
+                    'reconstructionOptions.holeIterations',
+                    1,
+                    8,
+                    1
+                  )}
+                  {number(
+                    'First hole-filling step (px)',
+                    'reconstructionOptions.holeFirstStep',
+                    1,
+                    8,
+                    1
+                  )}
+                  {number(
+                    'Hole-filling step multiplier',
+                    'reconstructionOptions.holeStepScale',
+                    1,
+                    4,
+                    1
+                  )}
+                  {number(
+                    'Hole-filling kernel radius (px)',
+                    'reconstructionOptions.holeRadius',
+                    1,
+                    4,
+                    1
+                  )}
+                </Show>
                 <For
-                  each={reconstructionParameters.filter((p) =>
-                    p.methods.includes(store.reconstruction)
+                  each={reconstructionParameters.filter(
+                    (p) =>
+                      p.methods.includes(store.reconstruction) &&
+                      (![
+                        'diffuseLighting',
+                        'indirectIterations',
+                        'indirectFirstStep',
+                        'indirectStepScale',
+                        'indirectRadius',
+                      ].includes(p.key) ||
+                        (store.shadingModel === ShadingModel.Diffuse &&
+                          (p.key === 'diffuseLighting' ||
+                            store.reconstructionOptions.diffuseLighting)))
                   )}
                 >
                   {(p) =>
@@ -742,6 +840,64 @@ export default function UI(props: { actions: UIActions }) {
               </>,
               false,
               ['reconstruction', 'reconstructionOptions']
+            )}
+            {group(
+              'Stochastic bloom',
+              <>
+                {check('Enable bloom', 'bloom.enabled')}
+                <Show when={store.bloom.enabled}>
+                  {select('Bloom estimator', 'bloom.estimator', BloomEstimator)}
+                  {number('Bloom strength', 'bloom.strength', 0, 5)}
+                  {number('Diffraction scale (pixels)', 'bloom.radius', 1, 256)}
+                  {number('HDR threshold', 'bloom.threshold', 0, 10000)}
+                  {number(
+                    'Bloom candidates per pixel',
+                    'bloom.samples',
+                    1,
+                    64,
+                    1
+                  )}
+                  {number(
+                    'Bloom history frames',
+                    'bloom.historyFrames',
+                    1,
+                    256,
+                    1
+                  )}
+                  <Show
+                    when={store.bloom.estimator === BloomEstimator.ReservoirPSF}
+                  >
+                    {check('Spatial reservoir reuse', 'bloom.spatialReuse')}
+                    {check('Temporal reservoir reuse', 'bloom.temporalReuse')}
+                    <Show when={store.bloom.temporalReuse}>
+                      {number(
+                        'Reservoir history frames',
+                        'bloom.reservoirHistoryFrames',
+                        1,
+                        32,
+                        1
+                      )}
+                    </Show>
+                  </Show>
+                  <Show
+                    when={store.bloom.estimator === BloomEstimator.AperturePair}
+                  >
+                    {check(
+                      'Reduce aperture-pair variance',
+                      'bloom.apertureVarianceReduction'
+                    )}
+                  </Show>
+                  <p class="hint">
+                    Diffraction uses the camera aperture texture before exposure
+                    and tone mapping. Variance reduction stabilizes aperture
+                    pairs; disable it to inspect the raw signed estimator.
+                    Reservoirs reproject with camera movement and refresh source
+                    colors each frame.
+                  </p>
+                </Show>
+              </>,
+              false,
+              ['bloom']
             )}
             {group(
               'Display',

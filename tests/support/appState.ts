@@ -9,6 +9,11 @@ import {
 export const testSettings = {
   ...structuredClone(defaultSettings),
   resolutionScale: 1,
+  reconstructionOptions: {
+    ...defaultSettings.reconstructionOptions,
+    emaEnabled: false,
+    fillHoles: false,
+  },
   multiview: { ...structuredClone(defaultSettings.multiview), enabled: false },
   pixelRenderProbability: 1,
   sampling: { method: SamplingMethod.WhiteNoise, giBlueNoiseBase: false },

@@ -1,3 +1,4 @@
+import { populationConfidenceWGSL } from './reconstructionConfidence';
 import {
   ReconstructionFilter as Filter,
   defaultReconstructionOptions,
@@ -17,14 +18,24 @@ export function reconstructionSteps(
       ? []
       : [1];
 }
+export function holeFillingSteps(options = defaultReconstructionOptions) {
+  return options.fillHoles
+    ? Array.from(
+        { length: options.holeIterations },
+        (_, i) => options.holeFirstStep * options.holeStepScale ** i
+      )
+    : [];
+}
 export function reconstructionOutputIndex(
   filter: Filter,
-  options = defaultReconstructionOptions
+  options = defaultReconstructionOptions,
+  diffuse = false
 ) {
   return (
     (reconstructionSteps(filter, options).length +
-      (options.fillHoles ? 4 : 0) +
-      (options.emaEnabled ? 1 : 0)) %
+      holeFillingSteps(options).length +
+      (options.emaEnabled ? 1 : 0) +
+      (diffuse ? 1 : 0)) %
     2
   );
 }
@@ -47,7 +58,11 @@ export const reconstructionTypes = /* wgsl */ `
 
 /** Geometry-only visibility for pixels with no radiance observations. These
  * anchors guide reconstruction without adding synthetic retained samples. */
-export const anchorShader = (transport: boolean) => /* wgsl */ `
+export const anchorShader = (
+  transport: boolean,
+  o: ReconstructionOptions = defaultReconstructionOptions,
+  gi = false
+) => /* wgsl */ `
   @compute @workgroup_size(8,8)
   fn reconstructionAnchors(@builtin(global_invocation_id) id:vec3u) {
     if any(id.xy>=viewport){return;}
@@ -55,10 +70,62 @@ export const anchorShader = (transport: boolean) => /* wgsl */ `
     var empty:ReconstructionPixel;
     anchorRecords[idx]=empty;
     for(var i=0u;i<SAMPLE_CAPACITY;i++){
-      if ${transport ? 'loadCurrentSample' : 'loadCurrentGeometry'}(idx*SAMPLE_CAPACITY+i).birth!=0u{return;}
+      ${gi ? `let primary=loadCurrentSample(idx*SAMPLE_CAPACITY+i);if primary.birth!=0u&&(primary.gi.flags&1u)==0u{return;}` : `if ${transport ? 'loadCurrentSample' : 'loadCurrentGeometry'}(idx*SAMPLE_CAPACITY+i).birth!=0u{return;}`}
     }
     layer=id.z;counter=frame.counter;rng_state=seed+idx;
     let ray=cameraRay(vec2f(id.xy)+0.5,viewMatrix);
+    ${
+      o.neighborAnchors
+        ? /* wgsl */ `
+    {
+    var neighbors:array<HistorySample,8>;var normals:array<vec3f,8>;var count=0u;
+    for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+      if x==0&&y==0{continue;}let p=vec2i(id.xy)+vec2i(x,y);
+      if any(p<vec2i(0))||any(p>=vec2i(viewport)){continue;}
+      let bucket=u32(p.x)+u32(p.y)*viewport.x+id.z*viewport.x*viewport.y;
+      for(var slot=0u;slot<SAMPLE_CAPACITY;slot++){
+        let s=${transport || gi ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+slot);
+        if s.birth==0u${gi ? '||(s.gi.flags&1u)!=0u' : ''}{continue;}neighbors[count]=s;
+        if s.objectIdx!=MISS_OBJECT{
+          let m=models[s.objectIdx].inverseWorld;
+          normals[count]=normalize(transpose(mat3x3f(m[0].xyz,m[1].xyz,m[2].xyz))*faces[s.faceIdx].plane.xyz)*select(-1.0,1.0,s.frontFace!=0u);
+        }count++;break;
+      }
+    }}
+    var best=0u;var point=vec3f(0);var normal=vec3f(0);var object=MISS_OBJECT;
+    for(var i=0u;i<count;i++){
+      let a=neighbors[i];var matches=0u;var sum=vec3f(0);var nsum=vec3f(0);
+      let footprint=max(f32(${o.depthFloor}),length(a.position-viewMatrix[3].xyz)/f32(min(viewport.x,viewport.y)));
+      for(var j=0u;j<count;j++){
+        let b=neighbors[j];if a.objectIdx!=b.objectIdx{continue;}
+        if a.objectIdx==MISS_OBJECT{
+          if dot(a.position,b.position)<f32(${o.backgroundAgreement}){continue;}
+        }else{
+          if dot(normals[i],normals[j])<f32(${o.neighborNormal}){continue;}
+          let delta=b.position-a.position;
+          if max(abs(dot(delta,normals[i])),abs(dot(delta,normals[j])))>footprint*f32(${o.neighborDepth}){continue;}
+        }
+        matches++;sum+=b.position;nsum+=normals[j];
+      }
+      if matches>best{best=matches;point=sum/f32(matches);normal=nsum;object=a.objectIdx;}
+    }
+    if best>=${o.neighborMinimum}u {
+      var accepted=false;
+      if object==MISS_OBJECT{point=normalize(point);accepted=true;}else{
+        normal=normalize(normal);let denominator=dot(ray.dir,normal);
+        if abs(denominator)>1e-5 {
+          let distance=dot(point-ray.pos,normal)/denominator;
+          if distance>=anchorNear&&distance<=anchorFar{point=ray.pos+distance*ray.dir;accepted=true;}
+        }
+      }
+      if accepted{
+        anchorRecords[idx]=ReconstructionPixel(vec4f(0,0,0,-1),vec4f(0,0,0,1),vec4f(point,bitcast<f32>(object)),vec4f(normal,0));return;
+      }
+    }
+    }
+    `
+        : ''
+    }
     var hit=scene(ray,Interval(anchorNear,anchorFar));
     for(var peel=0u;peel<layer;peel++){
       if !hit.hit{break;}
@@ -138,14 +205,18 @@ export const temporalShader = (
   transport = false,
   independentSamples = true,
   anchors = false,
-  o: ReconstructionOptions = defaultReconstructionOptions
+  o: ReconstructionOptions = defaultReconstructionOptions,
+  confidence: 'mc' | 'gi' | 'directGI' = 'mc',
+  anchorSource = 'currentReconstruction',
+  directEvidence = false
 ) => /* wgsl */ `
   ${reconstructionTypes}
+  ${populationConfidenceWGSL(confidence === 'gi', confidence !== 'mc')}
   fn index(p:vec2u,l:u32)->u32{return p.x+p.y*viewport.x+l*viewport.x*viewport.y;}
   fn representative(bucket:u32)->HistorySample {
     for(var i=0u;i<SAMPLE_CAPACITY;i++) {
-      let s=${transport ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+i);
-      if s.birth!=0u{return s;}
+      let s=${transport || confidence === 'gi' || confidence === 'directGI' ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+i);
+      if s.birth!=0u${confidence === 'gi' || confidence === 'directGI' ? '&&(s.gi.flags&1u)==0u' : ''}{return s;}
     }
     var empty:HistorySample;return empty;
   }
@@ -194,13 +265,28 @@ export const temporalShader = (
       anchors
         ? /* wgsl */ `
     if s.birth==0u {
-      result=currentReconstruction[idx];
+      result=${anchorSource}[idx];
       s.position=result.position.xyz;s.objectIdx=bitcast<u32>(result.position.w);
       s.birth=u32(result.moments.w>0.0);
     }
     `
         : ''
     }
+    var population=sourcePopulation(idx);
+    ${
+      directEvidence
+        ? `
+    let directGuide=diffuseGuides[idx];
+    population.effective*=max(1.0,directGuide.source.w);
+    for(var channel=0u;channel<3u;channel++){
+      population.revision=populationWord(population.revision,bitcast<u32>(directGuide.direct[channel]));
+      population.revision=populationWord(population.revision,bitcast<u32>(directGuide.albedo[channel]));
+      population.revision=populationWord(population.revision,bitcast<u32>(directGuide.emission[channel]));
+    }
+    population.revision=(populationWord(population.revision,bitcast<u32>(directGuide.source.w))&0x7f7fffffu)|1u;
+    `
+        : ''
+    }result.normal.w=bitcast<f32>(population.revision);result.moments.z=population.effective;
     // A spatial moment estimate bootstraps variance after disocclusion, including
     // the one-sample case where temporal moments alone give zero variance.
     var first=0.0;var second=0.0;var count=0.0;
@@ -217,7 +303,9 @@ export const temporalShader = (
     // With independent observations, texture contrast is not Monte Carlo noise.
     // Cached fields and one-sample buckets instead need the spatial bootstrap.
     let spatialVariance=${independentSamples ? 'sampleVariance(idx,s.objectIdx,localVariance)' : 'localVariance'}*f32(${o.varianceFloor});
-    result.color.w=select(-1.0,spatialVariance,raw.w>0.0);
+    ${confidence && confidence !== 'gi' ? `let bootstrap=max(spatialVariance,select(0.0,localVariance/max(population.effective,1.0),population.effective<f32(${o.varianceWarmup})));` : ''}
+    result.color.w=select(-1.0,${confidence && confidence !== 'gi' ? 'bootstrap' : 'spatialVariance'}${confidence === 'gi' ? '/sqrt(max(population.effective,1.0))' : ''},raw.w>0.0);
+    ${directEvidence ? `if raw.w>0.0&&diffuseGuides[idx].source.w>=2.0{result.color.w=max(diffuseGuides[idx].direct.w,select(0.0,localVariance/max(population.effective,1.0),population.effective<f32(${o.varianceWarmup})));}` : ''}
     ${
       filter >= Filter.SVGF
         ? /* wgsl */ `
@@ -225,13 +313,14 @@ export const temporalShader = (
       let projected=projectHistorySampleInView(s,previousViewInvMatrix);
       if projected.z>0.0&&all(projected.xy>=vec2f(0))&&all(projected.xy<viewportf) {
         let origin=vec2i(floor(projected.xy-0.5));let fraction=fract(projected.xy-0.5);
-        var oldColor=vec4f(0);var oldMoments=vec4f(0);var total=0.0;
+        var oldColor=vec4f(0);var oldMoments=vec4f(0);var total=0.0;var bestWeight=0.0;var oldBucket=0u;var oldRevision=0u;
         for(var y=0;y<2;y++){for(var x=0;x<2;x++){
           let p=origin+vec2i(x,y);
           if any(p<vec2i(0))||any(p>=vec2i(viewport)){continue;}
           let old=previousReconstruction[index(vec2u(p),id.z)];
           if !compatible(result,old)||old.color.w<0.0{continue;}
           let weight=select(1.0-fraction.x,fraction.x,x==1)*select(1.0-fraction.y,fraction.y,y==1);
+          if weight>bestWeight{bestWeight=weight;oldBucket=index(vec2u(p),id.z);oldRevision=bitcast<u32>(old.normal.w);}
           oldColor+=old.color*weight;oldMoments+=old.moments*weight;total+=weight;
         }}
         if total>0.001 {
@@ -263,13 +352,24 @@ export const temporalShader = (
             // Reuse actual history rather than blending missing shading as black.
             result.color=oldColor;result.moments=oldMoments;
           }else{
-          result.color=vec4f(mix(oldColor.rgb,rgb,alpha),result.color.w);
-          let momentAlpha=max(alpha,f32(${o.momentsAlpha}));
-          result.moments=vec4f(mix(oldMoments.xy,vec2f(l,l*l),momentAlpha),min(f32(${o.maxHistory}),min(oldMoments.z+1.0,1.0/alpha)),1);
-          // Retained observations are correlated, and Keep first can freeze them
-          // completely. Repeated frames cannot prove that their residual noise
-          // is zero. Keep the surface-local spatial estimate as a variance floor.
-          if result.moments.z>=f32(${o.varianceWarmup}) {result.color.w=max(spatialVariance,max(0.0,result.moments.y-result.moments.x*result.moments.x));}
+
+          if population.revision==oldRevision {
+            result.color=oldColor;result.moments=oldMoments;
+          }else if ${confidence === 'gi' ? 'true' : 'populationsOverlap(idx,oldBucket)'} {
+            // An updated overlapping population already contains the old data.
+            // Use its accumulated mean and measured uncertainty once.
+            if ${confidence === 'gi' ? 'true' : `population.effective<f32(${o.varianceWarmup})`}{
+              result.color.w=max(result.color.w,mix(oldColor.w,result.color.w,f32(${o.momentsAlpha})));
+            }
+            result.moments=vec4f(l,l*l+max(0.0,result.color.w),population.effective,1);
+          }else{
+            let n=max(population.effective,1.0);let oldN=max(oldMoments.z,1.0);
+            alpha=max(alpha,n/(n+oldN));
+            result.color=vec4f(mix(oldColor.rgb,rgb,alpha),oldColor.w*(1.0-alpha)*(1.0-alpha)+result.color.w*alpha*alpha);
+            let effective=1.0/((1.0-alpha)*(1.0-alpha)/oldN+alpha*alpha/n);
+            let lum=luminance(result.color.rgb);
+            result.moments=vec4f(lum,lum*lum+result.color.w,min(max(f32(${o.maxHistory}),n),effective),1);
+          }
           }
         }
       }
@@ -286,7 +386,8 @@ export const spatialShader = (
   filter: Filter,
   step: number,
   o: ReconstructionOptions = defaultReconstructionOptions,
-  holesOnly = false
+  holesOnly = false,
+  geometryOnly = false
 ) => /* wgsl */ `
   ${reconstructionTypes}
   @compute @workgroup_size(8,8)
@@ -322,7 +423,7 @@ export const spatialShader = (
       let sigma=f32(${o.luminanceSigma})*sqrt(max(noise,0.0))+f32(${o.luminanceFloor});
       // A missing center has no color edge to preserve. Geometry still rejects
       // neighbors on another object or across a depth/normal discontinuity.
-      if center.w>=0.0{w*=exp(-abs(luminance(value.rgb)-luminance(center.rgb))/sigma);}
+      ${geometryOnly ? '' : 'if center.w>=0.0{w*=exp(-abs(luminance(value.rgb)-luminance(center.rgb))/sigma);}'}
       `
           : ''
       }

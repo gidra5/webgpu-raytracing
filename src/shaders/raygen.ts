@@ -1,6 +1,11 @@
 import type { RendererSettings } from '../store';
 import { FovOrientation, LensShape, ProjectionType } from '../store';
-export default (store: RendererSettings, indexed = false) => /* wgsl */ `
+import { SampleDimension } from '../sampling/types';
+export default (
+  store: RendererSettings,
+  indexed = false,
+  textureAperture = false
+) => /* wgsl */ `
   const cameraFovAngle = ${store.camera.fov};
   const cameraFovDistance = ${store.camera.orthographicSize / 2};
   const cameraRayZ = -1/tan(cameraFovAngle / 2);
@@ -103,9 +108,11 @@ export default (store: RendererSettings, indexed = false) => /* wgsl */ `
 
   fn sampleLens() -> vec2f {
     ${
-      indexed
-        ? `return sampleLensPosition(${store.camera.lensShape === LensShape.Square});`
-        : /* wgsl */ `
+      textureAperture
+        ? `return aperturePosition(${indexed ? `sample2D(${SampleDimension.Lens}u)` : 'random_2()'},false)*2.0;`
+        : indexed
+          ? `return sampleLensPosition(${store.camera.lensShape === LensShape.Square});`
+          : /* wgsl */ `
     if ${store.camera.lensShape} == ${LensShape.Circle} {
       return sample_incircle(random_2());
     } else if ${store.camera.lensShape} == ${LensShape.Square} {

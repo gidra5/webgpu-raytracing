@@ -27,6 +27,7 @@ export enum FovOrientation {
 export enum LensShape {
   Circle,
   Square,
+  Texture,
 }
 export enum Tonemapping {
   Reinhard,
@@ -59,8 +60,21 @@ export const defaultReconstructionOptions = {
   luminanceFloor: 0.01,
   separateObjects: true,
   fillHoles: true,
+  neighborAnchors: false,
+  neighborMinimum: 5,
+  neighborNormal: 0.95,
+  neighborDepth: 0.5,
+  holeIterations: 4,
+  holeFirstStep: 1,
+  holeStepScale: 2,
+  holeRadius: 2,
   emaEnabled: true,
   emaRate: 0.02,
+  diffuseLighting: true,
+  indirectIterations: 4,
+  indirectFirstStep: 1,
+  indirectStepScale: 2,
+  indirectRadius: 2,
   varianceRadius: 1,
   varianceFloor: 1,
   temporalAlpha: 0.05,
@@ -142,6 +156,14 @@ export const reconstructionParameters = [
   ),
   parameter('separateObjects', 'Separate objects', guidedFilters),
   parameter('fillHoles', 'Fill unsampled pixels', []),
+  parameter('neighborAnchors', 'Infer geometry from immediate neighbors', []),
+  parameter('neighborMinimum', 'Minimum agreeing neighbors', [], 3, 8, 1),
+  parameter('neighborNormal', 'Neighbor normal agreement', [], 0, 1, 0.01),
+  parameter('neighborDepth', 'Neighbor plane tolerance', [], 0.01, 4, 0.01),
+  parameter('holeIterations', 'Hole-filling passes', [], 1, 8, 1),
+  parameter('holeFirstStep', 'First hole-filling step (px)', [], 1, 8, 1),
+  parameter('holeStepScale', 'Hole-filling step multiplier', [], 1, 4, 1),
+  parameter('holeRadius', 'Hole-filling kernel radius (px)', [], 1, 4, 1),
   parameter('emaEnabled', 'Pixel color EMA', []),
   parameter('emaRate', 'EMA rate (new color weight)', [], 0, 1, 0.01),
   parameter(
@@ -162,7 +184,7 @@ export const reconstructionParameters = [
   ),
   parameter(
     'temporalAlpha',
-    'Minimum fresh-frame weight',
+    'Minimum fresh-sample weight',
     temporalFilters,
     0.001,
     1,
@@ -170,7 +192,7 @@ export const reconstructionParameters = [
   ),
   parameter(
     'momentsAlpha',
-    'Minimum moments weight',
+    'Uncertainty update weight',
     temporalFilters,
     0.001,
     1,
@@ -179,7 +201,7 @@ export const reconstructionParameters = [
   parameter('maxHistory', 'Maximum history length', temporalFilters, 1, 256, 1),
   parameter(
     'varianceWarmup',
-    'Variance warmup frames',
+    'Variance warmup samples / updates',
     temporalFilters,
     1,
     32,
@@ -305,7 +327,24 @@ export enum BlitView {
   TransportAcceptance,
   TransportCoverage,
 }
+export enum BloomEstimator {
+  ReservoirPSF,
+  AperturePair,
+}
 export const defaultSettings = {
+  bloom: {
+    enabled: true,
+    estimator: BloomEstimator.ReservoirPSF,
+    apertureVarianceReduction: true,
+    strength: 0.15,
+    radius: 8,
+    threshold: 1,
+    samples: 8,
+    spatialReuse: true,
+    temporalReuse: true,
+    reservoirHistoryFrames: 8,
+    historyFrames: 32,
+  },
   multiview: defaultMultiviewSettings(),
   sampling: { method: SamplingMethod.FAST, giBlueNoiseBase: false },
   shadingModel: ShadingModel.Diffuse,
@@ -373,6 +412,7 @@ export const defaultSettings = {
     verticalCompression: 0,
     projectionType: ProjectionType.Perspective,
     lensShape: LensShape.Circle,
+    apertureTexture: '',
     jitterStrength: 1,
     sensitivity: 0.003,
     speed: 2,
@@ -490,6 +530,12 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'camera.paniniDistance': [0, 10],
   'camera.verticalCompression': [0, 1],
   exposure: [0.00001, 10000],
+  'bloom.strength': [0, 5],
+  'bloom.radius': [1, 256],
+  'bloom.threshold': [0, 10000],
+  'bloom.samples': [1, 64, true],
+  'bloom.historyFrames': [1, 256, true],
+  'bloom.reservoirHistoryFrames': [1, 32, true],
   environmentIntensity: [0, 10000],
   sunIntensity: [0, 10000],
   resolutionScale: [0.1, 2],
@@ -551,6 +597,13 @@ export function normalizeSettings(
     }
   }
   validateMultiview(next.multiview);
+  if (typeof next.camera.apertureTexture !== 'string')
+    throw new Error('Invalid aperture texture');
+  for (const key of Object.keys(defaultSettings.bloom))
+    if (typeof next.bloom[key] !== typeof defaultSettings.bloom[key])
+      throw new Error('Invalid bloom option: ' + key);
+  if (!Object.values(BloomEstimator).includes(next.bloom.estimator))
+    throw new Error('Invalid bloom estimator');
   if (
     !Object.values(SamplingMethod).includes(next.sampling.method) ||
     typeof next.sampling.method !== 'number'
@@ -655,6 +708,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
     controls.includes(path) ||
     path.startsWith('multiview.') ||
     path.startsWith('reconstructionOptions.') ||
+    path.startsWith('bloom.') ||
     [
       'exposure',
       'tonemapping',
