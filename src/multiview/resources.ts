@@ -9,9 +9,21 @@ import { createSignal } from 'solid-js';
 import type { GPUContext } from '../gpu';
 import type { AppState } from '../store';
 import { ShadingModel, usesLegacyGI, usesTransportHistory } from '../store';
-import { resolveCache, type CacheLayout, type V3 } from './projection';
+import {
+  resolveCache,
+  ownerView,
+  toView,
+  phi,
+  planePoint,
+  cellFor,
+  cellPath,
+  planeOrder,
+  type CacheLayout,
+  type V3,
+} from './projection';
 import {
   buildSnapshot,
+  createGeometryMemo,
   decodeRecord,
   packIndices,
   referenceKey,
@@ -23,6 +35,8 @@ import {
   TRANSFER_WORDS,
 } from './cache';
 import { emptyMultiviewMetrics, type MultiviewMetrics } from './types';
+import type { SurfaceLookup } from './surfaces';
+import { geometryJobs } from './geometryJobs';
 
 export const MV_FLAG = 0x80000000;
 export const MV_MAIN_FLAG = 0x40000000;
@@ -95,7 +109,12 @@ function flatten(chunks: Uint32Array[]) {
 /** Cache control and sparse allocation are explicit and serialized with renderer frames.
  * Only compact geometry and changed observations are read back; lighting stays on GPU.
  */
-export function createMultiviewResources(gpu: GPUContext, state: AppState) {
+export function createMultiviewResources(
+  gpu: GPUContext,
+  state: AppState,
+  surfaces?: SurfaceLookup
+) {
+  const profile = gpu.profiling;
   let snapshot: CacheSnapshot | undefined,
     geometry: Omit<Fragment, 'min' | 'max' | 'samples'>[] = [],
     pose: number[] = [],
@@ -107,14 +126,22 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
   let resources: Resources | undefined;
   let lastGoodSettings: AppState['store']['multiview'] | undefined;
   let previousPolicy = -1;
+  let geometryMemo = createGeometryMemo();
+  let knownGeometry = new Map<
+    string,
+    Omit<Fragment, 'min' | 'max' | 'samples'>
+  >();
   const retired = new Set<Resources>();
   let uploadDirty = true;
+  let layoutKey = '',
+    resolvedLayout: CacheLayout | undefined;
   const [generation, setGeneration] = createSignal(0);
   const neighborCapacity = () =>
     usesLegacyGI(state.store) && state.store.gi.walkDepth > 1
       ? state.store.gi.cacheSize
       : 0;
   const owned = new Set<GPUBuffer>();
+  const readbacks = new Map<string, GPUBuffer>();
   const buffer = (words: number, label: string, usage: number) => {
     const bytes = Math.max(16, Math.ceil(words) * 4),
       limit = Math.min(
@@ -202,6 +229,7 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       0,
       0,
       pixels * state.store.gBuffer.layers * 4,
+      capacity,
     ];
     const vertices =
       state.store.gi.bouncesDepth + Number(gi && state.store.gi.progressive);
@@ -239,14 +267,10 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       'Multiview descriptors',
       GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
     );
-    const commandsList: number[] = [];
-    for (const d of layout.layers)
-      for (
-        let first = 0;
-        first < d.width * d.height;
-        first += Math.max(64, Math.floor(16384 / (d.layer + 1) / 64) * 64)
-      )
-        commandsList.push(d.index, first);
+    const commandsList = geometryJobs(layout).commands.flatMap((c) => [
+      c.first,
+      c.count,
+    ]);
     const commands = buffer(
       Math.max(4, commandsList.length),
       'Multiview geometry commands',
@@ -278,7 +302,112 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
         commands.size,
     };
   }
+  function writeDescriptors(
+    u: Uint32Array,
+    layout: CacheLayout,
+    descriptors?: Uint32Array
+  ) {
+    const f = new Float32Array(u.buffer);
+    for (const v of layout.views)
+      f.set(
+        [
+          v.halfU,
+          v.halfV,
+          v.near,
+          v.far,
+          v.b,
+          v.logRange,
+          v.scale,
+          0,
+          v.axes.u,
+          v.axes.v,
+          v.axes.w,
+          0,
+          0,
+          0,
+          0,
+          0,
+        ],
+        64 + v.id * 16
+      );
+    for (const d of layout.layers)
+      u.set(
+        [
+          d.view,
+          d.plane,
+          d.layer,
+          d.width,
+          d.height,
+          d.capacity,
+          descriptors?.[d.index * 8 + 6] ?? 0,
+          descriptors?.[d.index * 8 + 7] ?? 0,
+        ],
+        160 + d.index * 16
+      );
+    const jobs = geometryJobs(layout);
+    for (const d of layout.layers)
+      u.set(
+        jobs.descriptors.subarray(d.index * 4, d.index * 4 + 4),
+        168 + d.index * 16
+      );
+  }
+  function uploadGeometryParameters(r: Resources, layout: CacheLayout) {
+    const u = new Uint32Array(MV_PARAMETER_BYTES / 4);
+    u[16] = layout.layers.length;
+    u.set([4, r.workOffsets[10], r.geometryCapacity, 0], 32);
+    new Float32Array(u.buffer).set(
+      [layout.a, layout.b, layout.near, layout.far],
+      44
+    );
+    u.set([r.samples.pageWords, r.index.pageWords, r.work.pageWords, 0], 56);
+    writeDescriptors(u, layout);
+    gpu.device.queue.writeBuffer(r.parameters, 0, u);
+  }
+  // Geometry discovery needs descriptors and scratch space, not a re-binned or
+  // re-uploaded sample population. Previous records remain immutable until the
+  // complete new geometry maps are available.
+  function prepareGeometry(
+    layout: CacheLayout,
+    width: number,
+    height: number,
+    force: boolean
+  ) {
+    if (!resources || force) {
+      const previous = resources;
+      const estimate = Math.max(
+        64,
+        Math.ceil(
+          layout.layers.reduce(
+            (sum, d) => sum + d.width * d.height * d.occupancy,
+            0
+          )
+        )
+      );
+      resources = allocate(
+        Math.max(64, snapshot?.records.length ?? 0, previous?.capacity ?? 0),
+        estimate,
+        previous ? previous.index.size / 4 : 16,
+        layout,
+        width,
+        height
+      );
+      if (previous) retired.add(previous);
+      setGeneration(generation() + 1);
+    }
+    uploadGeometryParameters(resources, layout);
+    return resources;
+  }
   function ensure(
+    layout: CacheLayout,
+    width: number,
+    height: number,
+    force = false
+  ) {
+    return profile.sync('cache.ensure', () =>
+      ensureImpl(layout, width, height, force)
+    );
+  }
+  function ensureImpl(
     layout: CacheLayout,
     width: number,
     height: number,
@@ -289,7 +418,7 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
         layout.layers.reduce((s, d) => s + d.width * d.height * d.occupancy, 0)
       );
     const packed = snapshot
-      ? packIndices(snapshot)
+      ? profile.sync('cache.packIndices', () => packIndices(snapshot))
       : {
           indices: new Uint32Array(0),
           descriptors: new Uint32Array(0),
@@ -324,7 +453,21 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
             64,
             force ? estimate : previous?.geometryCapacity || estimate
           ),
-          indexWords,
+          // Reserve headroom for actual growth, not when reusing an existing
+          // allocation's size during geometry-only recreation.
+          Math.max(
+            indexWords,
+            Math.min(
+              2 *
+                Math.floor(
+                  Math.min(
+                    gpu.device.limits.maxBufferSize,
+                    gpu.device.limits.maxStorageBufferBindingSize
+                  ) / 4
+                ),
+              Math.ceil(indexWords * 1.25)
+            )
+          ),
           layout,
           width,
           height
@@ -375,7 +518,7 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       r.neighborCount,
       state.store.gBuffer.layers,
     ]);
-    p(10, [r.workOffsets[9], 0, r.workOffsets[12], 0]);
+    p(10, [r.workOffsets[9], 0, r.workOffsets[12], r.workOffsets[13]]);
     f.set([layout.a, layout.b, layout.near, layout.far], 44);
     p(12, [state.store.multiview.selection, 0, 0, 0]);
     p(14, [r.samples.pageWords, r.index.pageWords, r.work.pageWords, 0]);
@@ -415,48 +558,12 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       ],
       52
     );
-    for (const v of layout.views)
-      f.set(
-        [
-          v.halfU,
-          v.halfV,
-          v.near,
-          v.far,
-          v.b,
-          v.logRange,
-          v.scale,
-          0,
-          v.axes.u,
-          v.axes.v,
-          v.axes.w,
-          0,
-          0,
-          0,
-          0,
-          0,
-        ],
-        64 + v.id * 16
-      );
-    for (const d of layout.layers) {
-      const at = 160 + d.index * 16;
-      u.set(
-        [
-          d.view,
-          d.plane,
-          d.layer,
-          d.width,
-          d.height,
-          d.capacity,
-          packed.descriptors[d.index * 8 + 6] ?? 0,
-          packed.descriptors[d.index * 8 + 7] ?? 0,
-        ],
-        at
-      );
-    }
+    writeDescriptors(u, layout, packed.descriptors);
     const worldHash = new Uint32Array(hashSize),
       referenceHash = new Uint32Array(hashSize);
     const data = new Uint32Array(r.samples.size / 4),
       sf = new Float32Array(data.buffer);
+    const endPacking = profile.scope('cache.samplePacking');
     if (snapshot)
       snapshot.records.forEach((s, i) => {
         sf.set(s.position, r.sampleOffsets[0] + i * 3);
@@ -525,6 +632,8 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
           if (!table[cell]) table[cell] = i + 1;
         }
       });
+    endPacking();
+    const endUpload = profile.scope('cache.upload');
     writePages(gpu.device.queue, r.samples, data);
     writePages(
       gpu.device.queue,
@@ -540,15 +649,46 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       ])
     );
     gpu.device.queue.writeBuffer(r.parameters, 0, u);
+    endUpload();
     return r;
   }
-  async function read(pool: BufferPages, offset: number, bytes: number) {
+  async function read(
+    pool: BufferPages,
+    offset: number,
+    bytes: number,
+    label: string
+  ) {
+    if (label.endsWith('Payload'))
+      profile.count('cache.payloadReadbackBytes', bytes);
+    return profile.async('cache.readback.' + label, () =>
+      readImpl(pool, offset, bytes, label)
+    );
+  }
+  async function readImpl(
+    pool: BufferPages,
+    offset: number,
+    bytes: number,
+    label: string
+  ) {
+    profile.count('cache.readbackBytes', bytes);
     const result = new Uint32Array(bytes / 4);
+    let page = 0;
     for (const range of pageRanges(pool, offset, bytes)) {
-      const b = gpu.device.createBuffer({
-        size: Math.max(4, range.bytes),
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-      });
+      const key = label + ':' + page++;
+      let b = readbacks.get(key);
+      if (!b || !owned.has(b) || b.size < range.bytes) {
+        if (b) {
+          b.destroy();
+          owned.delete(b);
+        }
+        b = gpu.device.createBuffer({
+          label: 'Multiview diagnostic staging ' + key,
+          size: Math.max(4, range.bytes),
+          usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+        readbacks.set(key, b);
+        owned.add(b);
+      }
       try {
         const encoder = gpu.device.createCommandEncoder();
         encoder.copyBufferToBuffer(
@@ -560,9 +700,12 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
         );
         gpu.device.queue.submit([encoder.finish()]);
         await b.mapAsync(GPUMapMode.READ);
-        result.set(new Uint32Array(b.getMappedRange()), range.source / 4);
+        result.set(
+          new Uint32Array(b.getMappedRange(0, range.bytes)),
+          range.source / 4
+        );
       } finally {
-        b.destroy();
+        b.unmap();
       }
     }
     return result;
@@ -602,23 +745,89 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
   function rebuild(
     layout: CacheLayout,
     records = snapshot?.records ?? [],
-    neighbors = snapshot?.neighbors
+    neighbors = snapshot?.neighbors,
+    retainedCount = records.length
   ) {
     const start = performance.now();
-    snapshot = buildSnapshot(
-      layout,
-      records,
-      geometry,
-      worldToCamera,
-      state.store.gBuffer.policy,
-      usesLegacyGI(state.store),
-      state.store.camera.circleOfConfusion > 0,
-      state.store.reprojection.pointAccuracy,
-      neighbors,
-      neighborCapacity(),
-      records.length && neighbors ? neighbors.length / (records.length * 2) : 0
+    // Discarding a lighting observation must not erase the surface geometry
+    // which established separation. Keep discoveries for this geometry epoch.
+    const base = new Map<number, CacheLayout['layers'][number]>();
+    const planeLayers = new Map<number, CacheLayout['layers']>();
+    for (const d of layout.layers) {
+      const key = d.view * 5 + d.plane;
+      if (!base.has(key)) base.set(key, d);
+      const layers = planeLayers.get(key) ?? [];
+      layers.push(d);
+      planeLayers.set(key, layers);
+    }
+    const remember = (
+      source: { position: V3; normal: V3; object: number; face: number },
+      forced?: number
+    ) => {
+      if (source.object === 0xffffffff) return;
+      const local = worldToCamera(source.position),
+        view = ownerView(local, layout.a, layout.b),
+        v = layout.views[view];
+      if (!layout.settings.views[view].enabled) return;
+      const p = toView(local, view),
+        normal = toView(worldToCamera(source.normal, true), view);
+      if (p[2] < v.near || p[2] > v.far) return;
+      for (const plane of forced === undefined
+        ? planeOrder(p, normal, v, layout.settings)
+        : [forced]) {
+        const d = base.get(view * 5 + plane);
+        if (!d) continue;
+        const projected = planePoint(phi(p, v), plane);
+        const xy = cellFor(projected, d, v);
+        if (!xy) continue;
+        const key = [
+          d.index,
+          cellPath(projected, planeLayers.get(view * 5 + plane)!, v),
+          source.object,
+          source.face,
+        ].join(':');
+        if (!knownGeometry.has(key))
+          knownGeometry.set(key, {
+            ...source,
+            dataset: d.index,
+            x: xy[0],
+            y: xy[1],
+          });
+      }
+    };
+    for (const g of geometry) remember(g, layout.layers[g.dataset]?.plane);
+    for (const r of records) remember(r);
+    geometry = [...knownGeometry.values()];
+    const previous = snapshot;
+    snapshot = profile.sync('cache.rebuild', () =>
+      buildSnapshot(
+        layout,
+        records,
+        geometry,
+        worldToCamera,
+        state.store.gBuffer.policy,
+        usesLegacyGI(state.store),
+        state.store.camera.circleOfConfusion > 0,
+        state.store.reprojection.pointAccuracy,
+        neighbors,
+        neighborCapacity(),
+        records.length && neighbors
+          ? neighbors.length / (records.length * 2)
+          : 0,
+        retainedCount,
+        surfaces,
+        previous,
+        undefined,
+        geometryMemo
+      )
     );
     uploadDirty = true;
+    profile.count('cache.rebuildInputSamples', records.length);
+    profile.count('cache.rebuildRetainedSamples', snapshot.records.length);
+    profile.count('cache.rebuildCapacityDrops', snapshot.capacityDropped);
+    profile.count('cache.rebuildSeparationDrops', snapshot.separationDropped);
+    profile.count('cache.rebuildOutsideDrops', snapshot.outside);
+    profile.count('cache.rebuildInvalidDrops', snapshot.invalid);
     statistics.migrationMs = performance.now() - start;
   }
   return {
@@ -673,6 +882,7 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
         retired.clear();
         snapshot = undefined;
         geometry = [];
+        knownGeometry = new Map();
         geometrySignature = '';
         pose = [];
         uploadDirty = true;
@@ -702,16 +912,34 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
         resources,
         owned: new Set(owned),
         previousPolicy,
+        knownGeometry,
+        geometryMemo,
       };
       try {
         matrix = Array.from(inverse);
-        const layout = resolveCache(
-          JSON.parse(JSON.stringify(state.store.multiview)),
-          state.store.camera,
+        const c = state.store.camera;
+        const key = JSON.stringify([
+          state.store.multiview,
+          c.fov,
+          c.fovOrientation,
+          c.projectionType,
+          c.near,
+          c.far,
           width,
           height,
-          state.store.gBuffer.samples
-        );
+          state.store.gBuffer.samples,
+        ]);
+        if (!resolvedLayout || key !== layoutKey) {
+          resolvedLayout = resolveCache(
+            JSON.parse(JSON.stringify(state.store.multiview)),
+            state.store.camera,
+            width,
+            height,
+            state.store.gBuffer.samples
+          );
+          layoutKey = key;
+        }
+        const layout = resolvedLayout;
         const limit = Math.min(
           gpu.device.limits.maxStorageBufferBindingSize,
           gpu.device.limits.maxBufferSize
@@ -742,7 +970,7 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
             'Cache layout exceeds the device buffer/address limits. Reduce axis resolutions, layer counts, or the initial occupancy reservation.'
           );
         const signature = JSON.stringify([
-          layout,
+          layoutKey,
           width,
           height,
           state.store.gBuffer,
@@ -796,10 +1024,22 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
         latestFrame = frame;
         radianceSignature = lighting;
         statistics = { ...emptyMultiviewMetrics(), active: true };
-        if (changed) geometry = [];
-        if (changed || !snapshot) rebuild(layout);
-        let r =
-          uploadDirty || changed || !resources?.capacity
+        if (changed) {
+          geometry = [];
+          knownGeometry = new Map();
+          geometryMemo = createGeometryMemo();
+        }
+        if (!changed && !snapshot) rebuild(layout);
+        let r = changed
+          ? await checkedAllocation(() =>
+              prepareGeometry(
+                layout,
+                width,
+                height,
+                geometrySignature !== signature
+              )
+            )
+          : uploadDirty || !resources?.capacity
             ? await checkedAllocation(() =>
                 ensure(layout, width, height, geometrySignature !== signature)
               )
@@ -808,40 +1048,28 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
           const start = performance.now();
           for (;;) {
             let encoder = gpu.device.createCommandEncoder();
-            let segments = 0;
             clearPages(encoder, r.work, 16, 4);
-            let command = 0;
-            for (const d of layout.layers) {
-              const batch = Math.max(
-                64,
-                Math.floor(16384 / (d.layer + 1) / 64) * 64
+            const jobs = geometryJobs(layout);
+            for (let command = 0; command < jobs.commands.length; command++) {
+              const batch = jobs.commands[command];
+              encoder.copyBufferToBuffer(
+                r.commands,
+                command * 8,
+                r.work.buffers[0],
+                0,
+                8
               );
-              for (let first = 0; first < d.width * d.height; first += batch) {
-                encoder.copyBufferToBuffer(
-                  r.commands,
-                  command * 8,
-                  r.work.buffers[0],
-                  0,
-                  8
-                );
-                dispatch(
-                  'mvGeometry',
-                  encoder,
-                  Math.ceil(Math.min(batch, d.width * d.height - first) / 64)
-                );
-                command++;
-                segments +=
-                  Math.min(batch, d.width * d.height - first) * (d.layer + 1);
-                if (segments >= 65536) {
-                  gpu.device.queue.submit([encoder.finish()]);
-                  await gpu.device.queue.onSubmittedWorkDone();
-                  encoder = gpu.device.createCommandEncoder();
-                  segments = 0;
-                }
+              dispatch('mvGeometry', encoder, Math.ceil(batch.count / 64));
+              if (
+                (command + 1) % 4 === 0 &&
+                command + 1 < jobs.commands.length
+              ) {
+                gpu.device.queue.submit([encoder.finish()]);
+                encoder = gpu.device.createCommandEncoder();
               }
             }
             gpu.device.queue.submit([encoder.finish()]);
-            const count = (await read(r.work, 16, 4))[0];
+            const count = (await read(r.work, 16, 4, 'geometryCount'))[0];
             if (count > r.geometryCapacity) {
               const previous = resources!;
               r = await checkedAllocation(() => {
@@ -855,12 +1083,18 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
                 );
                 setGeneration(generation() + 1);
                 retired.add(previous);
-                return ensure(layout, width, height);
+                uploadGeometryParameters(resources, layout);
+                return resources;
               });
               continue;
             }
             const raw = count
-                ? await read(r.work, r.workOffsets[10] * 4, count * 40)
+                ? await read(
+                    r.work,
+                    r.workOffsets[10] * 4,
+                    count * 40,
+                    'geometryPayload'
+                  )
                 : new Uint32Array(0),
               f = new Float32Array(raw.buffer);
             geometry = Array.from({ length: count }, (_, i) => {
@@ -876,10 +1110,9 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
                 object: raw[at + 9],
               };
             });
-            statistics.geometryRays = layout.layers.reduce(
-              (s, d) => s + d.width * d.height * (d.layer + 1),
-              0
-            );
+            statistics.geometryRays = jobs.traversals;
+            profile.count('cache.geometryDispatches', jobs.commands.length);
+            profile.count('cache.geometryTraversals', jobs.traversals);
             break;
           }
           statistics.geometryMs = performance.now() - start;
@@ -913,6 +1146,8 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
         radianceSignature = backup.radianceSignature;
         latestFrame = backup.latestFrame;
         previousPolicy = backup.previousPolicy;
+        knownGeometry = backup.knownGeometry;
+        geometryMemo = backup.geometryMemo;
         retired.clear();
         uploadDirty = true;
         setGeneration(generation() + 1);
@@ -992,6 +1227,9 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       );
     },
     encodeExport(encoder: GPUCommandEncoder, dispatch: Dispatch) {
+      // mvFresh already exports every ordinary path observation. Only GI can
+      // change an existing node after tracing and therefore needs this pass.
+      if (!usesLegacyGI(state.store)) return;
       dispatch(
         'mvExport',
         encoder,
@@ -1007,8 +1245,15 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
     },
     async finish() {
       if (disposed || !resources || !snapshot) return;
+      if (
+        state.store.pixelRenderProbability === 0 &&
+        !usesLegacyGI(state.store)
+      ) {
+        publish();
+        return;
+      }
       const r = resources,
-        count = (await read(r.work, 8, 4))[0];
+        count = (await read(r.work, 8, 4, 'exportCount'))[0];
       if (count > r.exportCapacity)
         throw Error('Multiview observation worklist overflow');
       if (!count) {
@@ -1018,7 +1263,8 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       const raw = await read(
           r.work,
           r.workOffsets[8] * 4,
-          count * r.exportStride * 4
+          count * r.exportStride * 4,
+          'exportPayload'
         ),
         records = snapshot.records.slice(),
         oldCount = records.length;
@@ -1108,13 +1354,15 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       if (records.length === oldCount) {
         snapshot.records = records;
         snapshot.neighbors = edges;
-      } else rebuild(snapshot.layout, records, edges);
+      } else rebuild(snapshot.layout, records, edges, oldCount);
       uploadDirty = true;
       publish();
     },
     invalidate() {
       snapshot = undefined;
       geometrySignature = '';
+      knownGeometry = new Map();
+      geometryMemo = createGeometryMemo();
     },
     inspect(view: number, plane: number, layer: number, x: number, y: number) {
       const d = snapshot?.layout.layers.find(
@@ -1126,20 +1374,51 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       );
       return {
         capacity: d.capacity,
+        reprojectionCapacity:
+          d.capacity * snapshot!.layout.settings.reprojectionCapacityScale,
         interval: f ? [f.min, f.max] : undefined,
         samples: f?.samples.map((i) => snapshot!.records[i]) ?? [],
       };
     },
     get snapshot() {
-      return snapshot;
+      // Geometry-only probes allow diagnostic replay of retention rules without
+      // launching new lighting paths or changing the active cache settings.
+      if (!snapshot) return undefined;
+      const triangles = new Map<
+        string,
+        {
+          object: number;
+          face: number;
+          vertices: ReturnType<NonNullable<SurfaceLookup>>;
+        }
+      >();
+      if (surfaces)
+        for (const g of geometry) {
+          const key = g.object + ':' + g.face;
+          if (!triangles.has(key))
+            triangles.set(key, {
+              object: g.object,
+              face: g.face,
+              vertices: surfaces(g.object, g.face),
+            });
+        }
+      return {
+        ...snapshot,
+        geometrySources: geometry,
+        surfaceTriangles: [...triangles.values()],
+      };
     },
     dispose() {
       disposed = true;
       for (const b of owned) b.destroy();
       owned.clear();
+      readbacks.clear();
     },
   };
   function publish() {
+    return profile.sync('cache.publish', publishImpl);
+  }
+  function publishImpl() {
     if (snapshot) {
       statistics.bytes = resources?.bytes ?? 0;
       statistics.allocatedSamples = resources?.capacity ?? 0;
@@ -1149,6 +1428,11 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
       statistics.outside = snapshot.outside;
       statistics.invalid = snapshot.invalid;
       statistics.retained = snapshot.records.length;
+      if (!state.store.debugCacheStatistics) {
+        statistics.layers = [];
+        state.setRuntime('multiview', statistics as MultiviewMetrics);
+        return;
+      }
       statistics.layers = snapshot.layout.layers.map((d) => ({
         view: d.view,
         plane: d.plane,
@@ -1164,16 +1448,16 @@ export function createMultiviewResources(gpu: GPUContext, state: AppState) {
             ? d.width * d.height
             : Math.ceil(d.width / 8) * Math.ceil(d.height / 8) * 3) * 4,
       }));
+      const stride =
+        36 +
+        (usesLegacyGI(state.store) ? 16 + neighborCapacity() * 8 : 0) +
+        (state.store.gBuffer.policy === 1 ? 4 : 0) +
+        (state.store.camera.circleOfConfusion > 0 ? 8 : 0);
       for (const f of snapshot.fragments) {
         const l = statistics.layers[f.dataset];
         l.geometry++;
         l.samples += f.samples.length;
         l.allocated += f.samples.length;
-        const stride =
-          36 +
-          (usesLegacyGI(state.store) ? 16 + neighborCapacity() * 8 : 0) +
-          (state.store.gBuffer.policy === 1 ? 4 : 0) +
-          (state.store.camera.circleOfConfusion > 0 ? 8 : 0);
         l.bytes +=
           32 +
           f.samples.length * (stride + 4) +

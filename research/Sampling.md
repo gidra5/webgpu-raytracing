@@ -14,7 +14,14 @@ white noise
 blue noise and other "colored" noises
 
 xor prng and the gang
+ema variance https://chatgpt.com/c/6b127710-7078-83ed-934c-29dd3b02ed1f
+selection methods https://chatgpt.com/c/6b11a628-dc78-83eb-8a73-d5a2615498de
+importance sampling exactness https://chatgpt.com/c/6b11a6cc-4d7c-83eb-8b5e-c596793b740f
+sampling dynamics https://chatgpt.com/c/6b0fce87-132c-83ed-9cfe-d610869b83b6
+white noise clumpiness https://chatgpt.com/c/6b0ecfca-e454-83ed-9a28-a0c21fa27a37
+skewed distributions https://chatgpt.com/c/6b0e0cb3-9554-83ed-8bd1-048d0aa16185
 
+[Next Event Estimation](https://chatgpt.com/c/6b12ce2a-cc40-83ed-9b61-bb1d29b1b900)
 ## Non-uniform distributions
 With RNGs, sampling other distributions is generally a problem of mapping uniform distribution to the desired one. The most direct way to do this is inverse CDF sampling. For any PDF $p(x)$, we have $$ F(x)= \int_{-\infty}^{x}p(x)\,dx $$as CDF for that function. For $-\infty$ it is equal to 0 and for $\infty$ it is 1, with monotonically increasing values in between.
 
@@ -767,6 +774,10 @@ $$\operatorname{Var}(\hat I_N)=\frac {\sigma}{N}$$
 
 The MSE might not be the actual metric we want to optimize. If we are uniformly sensitive to errors in the estimate, we might want to improve MAE instead. For these cases median-unbiased estimators would give the optimal result. There is one that interpolates between the two as well. For distributions maximum likelihood is used instead, which is essentially minimizing KL-divergence. Generally, for any specific error metric, we might derive an optimal unbiased estimator through Statistical decision theory. 
 
+## Statistical error reduction
+We can also reduce error by reusing the samples/estimating mean more cleverly.
+https://chatgpt.com/c/6b0b0a43-2fa8-83ed-80a4-948630ab9c4a
+https://chatgpt.com/c/6b0d0e37-d690-83eb-a7ff-a4a79b5fb343
 ## Biased estimators
 https://chatgpt.com/c/6b085b61-ca94-83eb-868c-2c6ef32e936e
 Biased estimators are generally not guaranteed to converge in expectation, as follows from definition. To recover unbiasedness, we would need to estimate the bias and adjust for it. 
@@ -780,10 +791,80 @@ Often a biased estimator can have much smaller variance while still being consis
 More concretely, biased estimators basically introduce an approximation at some point, but dont account for the error it introduces. That error then becomes non-zero bias, even if the rest is unbiased.
 
 Standard rasterization based rendering can be considered a form of biased estimation. Then hybrid rendering is the accounting for the bias, which eventually gives us much better results.
-## Statistical error reduction
-We can also reduce error by reusing the samples/estimating mean more cleverly.
-https://chatgpt.com/c/6b0b0a43-2fa8-83ed-80a4-948630ab9c4a
-https://chatgpt.com/c/6b0d0e37-d690-83eb-a7ff-a4a79b5fb343
+
+## Randomised debiasing
+Multi fidelity mc
+
+It is generally called **Russian roulette with a control variate**, or, more broadly, **randomized debiasing**. In statistics, the underlying weighting mechanism is known as the **Horvitz–Thompson estimator**.
+
+Suppose we have an expensive integrand \(f(x)\) and a cheap approximation \(g(x)\).
+
+Define
+
+\[ \widehat f(x)=g(x)+\frac{B}{q(x)}(f(x)-g(x)), \]
+
+where
+
+\[ B\sim\operatorname{Bernoulli}(q(x)). \]
+
+Conditioned on \(x\),
+
+\[ \mathbb E_B[\widehat f(x)]=f(x), \]
+
+\[ \operatorname{Var}_B[\widehat f(x)] =\frac{1-q(x)}{q(x)}(f(x)-g(x))^2. \]
+
+Ordinary Russian roulette is simply the special case \(g(x)=0\).
+
+### Optimal acceptance probability
+
+Suppose we want to minimize variance under a fixed computational budget.
+
+Let:
+
+- \(c(x)\) be the additional cost of evaluating \(f(x)\).
+    
+- \(r(x)=f(x)-g(x)\) be the approximation residual.
+    
+- \(C\) be the expected additional computational budget.
+    
+
+We obtain the constrained optimization problem
+
+\[ \min_q\int p(x)\frac{r(x)^2}{q(x)}\,dx \]
+
+subject to
+
+\[ \int p(x)q(x)c(x)\,dx=C. \]
+
+Introducing a Lagrange multiplier:
+
+\[ \mathcal L(q)= \int p(x) \left[ \frac{r(x)^2}{q(x)} +\lambda q(x)c(x) \right]dx. \]
+
+Differentiating with respect to \(q(x)\):
+
+\[ -\frac{r(x)^2}{q(x)^2} +\lambda c(x)=0. \]
+
+Therefore,
+
+\[ \boxed{ q^*(x)=\min\left( 1,\frac{|f(x)-g(x)|}{\sqrt{\lambda c(x)}} \right) } \]
+
+The optimal acceptance probability is proportional to the **absolute approximation error divided by the square root of evaluation cost**.
+
+### When the residual is unknown
+
+Of course, evaluating the residual defeats the purpose of the method.
+
+Instead, given some cheaply available information \(z\), we estimate its conditional second moment:
+
+\[ m_2(z)=\mathbb E[(f-g)^2\mid z]. \]
+
+The optimal rule becomes
+
+\[ \boxed{ q^*(z)=\min\left( 1,\sqrt{\frac{m_2(z)}{\lambda c(z)}} \right). } \]
+
+In other words, acceptance should be proportional to the predicted RMSE of the approximation, not its mean error.
+
+This quantity can itself be learned progressively from accepted evaluations.
 ## Importance Sampling
 
 
@@ -807,6 +888,30 @@ https://arxiv.org/html/2504.05562v1
 https://www.researchgate.net/publication/252576633_Fast_Filtering_and_Tone_Mapping_using_Importance_sampling
 https://github.com/electronicarts/importance-sampled-FAST-noise
 
+## Control variates
+It becomes much more interesting if the proposal is a mixture:
+
+\[ p(x)=\sum_{j=1}^K w_jp_j(x). \]
+
+Instead of using the entire proposal as a single control variate, we can use its individual components:
+
+\[ g(x)=\sum_{j=1}^K\alpha_jp_j(x). \]
+
+Since every component is normalized,
+
+\[ \int g(x)\,dx=\sum_j\alpha_j. \]
+
+Our estimator becomes
+
+\[ \boxed{ \hat I= \sum_j\alpha_j+ \frac1N\sum_{i=1}^N \frac{f(X_i)-\sum_j\alpha_jp_j(X_i)} {\sum_jw_jp_j(X_i)} } \]
+
+This no longer degenerates unless \(\alpha_j\) is proportional to \(w_j\).
+The same representation now serves two independent purposes:
+
+- \(w_j\) determines where we sample.
+    
+- \(\alpha_j\) determines how we approximate the integrand.
+**multiple importance sampling with control variates**
 ## Resampled Importance Sampling (RIS)
 
 RIS enables *unbiased* estimation and sample generation from a non-negative target function $\hat p$ with an unknown normalization factor $\int_\Omega \hat p(y)\,\mathrm{d}y$. It does so by rewriting the standard Monte Carlo estimator from Equation (3) as

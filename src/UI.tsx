@@ -1408,10 +1408,17 @@ export default function UI(props: { actions: UIActions }) {
                   1
                 )}
                 {check('Show instance BVH', 'debugBVH')}
+                {check('Detailed cache statistics', 'debugCacheStatistics')}
                 {check('Retained samples only', 'reprojection.debug')}
               </>,
               false,
-              ['blitView', 'depthLayer', 'debugBVH', 'reprojection.debug']
+              [
+                'blitView',
+                'depthLayer',
+                'debugBVH',
+                'debugCacheStatistics',
+                'reprojection.debug',
+              ]
             )}
             {group(
               'Acceleration structure',

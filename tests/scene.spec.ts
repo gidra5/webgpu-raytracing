@@ -67,6 +67,7 @@ describe('scene conversion and acceleration', () => {
   it('shares mesh storage while retaining independent instance transforms', () => {
     const { doc } = document();
     const scene = sceneFromDocument(doc);
+    expect(scene.evaluate).toBeUndefined();
     expect(scene.models).toHaveLength(2);
     expect(scene.models[0].source).toBe(scene.models[1].source);
     expect(instanceBounds(scene.models[0]).min[0]).toBeCloseTo(-1);

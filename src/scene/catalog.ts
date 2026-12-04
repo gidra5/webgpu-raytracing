@@ -39,15 +39,21 @@ export async function availableScenes(profile: 'full' | 'preview' = 'full') {
 export async function loadCatalogScene(
   id: string,
   profile: 'full' | 'preview' = 'full',
-  progress?: (message: string) => void
+  progress?: (message: string) => void,
+  signal?: AbortSignal
 ): Promise<SceneAsset> {
-  if (id === 'reference') return loadReferenceScene();
+  signal?.throwIfAborted();
+  if (id === 'reference') {
+    const scene = await loadReferenceScene();
+    signal?.throwIfAborted();
+    return scene;
+  }
   const entry = catalog.find((s) => s.id === id);
   if (!entry) throw new Error('Unknown scene: ' + id);
   try {
     const directory =
       assetBase + id + (profile === 'preview' ? '/preview' : '');
-    const metadata = await fetch(directory + '/provenance.json');
+    const metadata = await fetch(directory + '/provenance.json', { signal });
     if (!metadata.ok) throw new Error('This asset profile is not prepared.');
     const provenance = await metadata.json();
     if (provenance.profile !== profile)
@@ -59,7 +65,8 @@ export async function loadCatalogScene(
       directory + '/scene.glb',
       entry.name,
       progress,
-      provenance.preparedSha256
+      provenance.preparedSha256,
+      signal
     );
     scene.profile = profile;
     if ('environment' in entry) {
@@ -110,6 +117,7 @@ export async function loadCatalogScene(
       ];
     return scene;
   } catch (error) {
+    signal?.throwIfAborted();
     throw new Error(
       `Cannot load ${entry.name}. Prepare it with "npm run assets:fetch -- ${id}" and "npm run assets:prepare -- ${id} --profile ${profile}". ${error instanceof Error ? error.message : String(error)}`
     );

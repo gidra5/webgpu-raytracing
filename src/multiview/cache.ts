@@ -1,15 +1,23 @@
 import {
   fragmentInterval,
+  triangleFragmentInterval,
   phi,
   planeOrder,
   planePoint,
   cellFor,
+  cellPath,
   ownerView,
   toView,
+  depthInverse,
   type CacheLayout,
   type V3,
 } from './projection';
 import { sparseIndex } from './sparse';
+import {
+  trianglePlane,
+  type SurfaceLookup,
+  type SurfaceTriangle,
+} from './surfaces';
 
 /** Transfer records are temporary. Persistent GPU storage is columnar. */
 export const TRANSFER_WORDS = 20;
@@ -51,6 +59,26 @@ export type CacheSnapshot = {
   outside: number;
   invalid: number;
 };
+export type RejectionDiagnostic = {
+  source: number;
+  reason: 'invalid' | 'outside' | 'capacity' | 'separation';
+  attempts: {
+    dataset: number;
+    cell: readonly [number, number];
+    reason: 'no-fragment' | 'surface-mismatch' | 'full' | 'retained';
+    fragment?: Pick<Fragment, 'face' | 'object' | 'min' | 'max'>;
+  }[];
+};
+/** Valid only for one geometry/layout/camera epoch. Lighting updates cannot
+ * change these canonical triangles or their clipped cell footprints. */
+export function createGeometryMemo() {
+  return {
+    triangles: new Map<string, SurfaceTriangle | undefined>(),
+    planes: new Map<string, ReturnType<typeof trianglePlane>>(),
+    localTriangles: new Map<string, SurfaceTriangle>(),
+    intervals: new Map<string, readonly [number, number] | undefined>(),
+  };
+}
 const f32bits = new Float32Array(1),
   u32bits = new Uint32Array(f32bits.buffer);
 export function bits(x: number) {
@@ -111,7 +139,8 @@ function compatible(
   n: V3,
   object: number,
   face: number,
-  tolerance: number
+  tolerance: number,
+  triangle?: SurfaceTriangle
 ) {
   if (a.object !== object) return false;
   if (a.face === face) return true;
@@ -123,7 +152,21 @@ function compatible(
   // tolerance must not join two separate close parallel walls into one layer.
   const roundoff =
     2e-7 * Math.max(1, ...p.map(Math.abs), ...a.position.map(Math.abs));
-  return perpendicular <= Math.min(tolerance, roundoff);
+  const threshold = Math.min(tolerance, roundoff);
+  if (perpendicular > threshold) return false;
+  return (
+    !triangle ||
+    triangle.every(
+      (v) =>
+        Math.abs(
+          dot(a.normal, [
+            v[0] - a.position[0],
+            v[1] - a.position[1],
+            v[2] - a.position[2],
+          ])
+        ) <= threshold
+    )
+  );
 }
 /** Stable, data-driven bucket formation. Geometry and observations share no color averages. */
 export function buildSnapshot(
@@ -137,12 +180,44 @@ export function buildSnapshot(
   tolerance: number,
   neighbors?: Uint32Array,
   neighborCount = 0,
-  previousNeighborCount = neighborCount
+  previousNeighborCount = neighborCount,
+  retainedCount = 0,
+  surfaces?: SurfaceLookup,
+  previous?: CacheSnapshot,
+  diagnostics?: RejectionDiagnostic[],
+  memo = createGeometryMemo()
 ): CacheSnapshot {
-  const local = records.map((r) => ({
-    p: worldToCamera(r.position, r.object === 0xffffffff),
-    n: worldToCamera(r.normal, true),
-  }));
+  const preferred = new Map<string, { view: number; plane: number }>();
+  if (previous)
+    for (const f of previous.fragments) {
+      const d = previous.layout.layers[f.dataset];
+      for (const i of f.samples)
+        if (i < retainedCount)
+          preferred.set(referenceKey(previous.records[i], gi, lens), {
+            view: d.view,
+            plane: d.plane,
+          });
+    }
+  const triangles = memo.triangles;
+  const surface = (object: number, face: number) => {
+    const key = object + ':' + face;
+    if (!triangles.has(key)) triangles.set(key, surfaces?.(object, face));
+    return triangles.get(key);
+  };
+  const canonical = (object: number, face: number) => {
+    const key = object + ':' + face;
+    if (!memo.planes.has(key)) {
+      const t = surface(object, face);
+      memo.planes.set(key, t && trianglePlane(t));
+    }
+    return memo.planes.get(key);
+  };
+  const local = records.map((r) => {
+    return {
+      p: worldToCamera(r.position, r.object === 0xffffffff),
+      n: worldToCamera(canonical(r.object, r.face)?.normal ?? r.normal, true),
+    };
+  });
   const fragments: Fragment[] = [],
     lookup = layout.layers.map(() => new Map<number, number>());
   const byPlane = Array.from({ length: 30 }, () => [] as CacheLayout['layers']);
@@ -182,12 +257,43 @@ export function buildSnapshot(
     for (let plane = 0; plane < 5; plane++) {
       const v = layout.views[view],
         datasets = byPlane[view * 5 + plane];
+      const discovered = new Set<string>();
       let pending = inputs[view * 5 + plane]
-        .map((g) => {
+        .flatMap((g) => {
           const p = toView(worldToCamera(g.position), view),
-            n = toView(worldToCamera(g.normal, true), view),
+            triangle = surface(g.object, g.face),
+            geometric = canonical(g.object, g.face),
+            normal = geometric?.normal ?? g.normal,
+            n = toView(worldToCamera(normal, true), view),
             q = planePoint(phi(p, v), plane);
-          return { ...g, p, n, q };
+          const key = g.object + ':' + g.face;
+          if (triangle && datasets.length) {
+            const xy = cellFor(q, datasets[0], v);
+            if (!xy) return [];
+            const discovery = key + ':' + cellPath(q, datasets, v);
+            if (discovered.has(discovery)) return [];
+            discovered.add(discovery);
+          }
+          const transformed = view + ':' + key;
+          if (triangle && !memo.localTriangles.has(transformed))
+            memo.localTriangles.set(
+              transformed,
+              triangle.map((p) =>
+                toView(worldToCamera(p), view)
+              ) as unknown as SurfaceTriangle
+            );
+          const t = memo.localTriangles.get(transformed);
+          return [
+            {
+              ...g,
+              normal,
+              p,
+              n,
+              q,
+              triangle: t,
+              origin: geometric?.position ?? g.position,
+            },
+          ];
         })
         .filter((g) => g.q[2] >= 0 && g.q.every(Number.isFinite))
         .sort(
@@ -219,25 +325,59 @@ export function buildSnapshot(
               floor[x + y * d.width] = maximum;
             }
         const deferred: typeof pending = [];
-        for (const g of pending) {
-          const xy = cellFor(g.q, d, v);
-          if (!xy) continue;
-          const [x, y] = xy,
-            key = x + y * d.width,
-            interval = fragmentInterval(g.p, g.n, v, d, x, y);
-          if (!interval || interval[0] > interval[1]) continue;
+        const candidates = pending
+          .flatMap((g) => {
+            const xy = cellFor(g.q, d, v);
+            if (!xy) return [];
+            const [x, y] = xy,
+              key = x + y * d.width;
+            const surfaceCell =
+              d.index + ':' + key + ':' + g.object + ':' + g.face;
+            // Equal cells share the clipped-interval memo, but their anchors
+            // must all reach deferred layers: those grids may split this cell.
+            if (g.triangle && !memo.intervals.has(surfaceCell))
+              memo.intervals.set(
+                surfaceCell,
+                triangleFragmentInterval(g.triangle, v, d, x, y)
+              );
+            const interval = g.triangle
+              ? memo.intervals.get(surfaceCell)
+              : fragmentInterval(g.p, g.n, v, d, x, y);
+            if (!interval || interval[0] > interval[1]) return [];
+            return [{ g, x, y, key, interval }];
+          })
+          .sort(
+            (a, b) =>
+              a.key - b.key ||
+              a.interval[0] - b.interval[0] ||
+              a.interval[1] - b.interval[1] ||
+              a.g.object - b.g.object ||
+              a.g.face - b.g.face
+          );
+        for (const { g, x, y, key, interval } of candidates) {
+          const minimumZ = g.triangle
+            ? depthInverse(d.plane === 0 ? interval[0] : y / d.height, v)
+            : g.p[2];
           const gap = Math.max(
             1e-7,
             d.plane === 0
-              ? tolerance / ((v.b + g.p[2]) * v.logRange)
-              : tolerance / g.p[2]
+              ? tolerance / ((v.b + minimumZ) * v.logRange)
+              : tolerance / minimumZ
           );
           if (d.layer > 0 && interval[0] <= floor[key] + gap) continue;
           const existing = lookup[d.index].get(key);
           if (existing !== undefined) {
             const f = fragments[existing];
             if (
-              compatible(f, g.position, g.normal, g.object, g.face, tolerance)
+              compatible(
+                f,
+                g.position,
+                g.normal,
+                g.object,
+                g.face,
+                tolerance,
+                surface(g.object, g.face)
+              )
             ) {
               f.min = Math.min(f.min, interval[0]);
               f.max = Math.max(f.max, interval[1]);
@@ -248,7 +388,7 @@ export function buildSnapshot(
               dataset: d.index,
               x,
               y,
-              position: g.position,
+              position: g.origin,
               normal: g.normal,
               object: g.object,
               face: g.face,
@@ -267,29 +407,76 @@ export function buildSnapshot(
       }
     }
   const ranks = policy === 1 ? records.map(priorityRank) : [];
+  const compare = (a: number, b: number) => {
+    const x = records[a],
+      y = records[b];
+    if (policy === 1)
+      return ranks[a] - ranks[b] || x.birth - y.birth || pointOrder(x, y);
+    return (
+      (policy === 0 ? y.birth - x.birth : x.birth - y.birth) || pointOrder(x, y)
+    );
+  };
   const order = records
     .map((_, i) => i)
     .sort((a, b) => {
-      const x = records[a],
-        y = records[b];
-      if (policy === 1)
-        return ranks[a] - ranks[b] || x.birth - y.birth || pointOrder(x, y);
+      // Reserve inherited points before admitting fresh observations. Only
+      // inherited points can grow a bucket into its reprojection grace region.
       return (
-        (policy === 0 ? y.birth - x.birth : x.birth - y.birth) ||
-        pointOrder(x, y)
+        Number(a >= retainedCount) - Number(b >= retainedCount) || compare(a, b)
       );
     });
   let capacityDropped = 0,
     separationDropped = 0,
     outside = 0,
     invalid = 0;
-  const kept: number[] = [],
+  const selected = new Set<number>(),
     backgrounds = new Map<string, number[]>();
+  const retain = (bucket: number[], i: number, capacity: number) => {
+    const inherited = i < retainedCount;
+    const limit = inherited
+      ? capacity * layout.settings.reprojectionCapacityScale
+      : capacity;
+    if (bucket.length < limit) {
+      bucket.push(i);
+      selected.add(i);
+      return true;
+    }
+    // A fresh observation may replace a worse record, including above N, but
+    // can never increase an already full bucket. Keep-first uses the same rank.
+    if (!inherited && bucket.length) {
+      let worst = 0;
+      for (let k = 1; k < bucket.length; k++)
+        if (compare(bucket[k], bucket[worst]) > 0) worst = k;
+      if (compare(i, bucket[worst]) < 0) {
+        diagnostics?.push({
+          source: bucket[worst],
+          reason: 'capacity',
+          attempts: [],
+        });
+        selected.delete(bucket[worst]);
+        bucket[worst] = i;
+        selected.add(i);
+        capacityDropped++;
+        return true;
+      }
+    }
+    return false;
+  };
   for (const i of order) {
+    const attempts: RejectionDiagnostic['attempts'] | undefined =
+      diagnostics && [];
+    const reject = (reason: RejectionDiagnostic['reason']) =>
+      diagnostics?.push({ source: i, reason, attempts: attempts! });
     const s = records[i],
       p = local[i].p;
-    if (![...s.position, ...s.radiance].every(Number.isFinite) || !s.birth) {
+    if (
+      ![...s.position, ...s.radiance].every(Number.isFinite) ||
+      !s.birth ||
+      (s.object !== 0xffffffff &&
+        (!local[i].n.every(Number.isFinite) || !Math.hypot(...local[i].n)))
+    ) {
       invalid++;
+      reject('invalid');
       continue;
     }
     const view = ownerView(p, layout.a, layout.b),
@@ -297,6 +484,7 @@ export function buildSnapshot(
       q = toView(p, view);
     if (!layout.settings.views[view].enabled) {
       outside++;
+      reject('outside');
       continue;
     }
     if (s.object === 0xffffffff) {
@@ -305,50 +493,83 @@ export function buildSnapshot(
       );
       if (!d) {
         outside++;
+        reject('outside');
         continue;
       }
       const xy = cellFor([q[0] / q[2], q[1] / q[2], 0], d, v);
       if (!xy) {
         outside++;
+        reject('outside');
         continue;
       }
       const key = view + ':' + xy[0] + ':' + xy[1],
         bucket = backgrounds.get(key) ?? [];
-      if (bucket.length < d.capacity) {
-        bucket.push(i);
-        kept.push(i);
+      if (retain(bucket, i, d.capacity)) {
         backgrounds.set(key, bucket);
-      } else capacityDropped++;
+      } else {
+        capacityDropped++;
+        reject('capacity');
+      }
       continue;
     }
     if (q[2] < v.near || q[2] > v.far) {
       outside++;
+      reject('outside');
       continue;
     }
     let admitted = false,
       full = false;
-    for (const plane of planeOrder(
-      q,
-      toView(local[i].n, view),
-      v,
-      layout.settings
-    )) {
+    const planes = planeOrder(q, toView(local[i].n, view), v, layout.settings);
+    const old =
+      i < retainedCount ? preferred.get(referenceKey(s, gi, lens)) : undefined;
+    if (old?.view === view && planes.includes(old.plane)) {
+      planes.splice(planes.indexOf(old.plane), 1);
+      planes.unshift(old.plane);
+    }
+    for (const plane of planes) {
       const projected = planePoint(phi(q, v), plane);
       for (const d of byPlane[view * 5 + plane]) {
         const xy = cellFor(projected, d, v);
         if (!xy) continue;
         const index = lookup[d.index].get(xy[0] + xy[1] * d.width);
+        const fragment = index === undefined ? undefined : fragments[index];
+        const match =
+          fragment &&
+          compatible(
+            fragment,
+            s.position,
+            canonical(s.object, s.face)?.normal ?? s.normal,
+            s.object,
+            s.face,
+            tolerance,
+            surface(s.object, s.face)
+          );
+        const attempt: RejectionDiagnostic['attempts'][number] | undefined =
+          attempts && {
+            dataset: d.index,
+            cell: xy,
+            reason: fragment
+              ? match
+                ? 'full'
+                : 'surface-mismatch'
+              : 'no-fragment',
+            fragment: fragment && {
+              face: fragment.face,
+              object: fragment.object,
+              min: fragment.min,
+              max: fragment.max,
+            },
+          };
+        if (attempt) attempts!.push(attempt);
         if (index === undefined) continue;
         const f = fragments[index];
-        if (!compatible(f, s.position, s.normal, s.object, s.face, tolerance))
-          continue;
-        if (f.samples.length >= d.capacity) {
+        if (!match) continue;
+        if (!retain(f.samples, i, d.capacity)) {
           full = true;
           continue;
         }
-        f.samples.push(i);
-        kept.push(i);
         admitted = true;
+        if (attempt) attempt.reason = 'retained';
         break;
       }
       if (admitted) break;
@@ -356,10 +577,11 @@ export function buildSnapshot(
     if (!admitted) {
       if (full) capacityDropped++;
       else separationDropped++;
+      reject(full ? 'capacity' : 'separation');
     }
   }
   // Packed references are remapped once; the physical surface key remains the GI identity.
-  kept.sort((a, b) => a - b);
+  const kept = [...selected].sort((a, b) => a - b);
   const remap = new Int32Array(records.length).fill(-1);
   kept.forEach((id, i) => (remap[id] = i));
   for (const f of fragments) f.samples = f.samples.map((i) => remap[i]);

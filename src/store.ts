@@ -430,6 +430,7 @@ export const defaultSettings = {
   },
   bvh: { maxDepth: 32, leafSoftMaxSize: 4 },
   debugBVH: false,
+  debugCacheStatistics: false,
   blitView: BlitView.Image,
   camera: {
     fov: Math.PI / 2,
@@ -635,6 +636,8 @@ export function normalizeSettings(
     }
   }
   validateMultiview(next.multiview);
+  if (typeof next.debugCacheStatistics !== 'boolean')
+    throw Error('Cache statistics must be enabled or disabled.');
   if (typeof next.camera.apertureTexture !== 'string')
     throw new Error('Invalid aperture texture');
   for (const key of Object.keys(defaultSettings.motionBlur))
@@ -758,6 +761,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
       'blitView',
       'depthLayer',
       'debugBVH',
+      'debugCacheStatistics',
       'pixelRenderProbability',
       'reprojection.debug',
       'reprojection.visibilityCheck',

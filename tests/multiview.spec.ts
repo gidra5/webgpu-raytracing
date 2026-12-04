@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import {
   defaultMultiviewSettings,
   PlaneSelection,
+  validateMultiview,
 } from '../src/multiview/types';
 import {
   resolveCache,
@@ -36,6 +37,7 @@ it('defaults to six enabled views, five planes and the agreed depth/capacity sca
   const s = defaultMultiviewSettings();
   expect(s.linearRange).toBe(4);
   expect(s.depthResolution).toBe(128);
+  expect(s.reprojectionCapacityScale).toBe(2);
   expect(s.views).toHaveLength(6);
   expect(
     s.views.every(
@@ -270,4 +272,134 @@ it('retains the same bounded population regardless of worklist arrival order', (
     expect(retain(records)).toHaveLength(2);
     expect(retain(records.slice().reverse())).toEqual(retain(records));
   }
+});
+
+it.each([false, true])(
+  'keeps reprojected collisions up to 2N without fresh growth (background %s)',
+  (background) => {
+    const settings = defaultMultiviewSettings();
+    settings.views.forEach((v, i) => {
+      v.enabled = i === 0;
+      v.capacity = 1;
+      v.planes.forEach((p, j) => {
+        p.enabled = j === 0;
+        p.layers = 1;
+      });
+    });
+    const point = (x: number, birth: number): CacheRecord => ({
+      position: [x, 0.1, 2],
+      normal: [0, 0, 1],
+      radiance: [1, 0.5, 0.1],
+      face: 0,
+      object: background ? 0xffffffff : 0,
+      side: background ? 0 : 1,
+      birth,
+      priority: birth * 34567891,
+      updates: 7,
+      lastUpdate: 8,
+      flags: 0,
+      lens: [0, 0],
+    });
+    const layout = resolveCache(settings, camera, 16, 16, 1);
+    const initial = buildSnapshot(
+      layout,
+      [point(0.14, 1), point(0.26, 2)],
+      [],
+      (p) => p,
+      0,
+      false,
+      false,
+      1e-4
+    );
+    expect(initial.records).toHaveLength(2);
+    const shifted = (p: V3, direction = false): V3 => [
+      p[0] - (direction && !background ? 0 : 0.04),
+      p[1],
+      p[2],
+    ];
+    const build = (records: CacheRecord[], inherited: number, policy: number) =>
+      buildSnapshot(
+        layout,
+        records,
+        [],
+        shifted,
+        policy,
+        false,
+        false,
+        1e-4,
+        undefined,
+        0,
+        0,
+        inherited
+      );
+    for (const policy of [0, 1, 2]) {
+      const migrated = build(initial.records, 2, policy);
+      expect(migrated.records).toHaveLength(2);
+      expect(migrated.capacityDropped).toBe(0);
+      const fresh = [point(0.2, 3), point(0.21, 4), point(0.22, 5)];
+      const updated = build([...migrated.records, ...fresh], 2, policy);
+      expect(updated.records).toHaveLength(2);
+      expect(updated.capacityDropped).toBe(3);
+      if (background)
+        expect(updated.backgroundGroups.flatMap((g) => g.samples)).toHaveLength(
+          2
+        );
+      else expect(packIndices(updated).references).toHaveLength(2);
+      if (policy === 0)
+        expect(updated.records.map((r) => r.birth).sort()).toEqual([4, 5]);
+      if (policy === 2)
+        expect(updated.records.map((r) => r.birth).sort()).toEqual([1, 2]);
+    }
+    expect(
+      build([point(0.2, 1), point(0.21, 2), point(0.22, 3)], 0, 0).records
+    ).toHaveLength(1);
+    settings.reprojectionCapacityScale = 1;
+    expect(build(initial.records, 2, 0).records).toHaveLength(1);
+  }
+);
+
+it('bounds reprojection grace at 128 inherited records while fresh capacity remains 64', () => {
+  const settings = defaultMultiviewSettings();
+  settings.views[0].capacity = 64;
+  settings.views[0].planes.forEach((p, i) => {
+    p.enabled = i === 0;
+    p.layers = 1;
+  });
+  const layout = resolveCache(settings, camera, 16, 16, 64);
+  const input: CacheRecord[] = Array.from({ length: 129 }, (_, i) => ({
+    position: [0.1 + i * 0.0001, 0.1, 2],
+    normal: [0, 0, 1],
+    radiance: [1, 1, 1],
+    face: 0,
+    object: 0,
+    side: 1,
+    birth: i + 1,
+    priority: 0,
+    updates: 0,
+    lastUpdate: 0,
+    flags: 0,
+    lens: [0, 0],
+  }));
+  const build = (inherited: number) =>
+    buildSnapshot(
+      layout,
+      input,
+      [],
+      (p) => p,
+      0,
+      false,
+      false,
+      1e-4,
+      undefined,
+      0,
+      0,
+      inherited
+    );
+  expect(build(0).records).toHaveLength(64);
+  expect(build(input.length).records).toHaveLength(128);
+  settings.reprojectionCapacityScale = 64;
+  expect(() => validateMultiview(settings)).not.toThrow();
+  expect(build(input.length).records).toHaveLength(129);
+  settings.reprojectionCapacityScale = 65;
+  expect(() => validateMultiview(settings)).toThrow('capacity multiplier');
 });

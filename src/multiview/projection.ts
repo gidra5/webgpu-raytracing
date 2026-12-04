@@ -1,5 +1,6 @@
 import type { CacheAxes, CacheLayer, MultiviewSettings } from './types';
 import { CacheResolution, PlaneSelection } from './types';
+import type { SurfaceTriangle } from './surfaces';
 export type V3 = readonly [number, number, number];
 export type ProjectionCamera = {
   fov: number;
@@ -232,6 +233,16 @@ export function planeOrder(p: V3, n: V3, v: CacheView, s: MultiviewSettings) {
     (i) => ids[i]
   );
 }
+/** Rounding/scaling need not produce nested grids. Two discoveries may share a
+ * fine cell yet belong to different deeper cells. Only equal complete paths
+ * are interchangeable as geometry-discovery anchors. */
+export function cellPath(
+  q: V3,
+  layers: readonly CacheLayer[],
+  view: CacheView
+) {
+  return layers.map((d) => cellFor(q, d, view)?.join(',') ?? '-').join('/');
+}
 /** Exact plane extrema over a rectangular transformed cell. No square-pixel assumption. */
 export function fragmentInterval(
   p: V3,
@@ -281,6 +292,65 @@ export function fragmentInterval(
     Math.max(0, Math.min(...values)),
     Math.min(upper, Math.max(...values)),
   ];
+}
+/** Clip the actual triangle, rather than extrapolating its plane across empty
+ * parts of a cell. All clipping boundaries are linear in view coordinates;
+ * logarithmic w boundaries are inverted to z before clipping. */
+export function triangleFragmentInterval(
+  t: SurfaceTriangle,
+  v: CacheView,
+  d: CacheLayer,
+  x: number,
+  y: number
+): readonly [number, number] | undefined {
+  const u0 = ((2 * x) / d.width - 1) * (d.plane < 3 ? v.halfU : v.halfV);
+  const u1 = ((2 * (x + 1)) / d.width - 1) * (d.plane < 3 ? v.halfU : v.halfV);
+  const planes: (readonly [number, number, number, number])[] = [
+    [0, 0, 1, -v.near],
+    [0, 0, -1, v.far],
+    [1, 0, v.halfU, 0],
+    [-1, 0, v.halfU, 0],
+    [0, 1, v.halfV, 0],
+    [0, -1, v.halfV, 0],
+  ];
+  if (d.plane < 3) planes.push([1, 0, -u0, 0], [-1, 0, u1, 0]);
+  else planes.push([0, 1, -u0, 0], [0, -1, u1, 0]);
+  if (d.plane === 0) {
+    const v0 = ((2 * y) / d.height - 1) * v.halfV,
+      v1 = ((2 * (y + 1)) / d.height - 1) * v.halfV;
+    planes.push([0, 1, -v0, 0], [0, -1, v1, 0]);
+  } else {
+    planes.push(
+      [0, 0, 1, -depthInverse(y / d.height, v)],
+      [0, 0, -1, depthInverse((y + 1) / d.height, v)]
+    );
+    const sign = d.plane === 1 || d.plane === 3 ? 1 : -1;
+    planes.push(d.plane < 3 ? [0, sign, 0, 0] : [sign, 0, 0, 0]);
+  }
+  let polygon: V3[] = [...t];
+  for (const plane of planes) {
+    const output: V3[] = [];
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i],
+        b = polygon[(i + 1) % polygon.length];
+      const da = dot(a, plane as unknown as V3) + plane[3],
+        db = dot(b, plane as unknown as V3) + plane[3];
+      if (da >= 0) output.push(a);
+      if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+        const f = da / (da - db);
+        output.push(a.map((n, j) => n + (b[j] - n) * f) as unknown as V3);
+      }
+    }
+    polygon = output;
+    if (!polygon.length) return undefined;
+  }
+  const depths = polygon.map((p) => planePoint(phi(p, v), d.plane)[2]);
+  if (!depths.every(Number.isFinite)) return undefined;
+  const min = Math.min(...depths),
+    max = Math.max(...depths);
+  const upper = d.plane === 0 ? 1 : d.plane < 3 ? v.halfV : v.halfU;
+  const padding = 2e-7 * Math.max(1e-4, Math.abs(min), Math.abs(max));
+  return [Math.max(0, min - padding), Math.min(upper, max + padding)];
 }
 export function cacheRay(v: CacheView, d: CacheLayer, x: number, y: number) {
   const u = ((2 * (x + 0.5)) / d.width - 1) * (d.plane < 3 ? v.halfU : v.halfV);

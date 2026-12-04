@@ -34,6 +34,7 @@ export type MultiviewSettings = {
   linearRange: number;
   depthResolution: number;
   limitDepthResolution: boolean;
+  reprojectionCapacityScale: number;
   views: CacheViewSettings[];
 };
 export function defaultMultiviewSettings(): MultiviewSettings {
@@ -45,6 +46,7 @@ export function defaultMultiviewSettings(): MultiviewSettings {
     linearRange: 4,
     depthResolution: 128,
     limitDepthResolution: true,
+    reprojectionCapacityScale: 2,
     views: viewNames.map((_, view) => ({
       enabled: true,
       resolutionMode: CacheResolution.Relative,
@@ -91,6 +93,13 @@ export function validateMultiview(s: MultiviewSettings) {
   finite(s.selection, 'plane selection', 0, 1, true);
   finite(s.linearRange, 'linear range', 0, 1e12);
   finite(s.depthResolution, 'depth resolution', 1, 16384, true);
+  finite(
+    s.reprojectionCapacityScale,
+    'reprojection capacity multiplier',
+    1,
+    64,
+    true
+  );
   finite(s.worldThreshold, 'world threshold', 0, 1);
   finite(s.cellThreshold, 'cell threshold', 0, 1);
   if (!Array.isArray(s.views) || s.views.length !== 6)

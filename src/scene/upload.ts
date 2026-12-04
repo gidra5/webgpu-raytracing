@@ -1,5 +1,6 @@
 import { mat4 } from 'gl-matrix';
 import type { GPUContext } from '../gpu';
+import type { SurfaceLookup, SurfaceTriangle } from '../multiview/surfaces';
 import type { Model, Material, PunctualLight } from './geometry';
 import { makeStructuredView } from 'webgpu-utils';
 import { defs } from '../shaders/structs';
@@ -7,19 +8,22 @@ import { buildInstanceBVH, refitInstances } from './acceleration';
 import { hierarchyDepth } from '../bv';
 import type { MemoryCategory } from '../gpuMemory';
 import { recordLayout } from '../memoryLayout';
+import { preflightBuffers } from './preflight';
 
 /** Each upload owns its layout. Shared meshes are stored once, instances carry transforms. */
-export function createSceneUploader(gpu: GPUContext) {
-  function buffer(
+export function createSceneUploader(gpu: GPUContext, check = () => {}) {
+  const yieldLoading = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    check();
+  };
+  async function buffer(
     data: ArrayBuffer,
     label: string,
     usage = 0,
     category: MemoryCategory = 'geometry'
   ) {
-    if (data.byteLength > gpu.device.limits.maxStorageBufferBindingSize)
-      throw new Error(
-        `${label} needs ${(data.byteLength / 1048576).toFixed(0)} MiB; select a prepared preview or a GPU with a larger storage-buffer limit.`
-      );
+    check();
+    preflightBuffers([{ label, bytes: data.byteLength }], gpu.device.limits);
     const result = gpu.createStorageBuffer(
       Math.max(16, data.byteLength),
       label,
@@ -60,8 +64,20 @@ export function createSceneUploader(gpu: GPUContext) {
             ]
           : undefined;
     gpu.tagResource(result, category, layout);
-    new Uint8Array(result.getMappedRange()).set(new Uint8Array(data));
-    result.unmap();
+    try {
+      const target = new Uint8Array(result.getMappedRange()),
+        source = new Uint8Array(data);
+      const chunk = 16 * 1048576;
+      for (let offset = 0; offset < source.length; offset += chunk) {
+        if (offset) await yieldLoading();
+        target.set(source.subarray(offset, offset + chunk), offset);
+      }
+    } catch (error) {
+      result.destroy();
+      throw error;
+    } finally {
+      if (result.mapState === 'mapped') result.unmap();
+    }
     return result;
   }
   async function loadModelsToBuffers(
@@ -97,6 +113,39 @@ export function createSceneUploader(gpu: GPUContext) {
     const tlas = buildInstanceBVH(instances);
     const tlasOffset = bvhCount;
     bvhCount += tlas.length;
+    let emitterFaces = 0;
+    for (const instance of instances)
+      for (const face of (instance.source ?? instance).faces)
+        if (materials[face.materialIdx]?.emission.some((v) => v > 0))
+          emitterFaces++;
+    const primitiveCount = [...meshes.map((m) => m.bvh), tlas].reduce(
+      (sum, bvh) => sum + bvh.reduce((n, node) => n + node.faces.length, 0),
+      0
+    );
+    preflightBuffers(
+      [
+        {
+          label: 'Triangle data',
+          bytes: Math.max(1, faceCount) * defs.structs.Face.size,
+        },
+        { label: 'Mesh normals', bytes: Math.max(1, normalCount) * 16 },
+        { label: 'Mesh UVs', bytes: Math.max(1, uvCount) * 8 },
+        {
+          label: 'Mesh and instance BVHs',
+          bytes: bvhCount * defs.structs.BoundingVolume.size,
+        },
+        {
+          label: 'Instances',
+          bytes: instances.length * defs.structs.Model.size,
+        },
+        {
+          label: 'BVH primitive indices and emitters',
+          bytes: primitiveCount * 4 + emitterFaces * 16,
+        },
+      ],
+      gpu.device.limits,
+      gpu.memoryReport.totalBytes
+    );
     const faceData = new ArrayBuffer(
       Math.max(1, faceCount) * defs.structs.Face.size
     );
@@ -119,17 +168,20 @@ export function createSceneUploader(gpu: GPUContext) {
         i * defs.structs.Model.size
       )
     );
-    function packMeshes() {
+    function* meshBatches() {
       for (const mesh of meshes) {
         const layout = layouts.get(mesh)!;
-        mesh.normals.forEach((v, i) =>
-          normalData.set(v, (layout.normal + i) * 4)
-        );
-        mesh.uvs.forEach((v, i) =>
-          uvData.set([v[0], v[1]], (layout.uv + i) * 2)
-        );
+        for (let i = 0; i < mesh.normals.length; i++) {
+          normalData.set(mesh.normals[i], (layout.normal + i) * 4);
+          if ((i + 1) % 65536 === 0) yield;
+        }
+        for (let i = 0; i < mesh.uvs.length; i++) {
+          uvData.set([mesh.uvs[i][0], mesh.uvs[i][1]], (layout.uv + i) * 2);
+          if ((i + 1) % 65536 === 0) yield;
+        }
         const offsets = defs.structs.Face.fields;
-        mesh.faces.forEach((face, i) => {
+        for (let i = 0; i < mesh.faces.length; i++) {
+          const face = mesh.faces[i];
           const base = ((layout.faces.offset + i) * defs.structs.Face.size) / 4;
           faceF32.set(
             mesh.vertices[face.points[0].position],
@@ -145,7 +197,8 @@ export function createSceneUploader(gpu: GPUContext) {
             faceU32[offset] = point.normal + layout.normal;
             faceU32[offset + 1] = point.texture + layout.uv;
           });
-        });
+          if ((i + 1) % 16384 === 0) yield;
+        }
       }
     }
     function packBounds(initial = false) {
@@ -181,7 +234,7 @@ export function createSceneUploader(gpu: GPUContext) {
         });
       });
     }
-    packMeshes();
+    for (const _ of meshBatches()) await yieldLoading();
     packBounds(true);
     const emitterOffset = primitiveIndices.length;
     let emitterCount = 0,
@@ -255,22 +308,22 @@ export function createSceneUploader(gpu: GPUContext) {
       emitterCount = emitterRecords.length;
     }
     packEmitters();
-    const facesBuffer = buffer(faceData, 'Triangle data'),
-      normalsBuffer = buffer(normalData.buffer, 'Mesh normals'),
-      uvsBuffer = buffer(uvData.buffer, 'Mesh UVs');
-    const bvhBuffer = buffer(
+    const facesBuffer = await buffer(faceData, 'Triangle data'),
+      normalsBuffer = await buffer(normalData.buffer, 'Mesh normals'),
+      uvsBuffer = await buffer(uvData.buffer, 'Mesh UVs');
+    const bvhBuffer = await buffer(
         bvhData,
         'Mesh and instance BVHs',
         0,
         'acceleration'
       ),
-      bvhFacesBuffer = buffer(
+      bvhFacesBuffer = await buffer(
         new Uint32Array(primitiveIndices).buffer,
         'BVH primitive indices',
         0,
         'acceleration'
       ),
-      modelsBuffer = buffer(modelData, 'Instances');
+      modelsBuffer = await buffer(modelData, 'Instances');
     gpu.tagResource(bvhFacesBuffer, 'acceleration', [
       {
         name: 'BVH primitive indices · u32',
@@ -293,7 +346,57 @@ export function createSceneUploader(gpu: GPUContext) {
         ],
       },
     ]);
+    const surfaceCache = new Map<string, SurfaceTriangle>();
+    const surfaceTriangle: SurfaceLookup = (object, face) => {
+      const instance = instances[object];
+      if (!instance || face < 0 || face >= faceCount) return undefined;
+      const key = object + ':' + face,
+        cached = surfaceCache.get(key);
+      if (cached) return cached;
+      const mesh = instance.source ?? instance,
+        layout = layouts.get(mesh)!;
+      if (
+        face < layout.faces.offset ||
+        face >= layout.faces.offset + layout.faces.count
+      )
+        return undefined;
+      const base = (face * defs.structs.Face.size) / 4,
+        fields = defs.structs.Face.fields;
+      const p = Array.from(
+        faceF32.subarray(
+          base + fields.p0.offset / 4,
+          base + fields.p0.offset / 4 + 3
+        )
+      );
+      const a = Array.from(
+        faceF32.subarray(
+          base + fields.e1.offset / 4,
+          base + fields.e1.offset / 4 + 3
+        )
+      );
+      const b = Array.from(
+        faceF32.subarray(
+          base + fields.e2.offset / 4,
+          base + fields.e2.offset / 4 + 3
+        )
+      );
+      const m = instance.matrix ?? mat4.create();
+      const transform = (v: number[]) =>
+        [
+          m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12],
+          m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13],
+          m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14],
+        ] as const;
+      const triangle: SurfaceTriangle = [
+        transform(p),
+        transform(p.map((v, i) => v + a[i])),
+        transform(p.map((v, i) => v + b[i])),
+      ];
+      surfaceCache.set(key, triangle);
+      return triangle;
+    };
     return {
+      surfaceTriangle,
       facesBuffer,
       normalsBuffer,
       uvsBuffer,
@@ -315,8 +418,11 @@ export function createSceneUploader(gpu: GPUContext) {
       emitterOffset,
       emitterCount,
       updateGeometry(deformed = true) {
+        surfaceCache.clear();
         if (deformed) {
-          packMeshes();
+          for (const _ of meshBatches()) {
+            /* Animation updates finish before any GPU consumer runs. */
+          }
           gpu.writeBuffer(facesBuffer, 0, faceData);
           gpu.writeBuffer(normalsBuffer, 0, normalData);
         }
@@ -373,7 +479,7 @@ export function createSceneUploader(gpu: GPUContext) {
         ]),
       });
     });
-    const materialsBuffer = buffer(
+    const materialsBuffer = await buffer(
       data,
       'PBR materials and lights',
       0,

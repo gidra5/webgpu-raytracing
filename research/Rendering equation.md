@@ -71,13 +71,21 @@ $$T(x\to z)=T(x\to y)T(y\to z)$$
 $$T(x\to z)=T(z\to x)$$
 ## Surface term
 The $L_{surf}$ term is the one expressed in a standard rendering equation. But it is usually simplified to only consider reflected light. The exact form is as follows:
-$$L_{surf}\left(x\right)=L_{e}+\sigma_{r}\intop\nolimits_{S^2}p_{surf}(x_{i} \to x)L(x_{i})\mathrm{d}x_{i}$$
+$$L_{surf}\left(x\right)=L_{e}+\sigma_{r}\intop\nolimits_{\Omega}p_{surf}(x_{i} \to x)L(x_{i})\mathrm{d}x_{i}$$
 Where
 * $L_e$ the emitted radiance in the direction $x$
 * $p_{surf}$ is the surface's phase function.
 * $\sigma_{r}\in[0,1]$ is the surface scattering factor.
 
 The $p_{surf}(x_{i}\to x)$ must also obey the same normalization constraint, as the regular phase function.
+
+The $\Omega$ here basically defines all the points that contribute radiance, but we can express them in two ways:
+1. Direction $\omega \in S^2$ of where we look, until the next surface
+2. Point $x' \in A$ on some surface that is visible from current point, where we want to look
+
+These have different jacobian terms. The first one, depending on choice of coordinate, has cosine terms, while second one additionally has distance terms and visibility terms.
+
+First one is best suited to diffuse terms, second one for zero measure objects sampling
 ## Path integral
 We may further collapse recursive integral form above into a [path integral](https://graphics.stanford.edu/papers/veach_thesis/thesis.pdf):
 $$
@@ -1796,6 +1804,59 @@ A particular class of lighting effect permits reformulation, that allows for che
 subsurface scattering
 https://users.cg.tuwien.ac.at/zsolnai/wp/wp-content/uploads/2014/12/ssss.pdf
 https://eugenedeon.com/pdfs/zv2020.pdf
+
+# Visibility
+https://chatgpt.com/c/6b12ce2a-cc40-83ed-9b61-bb1d29b1b900
+[12/4/2026 5:25 PM] Roman Храновський: General occlusion function is v(x,w,d)={d<D}, where d is any hit distance, its marginals, extinction coeff  
+[12/4/2026 5:26 PM] Roman Храновський in reply to Roman Храновський:  
+> ‎⁨General occlusion function is v(x,w,d)={d<D},...  
+Its gradients basically track occlusion edges?  
+[12/4/2026 5:33 PM] Roman Храновський: A Radiative Transfer Framework for Non-Exponential Media — Bitterli et al., SIGGRAPH Asia 2018.  
+[12/4/2026 6:04 PM] Roman Храновський in reply to Roman Храновський:  
+> ‎⁨General occlusion function is v(x,w,d)={d<D},...  
+Can be factorized into per object functions exactly  
+[12/4/2026 7:06 PM] Roman Храновський: Spherical harmonics do fourier over the aphere basically, right? Maybe we can try also wavelet so that its better at sharp radiance?  
+[12/4/2026 7:35 PM] Roman Храновський in reply to Roman Храновський:  
+> ‎⁨General occlusion function is v(x,w,d)={d<D},...  
+Similarly, V(x,y) is visibility function between two points, that is also quite useful  
+[12/4/2026 8:22 PM] Roman Храновський in reply to Roman Храновський:  
+> ‎⁨General occlusion function is v(x,w,d)={d<D},...  
+track upper bound on D as well
+
+We can factorize the connection into
+
+\[ \boxed{ V(x,y)= V_i(x,y)V_j(y,x)V_{\mathrm{rest}}(x,y). } \]
+
+This assumes distinct objects and consistent exclusion of the endpoints.
+
+Visibility has a particularly useful property that radiance generally does not: **reciprocity**.
+
+\[ V(x,y)=V(y,x). \]
+
+This allows us to construct a symmetric visibility approximation from independently maintained local representations at both endpoints. We can also exploit the fact that visibility along a segment can be decomposed into visibility along its subsegments.
+### Interpreting visibility through optical depth
+
+Another useful transformation is
+
+\[ \tau(x,\omega,d)=-\log S(x,\omega,d). \]
+
+Our midpoint approximation then becomes additive:
+
+\[ \widetilde\tau(x,y)= \tau(x,\omega,d/2)+ \tau(y,-\omega,d/2), \]
+
+\[ \widetilde V(x,y)=e^{-\widetilde\tau(x,y)}. \]
+
+This resembles volumetric transmittance. We can interpret the local visibility representation as an effective statistical extinction field.
+
+In the simplest model,
+
+\[ S(x,d)=e^{-\sigma_x d}, \]
+
+we need only **one scalar per surface sample**, and obtain
+
+\[ \boxed{ \widetilde V(x,y)= \exp\left(-d\frac{\sigma_x+\sigma_y}{2}\right). } \]
+
+This is equivalent to approximating the optical-depth integral by the trapezoidal rule under a local extinction-field model.
 # Camera
 The cameras are built using multiple lenses, with a "pinhole" in between and a sensor at the end. While its not strictly necessary for creating images, in practice it allows for better exposure times, improved sharpness and zoom capabilities. But that's achievable with a single lens and creates additional problems or imperfections like chromatic abberation, small FoV angles, barrel distortion. Let's dig deeper.
 
@@ -1949,6 +2010,8 @@ To pick some metamer $m$ we can additionally constrain it to be varying as littl
 ### Antialiasing
 https://www.iryoku.com/aacourse/
 https://www.reddit.com/r/GraphicsProgramming/s/f26q2kQi56
+stochactic filtering/AA https://www.shadertoy.com/view/mtXcDN
+TAA FXAA MSAA, Stochastic AA
 ### Depth of field
 
 Depth of Field (DoF) is lens artifact, caused by misplaced imaging plane relative to focus point.
@@ -1957,14 +2020,200 @@ https://blog.demofox.org/2018/07/04/pathtraced-depth-of-field-bokeh/
 ### Motion blur
 In addition to sensor area, aperture and wavelength integrals required for wavelength-to-rgb conversion for a camera, we also need to integrate over exposure time to get motion blur effects, and... well... total exposure.
 https://raytracing.github.io/books/RayTracingTheNextWeek.html#motionblur
+ema motion blur https://chatgpt.com/c/6b11d5e0-d0a8-83eb-b214-b6ca02e0ba35
+Let \(L(x,t)\) be the radiance arriving at pixel \(x\) at time \(t\), and \(S(t)\) be the shutter response, normalized to integrate to one.
+
+Then the motion-blurred image is
+
+\[ B(x)=\int_{t_0}^{t_1}S(t)L(x,t)\,dt. \]
+
+Suppose we already have a rendered image and a constant screen-space velocity \(v\). Assuming radiance remains constant along the motion trajectory,
+
+\[ L(x,t)=L_0(x-vt). \]
+
+For a normalized shutter interval,
+
+\[ B(x)=\int_0^1 L_0(x-vt)\,dt. \]
+
+This is effectively a convolution with a line-shaped kernel.
+We do not actually need to assume constant velocity. We can define a time-dependent transport map
+
+\[ T_t(y):\mathbb R^2\rightarrow\mathbb R^2, \]
+
+which maps a reference image position \(y\) to its position at time \(t\).
+
+Assuming invertibility and constant transported radiance,
+
+\[ L(x,t)=L_0(T_t^{-1}(x)). \]
+Instead of gathering radiance at each destination pixel, we could propagate existing surface samples forward through time.
+
+For an invertible, differentiable transport map, the equivalent integral is
+
+\[ B(x)= \iint S(t)L_0(y) |\det J_{T_t}(y)| \delta(x-T_t(y))\,dy\,dt. \]
+
+The determinant accounts for the changing projected area of the transported image elements.
+
+We can sample a source position \(y\), sample a time \(t\), and splat its contribution at \(T_t(y)\).
+
+All three effects can be expressed as integration over additional sampling dimensions.
+
+| Effect              | Sampled variable  | Dimension |
+| ------------------- | ----------------- | --------- |
+| Antialiasing        | Subpixel position | 2         |
+| Motion blur         | Shutter time      | 1         |
+| Depth of field      | Aperture position | 2         |
+| Diffraction bloom   | PSF displacement  | 2         |
+| Spectral dispersion | Wavelength        | 1         |
+The **shutter response** \(S(t)\) describes how much light contributes to the final image at each moment during the exposure interval.
+
+A physical camera integrates incoming light while its shutter is open. However, not every moment necessarily contributes equally.
+
+For rendering, we usually normalize the shutter response:
+
+\[ S(t)\geq 0,\qquad \int S(t)\,dt=1. \]
+
+Then the motion-blurred radiance is simply a weighted temporal average:
+
+\[ B(x)=\int S(t)L(x,t)\,dt. \]
+
+**Common shutter responses**
+
+Box
+
+Every moment contributes equally. Conventional motion blur.
+
+Triangular
+
+Emphasizes the middle of the exposure.
+
+Gaussian
+
+Smoothly fades toward the ends of the exposure.
+
+Asymmetric
+
+Emphasizes more recent positions, producing a directional trail.
+
+These are illustrative response shapes; each would be normalized before integration.
+
+The normalization constant of the shutter response is essentially the **effective exposure duration**, assuming aperture, optical transmission and sensor sensitivity remain fixed.
+
+Let \(s(t)\) be the unnormalized shutter response. The accumulated sensor signal is proportional to
+
+\[ E(x)=\int s(t)L(x,t)\,dt. \]
+
+Define
+
+\[ Z=\int s(t)\,dt. \]
+
+Then the exposure-normalized radiance is
+
+\[ \boxed{ B(x)=\frac{E(x)}{Z} =\frac{\int s(t)L(x,t)\,dt}{\int s(t)\,dt} } \]
+
+For an ideal shutter that is either fully open or closed, \(Z\) is simply the exposure duration.
+
+A real camera can compensate for exposure through analog gain, digital gain or subsequent image processing. However, dividing by exposure does not undo sensor saturation or photon noise. Longer exposures collect more photons and generally produce more accurate radiance estimates for static scenes.
+
+Dynamic shutter response
+
+There is no mathematical requirement for the shutter response to be fixed. We could make it dependent on time, pixel position, motion, radiance or even the uncertainty of our radiance estimate:
+
+\[ s=s(x,t). \]
+
+Then
+
+\[ \boxed{ B(x)= \frac{\int s(x,t)L(x,t)\,dt} {\int s(x,t)\,dt} } \]
+
+This effectively gives every pixel its own temporal reconstruction filter.
+
+https://chatgpt.com/c/6b0f12ef-f1ac-83eb-810d-bb110e8313eb
 ### Lens flare
 
 https://www.youtube.com/watch?v=IbJfZS0o2kg&ab_channel=GameDevelopersConference
 ### Bloom
 https://www.youtube.com/watch?v=QWqb5Gewbx8&ab_channel=AngeTheGreat
 https://www.reddit.com/r/GraphicsProgramming/s/m5DX1ToVp6
+
+Under Fraunhofer diffraction, the point spread function (PSF) of an optical system is
+
+\[ K(\omega)=\frac{1}{Z}|\mathcal F[A](\omega)|^2, \]
+
+where \(A\) is the aperture function, potentially complex-valued to account for phase shifts and optical aberrations, and \(Z\) normalizes the kernel.
+
+The resulting image is
+
+\[ B(x)=\int_{\mathbb R^2}L(x-\omega)K(\omega)\,d\omega. \]
+
+Here, \(L\) is the original HDR image.
+We can go further and avoid computing the Fourier transform explicitly.
+
+By definition,
+
+\[ \mathcal F[A](\omega) = \int A(u)e^{-2\pi i\omega\cdot u}\,du. \]
+
+Its squared magnitude can be expressed as a double integral:
+
+\[ \begin{aligned} |\mathcal F[A](\omega)|^2 &= \iint A(u)\overline{A(v)} \\ &\qquad\cdot e^{-2\pi i\omega\cdot(u-v)} \,du\,dv. \end{aligned} \]
+
+For a real-valued aperture, the imaginary component cancels:
+
+\[ \boxed{ |\mathcal F[A](\omega)|^2 = \iint A(u)A(v) \cos(2\pi\omega\cdot(u-v))\,du\,dv } \]
+
+Suppose \(A\geq 0\), and define
+
+\[ p(u)=\frac{A(u)}{C}, \qquad C=\int A(u)\,du. \]
+
+We then obtain
+
+\[ |\mathcal F[A](\omega)|^2 = C^2\mathbb E_{u,v\sim p} \left[ \cos(2\pi\omega\cdot(u-v)) \right], \]
+
+where \(u,v\) are independent.
 ### Tonemapping
+https://chatgpt.com/c/6b0f12ef-f1ac-83eb-810d-bb110e8313eb
 Tries to solve brightness imbalance of the image with minimal visual impact.
+
+gi can be useful. The eye/camera are not exactly infinitesimal, so the accepting point gathers light from multiple directions, affecting overall visual effect. Physically_Based_Tone_Mapping
+
+![[Pasted image 20261204153006.png]]
+
+Global Tone Mapping
+
+Scale and Clamp • Reinhard • Filmic • ACES 1.3 & 2.0 • AgX • Khronos PBR Neutral Tone Mapper • GT Tone Mapping • GT7 Tone Mapping
+
+Localized Tone Mapping
+
+• Bilateral Grid [Patry 21] • GI-Based local tone mapping [McAuley 18]
+
+Per-channel Mapping
+• Scale and Clamp • Reinhard • Filmic (Hable's, AMD) • GT Tone Mapping
+
+Color Volume Mapping
+• ACES 1.3 & 2.0 • AgX • Khronos PBR Neutral Tone Mapper • GT7 Tone Mapping
+CVM = Color Volume Mapping
+
+Here we compare several tone mapping approaches: – ACES 1.3 (mapping 0.18 to 18 nits) – ACES 2.0 (mapping 0.18 to 18 nits) – AgX (from https://github.com/EaryChow/AgX) – Khronos PBR Neutral Tone Mapper (from https://github.com/EaryChow/AgX) – GT Tone Mapping – GT7 Tone Mapping
+
+We reconstructed adaptation into two stages of the auto-exposure mechanism in our implementation. Short-term adaptation is modeled after the pupil and neural gain mechanisms. By limiting its range, it offers a faster onset to handle sudden changes, such as entering a tunnel. Long-term adaptation is modeled after changes in receptor sensitivity. It progresses so gradually that it goes largely unnoticed, yet it covers a very broad range. Note: The pupil's adjustment range is approximately 3-4 EV, but it is expanded somewhat through the local adaptation of neural gain control. The effective range of receptors is also adjusted, accounting for the dynamic range of luminance as it appears in-game, though the real effective range is said to reach 10 log units for rods and cones combined.
+
+So long-term adaptation requires much higher stability. Luminance measurement from the frame buffer is highly accurate and flexible, but its scope is inherently limited to the in-game camera frustum.
+To capture a broader context, we also reference the luminance and color from interpolated light probes, sky-dome luminance and color, and direct sunlight illuminance and color — just as photographers need an exposure meter to know scene-wide information. We use fixed weights to mix them for each exposure and whitebalance separately. Note: Sky visibility is derived from spherical harmonics–based ambient occlusion, which estimates the visibility of both the sky-dome and sunlight at each local position.
+![[Pasted image 20261204152236.png]]
+
+Auto White Balance • Using the same mechanism as auto-exposure – Control color temperature and delta instead of luminance – Gradually adapt the scene's color temperature to D65 • Measurement of scene color – Using the same multiple references as auto-exposure – Adding a virtual light for references to stabilize measurement • Adaptation logic – Adapted using similar adaptation logic to avoid abrupt changes – Limits based on the AWB specifications of actual cameras We use the same mechanism as auto-exposure, but instead of controlling luminance, we control the scene’s color temperature and delta. The goal is to slowly adapt the scene’s color tone to match D65, which is the standard daylight white. To measure the color of the scene, we use multiple references—just like in autoexposure. Since a measurement result becomes unstable at night, we add a faint virtual light to improve the results. The adaptation logic is similar to auto-exposure. It prevents sudden changes in color tone. Also, we follow limits based on real camera AWB specifications. Note: To blend the measurement results, each measured RGB is converted to the Yxy color space and blended in that space. During blending, luminance-weighted averaging is applied (excluding the virtual light source), after which the result is blended with the ideal light source. We tried Rec. 2020, Yxy, and XYZ as blending color spaces, and chose Yxy based on parameter tuning and result quality. Using a uniform color space is a potential future improvement. The blended Yxy values are then converted to color temperature and color delta, which are used for the subsequent adaptation process.
+
+Modeling – Modeling the differences between camera sensors and the human visual system – High-precision modeling of glare, automatic exposure, and white balance adjustment, and integration into tone mapping • Modeling the mesopic vision (e.g., the Purkinje shift)
+
+![[Pasted image 20261204151910.png]]
+
+[Watson and Yellott 12] A unified formula for light-adapted pupil size, Journal of Vision 12, 12, 2012
+
+[Sobotka 22] AgX, https://github.com/sobotka/AgX
+[Chow 25] AgX, https://github.com/EaryChow/AgX
+[Blackwell 1946] Contrast Thresholds of the Human Eye, Journal of the Optical Society of America 36, 624-643, 1946
+[Narkowicz 16] ACES Filmic Tone Curve, https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mappingcurve/
+[McTaggart et al. 06] High Dynamic Range Rendering in Valve's Source Engine, ACM SIGGRAPH 2006 Courses, 7–es, 2006
+[Lalish 24] Khronos PBR Neutral Tone Mapper, https://modelviewer.dev/examples/tone-mapping
+[Hable 10] Filmic Tonemapping Operators, http://filmicworlds.com/blog/filmic-tonemapping-operators/
 
 https://bruop.github.io/tonemapping/
 https://blog.selfshadow.com/publications/s2025-shading-course/pdi/s2025_pbs_pdi_slides_v1.1.pdf?utm_source=chatgpt.com

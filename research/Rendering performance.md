@@ -24,6 +24,13 @@ https://chatgpt.com/c/6b084168-4800-83ed-96c7-c89ea9972300
 * World map
 * Textures
 
+Next Event Estimation. NEE explanation as a change of variables from directions to visible surfaces.
+Visibility probes. Generate small depth cubemaps at predefined points and use them as visibility hints  
+Cache visible objects, triangles, points and sample them
+
+[Clarberg и Akenine-Möller (2008)](https://portal.research.lu.se/en/publications/exploiting-visibility-correlation-in-direct-illumination/) уже использовали разреженный 4D-кэш видимости как control variate для несмещённой оценки прямого света. [NEE++ (2020)](https://research.tudelft.nl/en/publications/next-event-estimation-visibility-mapping-for-efficient-light-tran/) использует вероятности видимости между вокселями, чтобы решать, какие теневые лучи трассировать. А в [публичном прототипе VisCache](https://github.com/ManuelKugelmann/VisCache#core-mechanism) есть ровно твоя поправка `g + B(V − g)/q`, но прогноз берётся из хэш-кэша, не из вейвлетов.
+
+
 lighting change reproj https://chatgpt.com/c/6b089925-474c-83eb-8635-d2378918d98c
 inverse cdf sampling and antithetic https://chatgpt.com/c/6b0899bb-36cc-83eb-a682-ef178b1a3d82
 stochastic gi accumulation https://chatgpt.com/c/6b08a1b0-b904-83ed-b2fe-c0c96c5bd2c5
@@ -31,6 +38,10 @@ quadratures for qmc https://chatgpt.com/c/6b089a50-1410-83ed-accf-175ce55e7cb6
 biased rendering https://chatgpt.com/c/6b085b61-ca94-83eb-868c-2c6ef32e936e
 https://blog.demofox.org/2020/05/16/using-blue-noise-for-raytraced-soft-shadows/
 [Manifold light transport](https://chatgpt.com/c/6b0c9969-2430-83eb-815f-d2bcfdfb20d4)
+
+curve rasterization https://chatgpt.com/c/6b1157fb-5344-83ea-a836-026d9babafda
+
+[natural selection of samples](https://chatgpt.com/c/6b11b11b-c3bc-83ed-b70a-41335777381f)
 
 [adaptive sampling](https://chatgpt.com/c/6b0c5b5d-21a0-83eb-9d73-b127ce102923)
 [reconstructing and splatting samples](https://chatgpt.com/c/6b0fd26e-9fa0-83eb-b446-a0ddad259e91)

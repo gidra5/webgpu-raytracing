@@ -21,14 +21,19 @@ export default function multiview(
   fn mvArchived(slot:u32)->bool{return (slot&MV_FLAG)!=0u&&slot!=MV_NONE;}
   fn mvOwner(i:u32)->u32{return ${gi ? 'mvSampleWord(mvParameters.c[3].x+i)' : 'i'};}
   fn mvRead3(offset:u32)->vec3f{return vec3f(bitcast<f32>(mvSampleWord(offset)),bitcast<f32>(mvSampleWord(offset+1u)),bitcast<f32>(mvSampleWord(offset+2u)));}
-  fn mvLoad(i:u32)->HistorySample {
-    var s:HistorySample;let owner=mvOwner(i);
+  fn mvLoadGeometry(i:u32)->HistorySample {
+    var s:HistorySample;
     s.position=mvRead3(mvParameters.c[1].x+i*3u);s.faceIdx=mvSampleWord(mvParameters.c[1].y+i*2u);
     let object=mvSampleWord(mvParameters.c[1].y+i*2u+1u);s.objectIdx=select(object&MV_MASK,MISS_OBJECT,object==MISS_OBJECT);s.frontFace=select(object>>31u,0u,object==MISS_OBJECT);
-    s.birth=mvSampleWord(mvParameters.c[1].z+i);s.weight=1.0;s.contribution=mvRead3(mvParameters.c[1].w+owner*3u);
+    s.birth=mvSampleWord(mvParameters.c[1].z+i);s.weight=1.0;
     ${reservoir ? 's.priority=mvSampleWord(mvParameters.c[2].x+i);' : ''}
-    ${gi ? 'let at=mvParameters.c[2].y+owner*3u;s.gi=GIState(mvSampleWord(at),mvSampleWord(at+1u),0u,mvSampleWord(mvParameters.c[2].y+i*3u+2u));' : ''}
     ${lens ? 'let atLens=mvParameters.c[2].z+i*2u;s.lens=vec2f(bitcast<f32>(mvSampleWord(atLens)),bitcast<f32>(mvSampleWord(atLens+1u)));' : ''}
+    return s;
+  }
+  fn mvLoad(i:u32)->HistorySample {
+    var s=mvLoadGeometry(i);let owner=mvOwner(i);
+    s.contribution=mvRead3(mvParameters.c[1].w+owner*3u);
+    ${gi ? 'let at=mvParameters.c[2].y+owner*3u;s.gi=GIState(mvSampleWord(at),mvSampleWord(at+1u),0u,mvSampleWord(mvParameters.c[2].y+i*3u+2u));' : ''}
     return s;
   }
   fn mvHashWord(h:u32,word:u32)->u32 {var x=word;x=(x^(x>>16u))*2246822519u;x=(x^(x>>13u))*3266489917u;return (h^(x^(x>>16u)))*16777619u;}
@@ -130,8 +135,9 @@ export default function multiview(
     ${s.camera.projectionType === ProjectionType.Orthographic ? `for(var k=0u;k<mvParameters.c[15].y;k++){let i=mvIndexWord(mvParameters.c[15].x+k);let sample=mvLoad(i);if mvBackgroundMatches(sample,pixel,depth){visible++;full=full&&mvBucketFull(i);${gi ? 'mvRetainWorkset' : 'retainSample'}(selected,count,sample);}}` : ''}
     let p=pixel.x+pixel.y*viewport.x;let start=mvWord(mvParameters.c[5].y+p);let end=mvWord(mvParameters.c[5].y+p+1u);
     for(var k=start;k<end;k++){
-      let i=mvWord(mvParameters.c[5].w+k);let sample=mvLoad(i);
-      if visibleSampleLayer(sample,depth)!=depth||!all(abs(sample.contribution)<vec3f(3.402823e38)){continue;}
+      let i=mvWord(mvParameters.c[5].w+k);
+      if (mvWord(mvParameters.c[10].w+i)&(1u<<depth))==0u{continue;}
+      let sample=mvLoad(i);if !all(abs(sample.contribution)<vec3f(3.402823e38)){continue;}
       visible++;full=full&&mvBucketFull(i);${gi ? 'mvRetainWorkset' : 'retainSample'}(selected,count,sample);
     }
     return visible>0u&&full;
@@ -154,8 +160,22 @@ export default function multiview(
       : ''
   }
   @compute @workgroup_size(64) fn mvCountPixels(@builtin(global_invocation_id) id:vec3u){
-    if mvInvocation(id,64u)>=mvParameters.c[0].x{return;}let s=mvLoad(mvInvocation(id,64u));let p=projectHistorySample(s);
-    if p.z<=0.0||any(p.xy<vec2f(0))||any(p.xy>=viewportf){return;}let pixel=vec2u(floor(p.xy));mvAdd(mvParameters.c[5].x+pixel.x+pixel.y*viewport.x,1u);
+    let i=mvInvocation(id,64u);if i>=mvParameters.c[0].x{return;}
+    mvPut(mvParameters.c[10].w+i,0u);
+    let s=mvLoadGeometry(i);let p=projectHistorySample(s);
+    if !all(abs(p)<vec3f(3.402823e38))||p.z<=0.0||any(p.xy<vec2f(0))||any(p.xy>=viewportf){return;}
+    // Reject clipped points before tracing; classify each remaining point once.
+    // Later gathers use a cheap mask, preserving exact subpixel visibility.
+    var mask=0u;
+    if s.objectIdx==MISS_OBJECT{
+      for(var depth=0u;depth<${s.gBuffer.layers}u;depth++){
+        if visibleSampleLayer(s,depth)==depth{mask=((1u<<${s.gBuffer.layers}u)-1u)&(0xffffffffu<<depth);break;}
+      }
+    }else{
+      let depth=visibleSampleLayer(s,0u);if depth<${s.gBuffer.layers}u{mask=1u<<depth;}
+    }
+    mvPut(mvParameters.c[10].w+i,mask);if mask==0u{return;}
+    let pixel=vec2u(floor(p.xy));mvAdd(mvParameters.c[5].x+pixel.x+pixel.y*viewport.x,1u);
   }
   var<workgroup> mvScan:array<u32,256>;
   @compute @workgroup_size(256) fn mvScanPixels(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) local:u32,@builtin(workgroup_id) group:vec3u){
@@ -171,7 +191,7 @@ export default function multiview(
   }
   @compute @workgroup_size(64) fn mvAddPixelBlocks(@builtin(global_invocation_id) id:vec3u){if mvInvocation(id,64u)>=mvParameters.c[0].w{return;}let blocks=(mvParameters.c[0].w+255u)/256u;mvAdd(mvParameters.c[5].y+mvInvocation(id,64u),mvWord(mvParameters.c[10].x+blocks+mvInvocation(id,64u)/256u));}
   @compute @workgroup_size(64) fn mvScatterPixels(@builtin(global_invocation_id) id:vec3u){
-    if mvInvocation(id,64u)>=mvParameters.c[0].x{return;}let s=mvLoad(mvInvocation(id,64u));let p=projectHistorySample(s);
+    if mvInvocation(id,64u)>=mvParameters.c[0].x{return;}let i=mvInvocation(id,64u);if mvWord(mvParameters.c[10].w+i)==0u{return;}let s=mvLoadGeometry(i);let p=projectHistorySample(s);
     if p.z<=0.0||any(p.xy<vec2f(0))||any(p.xy>=viewportf){return;}let pixel=vec2u(floor(p.xy));let key=pixel.x+pixel.y*viewport.x;
     let offset=mvAdd(mvParameters.c[5].z+key,1u);mvPut(mvParameters.c[5].w+mvWord(mvParameters.c[5].y+key)+offset,mvInvocation(id,64u));
   }
@@ -179,10 +199,11 @@ export default function multiview(
     let index=mvInvocation(id,64u);if index>=mvParameters.c[0].w*mvParameters.c[9].w{return;}let key=index%mvParameters.c[0].w;layer=index/mvParameters.c[0].w;counter=frame.counter;
     let pixel=vec2u(key%viewport.x,key/viewport.x);let start=mvWord(mvParameters.c[5].y+key);let end=mvWord(mvParameters.c[5].y+key+1u);var sum=vec3f(0);var weight=0.0;
 
-      for(var k=start;k<end;k++){let i=mvWord(mvParameters.c[5].w+k);let s=mvFinalSample(i);
+      for(var k=start;k<end;k++){let i=mvWord(mvParameters.c[5].w+k);
         // Cache layers never establish display visibility. The exact camera ray
         // must see this point at the requested camera peel, even at subpixel edges.
-        if visibleSampleLayer(s,layer)!=layer{continue;}
+        if (mvWord(mvParameters.c[10].w+i)&(1u<<layer))==0u{continue;}
+        let s=mvFinalSample(i);
         ${gi ? 'if (s.gi.flags&GI_SECONDARY)!=0u&&s.gi.lastUpdate==0u{continue;}' : ''}
         if all(abs(s.contribution)<vec3f(3.402823e38)){sum+=s.contribution;weight+=1.0;}
       }
@@ -235,21 +256,28 @@ export default function multiview(
   }
   // Geometry discovery uses the same scene traversal/cutout rules, without lighting.
   @compute @workgroup_size(64) fn mvGeometry(@builtin(global_invocation_id) id:vec3u){
-    let dataset=mvHeader(0u);let index=id.x+mvHeader(1u);let d=mvParameters.datasets[dataset*4u];let e=mvParameters.datasets[dataset*4u+1u];
+    let invocation=mvInvocation(id,64u);if invocation>=mvHeader(1u){return;}let job=invocation+mvHeader(0u);
+    var low=0u;var high=mvParameters.c[4].x;
+    while low<high{let middle=(low+high)/2u;if mvParameters.datasets[middle*4u+2u].y<=job{low=middle+1u;}else{high=middle;}}
+    if low>=mvParameters.c[4].x{return;}let dataset=low;let jobs=mvParameters.datasets[dataset*4u+2u];let index=job-jobs.x;
+    let d=mvParameters.datasets[dataset*4u];let e=mvParameters.datasets[dataset*4u+1u];
     if index>=d.w*e.x{return;}let pixel=vec2u(index%d.w,index/d.w);let bounds=mvParameters.views[d.x*4u];
     let u=(2.0*(f32(pixel.x)+0.5)/f32(d.w)-1.0)*select(bounds.y,bounds.x,d.y<3u);
     var origin=vec3f(0);var direction:vec3f;var near=0.0;var far=0.0;
     if d.y==0u {let v=(2.0*(f32(pixel.y)+0.5)/f32(e.x)-1.0)*bounds.y;direction=normalize(vec3f(u,v,1));near=bounds.z/direction.z;far=bounds.w/direction.z;}
     else{let z=mvDepthInverse((f32(pixel.y)+0.5)/f32(e.x),d.x);let sign=select(-1.0,1.0,d.y==1u||d.y==3u);if d.y<3u{origin=vec3f(u*z,0,z);direction=vec3f(0,sign,0);far=bounds.y*z;}else{origin=vec3f(0,u*z,z);direction=vec3f(sign,0,0);far=bounds.x*z;}}
     let ray=Ray(mvWorld(origin,d.x,1),normalize(mvWorld(direction,d.x,0)));var interval=Interval(near,far);var hit:BVHIntersectionResult;
-    for(var peel=0u;peel<=d.z;peel++){hit=scene(ray,interval);if !hit.hit{return;}interval.min=hit.barycentric.x+max(f32(${s.reprojection.pointAccuracy}),abs(hit.barycentric.x)*1e-6);}
+    for(var peel=0u;peel<jobs.w;peel++){
+    hit=scene(ray,interval);if !hit.hit{return;}interval.min=hit.barycentric.x+max(f32(${s.reprojection.pointAccuracy}),abs(hit.barycentric.x)*1e-6);
+    if peel<d.z{continue;}
     let position=ray.pos+ray.dir*hit.barycentric.x;let local=mvView(mvCamera(position,1),d.x);
-    if mvViewOwner(mvCamera(position,1))!=d.x||(d.y==2u&&local.y>=0.0)||(d.y==4u&&local.x>=0.0){return;}
+    if mvViewOwner(mvCamera(position,1))!=d.x||(d.y==2u&&local.y>=0.0)||(d.y==4u&&local.x>=0.0){continue;}
     let normal=worldNormalForGeometry(Geometry(position,1,hit.faceIdx,hit.objectIdx));
-    let output=mvAdd(mvParameters.c[8].x,1u);if output>=mvParameters.c[8].z{return;}
-    let at=mvParameters.c[8].y+output*10u;mvPut(at,dataset);mvPut(at+1u,pixel.x+pixel.y*65536u);
+    let output=mvAdd(mvParameters.c[8].x,1u);if output>=mvParameters.c[8].z{continue;}
+    let at=mvParameters.c[8].y+output*10u;mvPut(at,dataset+peel-d.z);mvPut(at+1u,pixel.x+pixel.y*65536u);
     mvPut(at+2u,bitcast<u32>(position.x));mvPut(at+3u,bitcast<u32>(position.y));mvPut(at+4u,bitcast<u32>(position.z));
     mvPut(at+5u,bitcast<u32>(normal.x));mvPut(at+6u,bitcast<u32>(normal.y));mvPut(at+7u,bitcast<u32>(normal.z));mvPut(at+8u,hit.faceIdx);mvPut(at+9u,hit.objectIdx);
+    }
   }
   `;
 }

@@ -299,7 +299,11 @@ function createFramePipeline(
   } = state;
   const sampling = createSamplingResources(gpu, state);
   const aperture = createAperture(gpu, store, state.resetCounter);
-  const multiview = createMultiviewResources(gpu, state);
+  const multiview = createMultiviewResources(
+    gpu,
+    state,
+    sceneGPU.surfaceTriangle
+  );
   const cacheEnabled = () =>
     multiviewActive(store) &&
     device.limits.maxStorageBuffersPerShaderStage >= 16;
@@ -1317,13 +1321,14 @@ function createFramePipeline(
     groups: number
   ) => {
     if (!groups) return;
-
+    const endBindings = gpu.profiling.scope('cache.pipelineBindings');
     const previous = multiviewPipelines.get(entryPoint);
     const next = gpu.computePipeline(
       { shader: computeShader, entryPoint },
       previous?.pipeline
     );
     multiviewPipelines.set(entryPoint, next);
+    endBindings();
     computePass(encoder, {}, (pass) => {
       pass.setPipeline(next.pipeline);
       pass.setBindGroup(0, next.bindGroups[0]);
@@ -1798,6 +1803,13 @@ function createFramePipeline(
     capture = false,
     exposure?: MotionExposure
   ): Promise<CapturedFrame | void> {
+    return gpu.profiling.frame(() => renderFrameImpl(now, capture, exposure));
+  }
+  async function renderFrameImpl(
+    now: number,
+    capture = false,
+    exposure?: MotionExposure
+  ): Promise<CapturedFrame | void> {
     setEnabled(true);
     await environmentPromise;
     await sampling.ready();
@@ -1812,14 +1824,17 @@ function createFramePipeline(
     const transportHistory = runtime.counter > 0;
     const resetBloom = bloomInvalid || (runtime.counter === 0 && !motion);
     sampling.update();
-    const sharedCache = await multiview.prepare(
-      runtime.view[0],
-      runtime.view[1],
-      viewInvMatrix(),
-      sampling.clock.frame,
-      dispatchMultiview
+    const sharedCache = await gpu.profiling.async('cache.prepare', () =>
+      multiview.prepare(
+        runtime.view[0],
+        runtime.view[1],
+        viewInvMatrix(),
+        sampling.clock.frame,
+        dispatchMultiview
+      )
     );
     if (sharedCache === undefined) return;
+    const endEncode = gpu.profiling.scope('render.encode');
     writeUint32Buffer(
       seedUniformBuffer,
       (sampling.clock.resolvedSeed +
@@ -1853,7 +1868,10 @@ function createFramePipeline(
       new URLSearchParams(location.search).has('gpu-stages');
     const submitIntermediate = async (waitForGPU = true) => {
       device.queue.submit([encoder.finish()]);
-      if (waitForGPU) await device.queue.onSubmittedWorkDone();
+      if (waitForGPU)
+        await gpu.profiling.async('render.intermediateWait', () =>
+          device.queue.onSubmittedWorkDone()
+        );
       if (gpu.lostReason)
         throw new Error(
           'GPU device lost: ' +
@@ -2274,11 +2292,15 @@ function createFramePipeline(
         { buffer: readback, bytesPerRow },
         [canvas.width, canvas.height, 1]
       );
-    await submit(encoder, () => {
-      device.queue.submit([encoder.finish()]);
+    endEncode();
+    await gpu.profiling.async('render.submitAndWait', async () => {
+      await submit(encoder, () => {
+        device.queue.submit([encoder.finish()]);
+      });
+      await device.queue.onSubmittedWorkDone();
     });
-    await device.queue.onSubmittedWorkDone();
-    if (sharedCache) await multiview.finish();
+    if (sharedCache)
+      await gpu.profiling.async('cache.finish', () => multiview.finish());
     setRenderJSTime(performance.now() - now);
     setPrevView(view);
     lastHistory = submittedHistory;
@@ -2845,9 +2867,25 @@ export async function createRenderer(
     pending = result.catch(() => {});
     return result;
   };
-  const loadScene = async (input: RenderScene) => {
-    const token = ++generation;
+  const loadScene = async (
+    input: RenderScene,
+    token = generation,
+    signal?: AbortSignal
+  ) => {
+    const check = () => {
+      signal?.throwIfAborted();
+      if (stopped || token !== generation)
+        throw new DOMException('Scene loading was cancelled', 'AbortError');
+      if (gpu.lostReason)
+        throw new Error(
+          'GPU device lost: ' +
+            gpu.lostReason +
+            '. Reload the renderer to recover.'
+        );
+    };
+    check();
     await gpu.device.queue.onSubmittedWorkDone();
+    check();
     const before = new Set(gpu.resources);
     let disposeRoot = () => {};
     let openScopes = 0;
@@ -2856,20 +2894,23 @@ export async function createRenderer(
       openScopes++;
       gpu.device.pushErrorScope('validation');
       openScopes++;
-      const uploader = createSceneUploader(gpu);
+      const uploader = createSceneUploader(gpu, check);
       state.setRuntime('loadingTitle', 'Uploading mesh and instance buffers…');
       const geometry = await uploader.loadModelsToBuffers(
         input.models,
         input.materials
       );
+      check();
       const textureData = await uploadTextures(
         gpu,
         input.textures,
         (message) => {
+          check();
           state.setRuntime('loadingTitle', message);
           publishMemory();
         }
       );
+      check();
       const materials = await uploader.loadMaterialsToBuffers(
         input.materials,
         input.lights,
@@ -2879,8 +2920,7 @@ export async function createRenderer(
         'textureResolution',
         input.textures?.length ? textureData.resolution : 0
       );
-      if (stopped || token !== generation)
-        throw new Error('Scene loading was cancelled');
+      check();
       const pipeline = createRoot((dispose) => {
         disposeRoot = dispose;
         return createFramePipeline(gpu, canvas, context, state, {
@@ -2890,6 +2930,8 @@ export async function createRenderer(
           environmentURL: input.environmentURL,
         });
       });
+      await pipeline.whenReady();
+      check();
       const owned = [...gpu.resources].filter((r) => !before.has(r));
       const validation = await gpu.device.popErrorScope();
       openScopes--;
@@ -2902,6 +2944,7 @@ export async function createRenderer(
             ' Select Reduced preview or reduce render resolution, retained samples, or depth layers.'
         );
       if (validation) throw new Error(validation.message);
+      check();
       if (input.cameras?.length) {
         const camera = input.cameras[0];
         state.setCamera(camera.position, camera.orientation);
@@ -2938,7 +2981,7 @@ export async function createRenderer(
       accelerationRevision = state.runtime.accelerationRevision;
       state.resetCounter();
       publishMemory();
-      state.setRuntime('loadingTitle', null);
+      if (token === generation) state.setRuntime('loadingTitle', null);
     } catch (error) {
       while (openScopes > 0) {
         await gpu.device.popErrorScope();
@@ -2947,7 +2990,7 @@ export async function createRenderer(
       disposeRoot();
       for (const r of gpu.resources) if (!before.has(r)) r.destroy();
       publishMemory();
-      state.setRuntime('loadingTitle', null);
+      if (token === generation) state.setRuntime('loadingTitle', null);
       throw error;
     }
   };
@@ -2955,9 +2998,16 @@ export async function createRenderer(
     get debugGPU() {
       return import.meta.env.DEV ? gpu : undefined;
     },
-    loadScene: (input: RenderScene) => schedule(() => loadScene(input)),
-    unloadScene: () =>
-      schedule(async () => {
+    get deviceLostReason() {
+      return gpu.lostReason;
+    },
+    loadScene: (input: RenderScene, signal?: AbortSignal) => {
+      const token = ++generation;
+      return schedule(() => loadScene(input, token, signal));
+    },
+    unloadScene: () => {
+      generation++;
+      return schedule(async () => {
         try {
           await gpu.device.queue.onSubmittedWorkDone();
         } catch {
@@ -2969,7 +3019,8 @@ export async function createRenderer(
         publishMemory();
         state.setRuntime('animation', 'playing', false);
         state.resetCounter();
-      }),
+      });
+    },
     async readBuffer(label: string) {
       return schedule(async () => {
         const buffer = [...gpu.resources].find((r) => r.label === label) as

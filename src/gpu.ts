@@ -3,6 +3,7 @@ import { assert, omit } from './utils';
 import { vec2, vec3 } from 'gl-matrix';
 import { CreateTextureOptions } from 'webgpu-utils';
 import { createMemoryTracker } from './gpuMemory';
+import { createFrameProfiler } from './profiling';
 
 /** Include inherited WebIDL getters; object spread omits adapter limits. */
 export function highestSupportedLimits(limits: GPUSupportedLimits) {
@@ -45,6 +46,9 @@ export type GPUContext = Awaited<ReturnType<typeof createGPU>>;
 
 const contextOwner = Symbol.for('webgpu-raytracing.contextOwner');
 export async function createGPU(context: GPUCanvasContext) {
+  const profiling = createFrameProfiler(
+    import.meta.env.DEV && new URLSearchParams(location.search).has('profile')
+  );
   const resources = new Set<GPUBuffer | GPUTexture | GPUQuerySet>();
   const features: Partial<Record<GPUFeatureName, boolean>> = {};
   let presentationFormat: GPUTextureFormat;
@@ -792,6 +796,7 @@ export async function createGPU(context: GPUCanvasContext) {
   await getDevice(context);
   return {
     getTimestampHandler,
+    profiling,
     mapBuffer,
     writeBuffer,
     writeUint32Buffer,

@@ -133,7 +133,7 @@ describe('settings changes', () => {
     );
     expect(normalized.reconstructionOptions.emaMotionPixels).toBe(0.1);
     expect(defaultSettings.reconstructionOptions.emaMotionMode).toBe(
-      EMAMotionMode['Discard history']
+      EMAMotionMode['Scale rate']
     );
     expect(defaultSettings.reconstructionOptions.emaReprojection).toBe(true);
     expect(() =>
@@ -235,6 +235,24 @@ describe('settings changes', () => {
         1080
       )
     ).not.toThrow();
+  });
+  it('toggles detailed cache statistics without resetting history', () => {
+    const state = createAppState();
+    try {
+      expect(state.store.debugCacheStatistics).toBe(false);
+      state.setRuntime('counter', 12);
+      const revision = state.runtime.historyRevision;
+      state.setSettings({ debugCacheStatistics: true });
+      expect(classifySettings({ debugCacheStatistics: true })).toBe('display');
+      expect(state.store.debugCacheStatistics).toBe(true);
+      expect(state.runtime.historyRevision).toBe(revision);
+      expect(state.runtime.counter).toBe(12);
+      expect(() =>
+        state.setSettings({ debugCacheStatistics: 1 } as any)
+      ).toThrow('statistics');
+    } finally {
+      state.disposeState();
+    }
   });
   it('groups camera and GI settings and accepts legacy capture keys only at the boundary', () => {
     const state = createAppState();

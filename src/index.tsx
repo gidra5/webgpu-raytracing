@@ -23,6 +23,7 @@ function App() {
   let frame = 0,
     stopped = false;
   let currentScene: SceneAsset | undefined;
+  let sceneRequest: AbortController | undefined;
   const [available, setAvailable] = createSignal(new Set(['reference']));
   const [quality, setQuality] = createSignal<'full' | 'preview'>('full');
   const controls = createControls(
@@ -40,21 +41,23 @@ function App() {
     }
   };
   const selectScene = async (id: string, profile = quality()) => {
+    sceneRequest?.abort();
+    const request = new AbortController();
+    sceneRequest = request;
+    const report = (message: string) => {
+      request.signal.throwIfAborted();
+      reportLoading(message);
+    };
     appState.setRuntime('loadingTitle', 'Loading scene…');
     try {
       const start = performance.now();
-      if (
-        currentScene?.profile === 'full' &&
-        currentScene.models.reduce((n, m) => n + m.faces.length, 0) > 500000
-      ) {
-        await renderer.unloadScene();
-        currentScene = undefined;
-      }
-      const scene = await loadCatalogScene(id, profile, reportLoading);
+      const scene = await loadCatalogScene(id, profile, report, request.signal);
+      request.signal.throwIfAborted();
+      await renderer.loadScene(scene, request.signal);
+      request.signal.throwIfAborted();
       appState.setSettings(
         settingsForScene(scene, id, resourcePreferences(appState.store))
       );
-      await renderer.loadScene(scene);
       currentScene = scene;
       setQuality(profile);
       resetScene(appState, scene, id, true);
@@ -68,7 +71,8 @@ function App() {
       await renderer.whenReady();
       appState.setRuntime('loadMs', performance.now() - start);
     } catch (e) {
-      if (!currentScene && renderer) {
+      if (request.signal.aborted) return;
+      if (!currentScene && renderer && !renderer.deviceLostReason) {
         const reference = await loadCatalogScene('reference');
         await renderer.loadScene(reference);
         currentScene = reference;
@@ -80,7 +84,7 @@ function App() {
       }
       appState.setRuntime('error', String(e));
     } finally {
-      appState.setRuntime('loadingTitle', null);
+      if (sceneRequest === request) appState.setRuntime('loadingTitle', null);
     }
   };
   onMount(() => {
@@ -126,6 +130,7 @@ function App() {
   window.addEventListener('resize', resize);
   onCleanup(() => {
     stopped = true;
+    sceneRequest?.abort();
     cancelAnimationFrame(frame);
     controls.dispose();
     if (

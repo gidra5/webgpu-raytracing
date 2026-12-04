@@ -12,7 +12,7 @@ it('retains orthographic background directions across translation without fresh 
   document.body.append(canvas);
   const state = createTestState();
   state.setSettings({
-    multiview: defaultMultiviewSettings(),
+    multiview: { ...defaultMultiviewSettings(), enabled: true },
     skybox: SkyboxType.Plain,
     camera: { projectionType: ProjectionType.Orthographic, jitterStrength: 0 },
     gi: { enabled: false, bouncesDepth: 1 },

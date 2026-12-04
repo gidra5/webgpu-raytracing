@@ -167,9 +167,8 @@ export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
                     let slot=bucket*SAMPLE_CAPACITY+i;
                     if previousSampleBirth(slot)==0u {continue;}
                     var s=loadPreviousGeometry(slot);
-                    ${settings.reprojection.visibilityCheck ? '' : 'if gatherAttempt==0u&&!matchesLayerSurface(s,layerAnchor){continue;}'}
                     let projected=projectHistorySample(s);
-                    if !(projected.z>0.0)||!all(projected.xy>=vec2f(0))||!all(projected.xy<viewportf){
+                    if !all(abs(projected)<vec3f(3.402823e38))||!(projected.z>0.0)||!all(projected.xy>=vec2f(0))||!all(projected.xy<viewportf){
                       ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[20],1u);' : ''}
                       continue;
                     }
@@ -177,6 +176,10 @@ export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
                     // sample into adjacent destination pixels. Pixel footprints
                     // are half-open, so each retained point has one owner.
                     if any(vec2u(floor(projected.xy))!=pixel){continue;}
+                    // Most neighboring records belong to another output pixel.
+                    // Reject them before fetching triangle normals or testing a
+                    // tangent-plane match; keep the same surface/visibility rules.
+                    ${settings.reprojection.visibilityCheck ? '' : 'if gatherAttempt==0u&&!matchesLayerSurface(s,layerAnchor){continue;}'}
                     ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[19],1u);' : ''}
                     ${
                       settings.reprojection.visibilityCheck

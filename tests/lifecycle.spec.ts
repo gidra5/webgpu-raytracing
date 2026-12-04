@@ -51,6 +51,19 @@ it('keeps diagnostics out of history, recovers from failed loads, and releases r
       'no triangle meshes'
     );
     expect((await frame())?.pixels.some((v) => v > 0)).toBe(true);
+    const superseded = renderer.loadScene(scene);
+    const rejected = expect(superseded).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    const latest = renderer.loadScene(scene);
+    await rejected;
+    await latest;
+    const cancellation = new AbortController();
+    cancellation.abort();
+    await expect(
+      renderer.loadScene(scene, cancellation.signal)
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect((await frame())?.pixels.some((v) => v > 0)).toBe(true);
     const device = renderer.debugGPU!.device;
     const popScope = device.popErrorScope.bind(device);
     let pops = 0;

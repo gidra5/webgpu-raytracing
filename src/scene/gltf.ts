@@ -79,7 +79,8 @@ export async function loadGLTF(
   url: string,
   name: string,
   progress?: (message: string) => void,
-  expectedSha?: string
+  expectedSha?: string,
+  signal?: AbortSignal
 ): Promise<SceneAsset> {
   const io = new WebIO().registerExtensions([
     KHRLightsPunctual,
@@ -87,7 +88,8 @@ export async function loadGLTF(
     KHRTextureTransform,
   ]);
   progress?.('Reading glTF data…');
-  const response = await fetch(url);
+  signal?.throwIfAborted();
+  const response = await fetch(url, { signal });
   if (!response.ok)
     throw new Error('HTTP ' + response.status + ' loading ' + url);
   const bytes = new Uint8Array(await response.arrayBuffer());
@@ -107,6 +109,7 @@ export async function loadGLTF(
   );
   await new Promise((resolve) => setTimeout(resolve, 0));
   const document = await io.readBinary(bytes);
+  signal?.throwIfAborted();
   progress?.('Creating meshes and animation data…');
   await new Promise((resolve) => setTimeout(resolve, 0));
   const cache = document.getRoot().getExtras().rendererAcceleration as
@@ -116,7 +119,8 @@ export async function loadGLTF(
   if (cache) {
     progress?.('Reading acceleration cache…');
     const response = await fetch(
-      new URL(cache.uri, new URL(url, location.href))
+      new URL(cache.uri, new URL(url, globalThis.location?.href)),
+      { signal }
     );
     if (!response.ok)
       throw new Error('Missing acceleration cache. Prepare this scene again.');
@@ -130,6 +134,7 @@ export async function loadGLTF(
         'Acceleration cache checksum mismatch. Prepare this scene again.'
       );
   }
+  signal?.throwIfAborted();
   return sceneFromDocument(document, name, acceleration);
 }
 export function sceneFromDocument(
@@ -488,26 +493,30 @@ export function sceneFromDocument(
     lights,
     clips,
     cameras,
-    evaluate(clip, time, loop) {
-      const next = `${clip}:${time}:${loop}`;
-      if (next === signature || !clips.length) return false;
-      signature = next;
-      for (const r of rest) {
-        r.node
-          .setTranslation(r.translation as any)
-          .setRotation(r.rotation as any)
-          .setScale(r.scale as any)
-          .setWeights(r.weights);
-      }
-      evaluateClip(clips[clip] ?? clips[0], time, loop);
-      deform();
-      cameraNodes.forEach((n, i) =>
-        Object.assign(cameras[i], {
-          position: n.getWorldTranslation(),
-          orientation: n.getWorldRotation(),
-        })
-      );
-      return deformers.length ? 'geometry' : 'transforms';
-    },
+    // Static assets must not retain the glTF node graph through an inert
+    // evaluator closure. Models/materials/textures already own their data.
+    evaluate: clips.length
+      ? (clip, time, loop) => {
+          const next = `${clip}:${time}:${loop}`;
+          if (next === signature) return false;
+          signature = next;
+          for (const r of rest) {
+            r.node
+              .setTranslation(r.translation as any)
+              .setRotation(r.rotation as any)
+              .setScale(r.scale as any)
+              .setWeights(r.weights);
+          }
+          evaluateClip(clips[clip] ?? clips[0], time, loop);
+          deform();
+          cameraNodes.forEach((n, i) =>
+            Object.assign(cameras[i], {
+              position: n.getWorldTranslation(),
+              orientation: n.getWorldRotation(),
+            })
+          );
+          return deformers.length ? 'geometry' : 'transforms';
+        }
+      : undefined,
   };
 }

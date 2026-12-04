@@ -151,6 +151,18 @@ export function MultiviewSettingsPanel(props: {
             0.01
           )}
         </Show>
+        {numeric(
+          'Reprojection capacity multiplier',
+          () => draft().reprojectionCapacityScale,
+          (n) => edit((s) => (s.reprojectionCapacityScale = n)),
+          1,
+          64
+        )}
+        <p class="hint">
+          Reprojection may retain up to this multiple of N per cell. Fresh
+          observations cannot grow a cell beyond N; replacement policies may
+          refresh retained samples without increasing its size.
+        </p>
         <For each={viewNames}>
           {(name, i) => {
             const v = () => draft().views[i()];
@@ -335,22 +347,32 @@ export function MultiviewSettingsPanel(props: {
           ms · sparse migration{' '}
           {props.state.runtime.multiview.migrationMs.toFixed(1)} ms
         </p>
-        <details>
-          <summary>Occupancy and memory by layer</summary>
-          <div class="group-body">
-            <For each={props.state.runtime.multiview.layers}>
-              {(d) => (
-                <p class="hint">
-                  {viewNames[d.view]} / {planeNames[d.plane]} / {d.layer}:{' '}
-                  {d.width}×{d.height} ·{' '}
-                  {((100 * d.geometry) / (d.width * d.height)).toFixed(1)}%
-                  occupied · {d.samples} samples · {d.capacity}/cell ·{' '}
-                  {(d.bytes / 1048576).toFixed(2)} MiB
-                </p>
-              )}
-            </For>
-          </div>
-        </details>
+        <Show
+          when={props.state.store.debugCacheStatistics}
+          fallback={
+            <p class="hint">
+              Enable Detailed cache statistics in Debug for per-layer occupancy
+              and memory. Collecting them adds CPU work.
+            </p>
+          }
+        >
+          <details>
+            <summary>Occupancy and memory by layer</summary>
+            <div class="group-body">
+              <For each={props.state.runtime.multiview.layers}>
+                {(d) => (
+                  <p class="hint">
+                    {viewNames[d.view]} / {planeNames[d.plane]} / {d.layer}:{' '}
+                    {d.width}×{d.height} ·{' '}
+                    {((100 * d.geometry) / (d.width * d.height)).toFixed(1)}%
+                    occupied · {d.samples} samples · {d.capacity}/cell ·{' '}
+                    {(d.bytes / 1048576).toFixed(2)} MiB
+                  </p>
+                )}
+              </For>
+            </div>
+          </details>
+        </Show>
       </div>
     </details>
   );

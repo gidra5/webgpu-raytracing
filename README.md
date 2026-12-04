@@ -129,7 +129,20 @@ The diffuse renderer retains finite surface observations in six exclusive camera
 
 Each retained point has one storage bucket. Geometry fragments have conservative depth intervals over transformed cells; separated surfaces cannot be combined to make room. Layer zero has dense addressing, deeper layers use 8×8 occupancy masks and compact cell records, and payloads are allocated from occupied-record pools. The viewport and GI use transient dense worksets. Two pages per cache pool respect device buffer limits; allocations and replacements are staged between frames. A recoverable layout failure keeps the previous usable cache. The shared route requires 16 storage bindings per compute stage and reports a fallback explanation on smaller devices.
 
+Retained observations have a reprojection grace capacity of **2N** per cell by
+default. Fresh observations cannot grow a cell beyond its nominal N; replacement
+policies can refresh a full or overfull cell without increasing its count. Set
+the reprojection capacity multiplier to 1 for the strict-cap comparison. Grace
+payloads allocate on demand and may increase memory and processing cost. Geometry
+and layer-separation rules still apply to every observation.
+
 Final assembly uses count/scan/scatter/gather worklists and exact point projections into half-open viewport pixels. It checks visibility along each retained point’s actual display-camera ray; a cache layer is not a visible camera layer. Fragment footprints do not spread radiance into neighbors. With coarse cache grids, Keep first, or zero rendering probability, persistent holes are possible and are left empty. Existing optional reconstruction filters remain a separate display operation.
+
+Viewport classification rejects clipped points before reading radiance or GI
+state and shares each finite point's exact visibility result across gather and
+composition. Resolved layout descriptors are reused until configuration changes;
+geometry discovery updates descriptors without rebuilding or repacking samples.
+Sample migration still runs when the camera-relative bins change.
 
 **Render → Multiview cache** holds nested view disclosures and plane rows. New view-layout edits require **Apply cache layout**. The existing camera-ray peel count is independent of each plane’s cache layers. Base N defaults to **1**; per-view capacity 0 inherits it. The default depth axis is D=128, limited to the shorter viewport dimension; b=4 world units. Back axes use half the forward resolution, and side XY buffers are square at one quarter of the shorter viewport dimension. Depth layers scale resolution, capacity and initial occupancy reservations by 0.5 per layer. Occupancy estimates grow when exceeded; capacities and layer counts are hard limits. Debug offers view/plane/layer radiance and depth previews, and the panel reports occupancy, retained counts, rejection reasons and allocation by layer. Scene switches preserve the chosen controls and disclosures.
 
@@ -144,3 +157,12 @@ npm run benchmark:multiview
 ```
 
 It writes stationary/moving PNGs, fixed-frame and warmed wall-time comparisons for both normal metrics and the original renderer, GPU identification, per-layer occupancy, persistent empty-pixel counts and memory reports to `.cache/multiview`. Set `BENCH_FRAMES`, `BENCH_MOVING`, `BENCH_WALL_MS`, `BENCH_POLICY` (0 Replace oldest, 2 Keep first), or `BENCH_OUTPUT` to customize it. First-frame times include shader compilation and should be interpreted separately from warmed measurements. End-to-end wall time includes CPU migration and readbacks; the frame GPU interval excludes geometry preparation. The existing pass profiler can include cache passes with `BENCH_MULTIVIEW=1`; its default remains the original single-view renderer.
+
+Run `npm run profile:renderer` for separate CPU sampling, per-pass GPU timestamps,
+and nested cache wall-time scopes. See [profiling workloads and interpretation](docs/profiling.md).
+Detailed per-layer cache statistics are opt-in under Debug → Diagnostic views.
+
+The [renderer issue register](docs/renderer-issues.md) tracks confirmed defects,
+reported problems, dependencies and validation. `npm run benchmark:renderer`
+runs the fixed three-browser forward-five-plane acceptance workload and reports
+failed performance/readback gates explicitly.

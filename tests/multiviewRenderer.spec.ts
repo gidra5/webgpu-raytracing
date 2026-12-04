@@ -44,6 +44,7 @@ it.each([false, true])(
     document.body.append(canvas);
     const state = createTestState(),
       settings = defaultMultiviewSettings();
+    settings.enabled = true;
     settings.views[0].capacity = 4;
     state.setSettings({
       multiview: settings,
@@ -97,6 +98,7 @@ it('keeps close peeled surfaces and alpha cutouts out of the primary image durin
   state.setSettings({
     multiview: (() => {
       const s = defaultMultiviewSettings();
+      s.enabled = true;
       s.views.forEach((v, i) => {
         v.enabled = i === 0;
         v.resolutionScale = 1;
@@ -170,7 +172,7 @@ it('admits offscreen observations from existing GI paths without launching secon
   document.body.append(canvas);
   const state = createTestState();
   state.setSettings({
-    multiview: defaultMultiviewSettings(),
+    multiview: { ...defaultMultiviewSettings(), enabled: true },
     randomSeed: 42,
     camera: { jitterStrength: 0 },
     gi: { enabled: true, bouncesDepth: 1, walkDepth: 1 },
@@ -230,7 +232,7 @@ it.each([false, true])(
     document.body.append(canvas);
     const state = createTestState();
     state.setSettings({
-      multiview: defaultMultiviewSettings(),
+      multiview: { ...defaultMultiviewSettings(), enabled: true },
       randomSeed: 42,
       camera: { jitterStrength: 0 },
       gi: { enabled: gi, bouncesDepth: 1, walkDepth: 2, cacheSize: 2 },
@@ -361,6 +363,34 @@ it.each([false, true])(
           )
         ).toBe(true);
         expect(state.runtime.error).toBe('');
+        const retained = (await renderer.cacheSnapshot())!.records.length;
+        const history = state.runtime.historyRevision;
+        const frame = state.runtime.sampling.frame;
+        expect(state.runtime.multiview.layers).toHaveLength(0);
+        state.setSettings({ debugCacheStatistics: true });
+        await renderer.renderFrame(performance.now());
+        expect(state.runtime.multiview.layers.length).toBeGreaterThan(0);
+        expect((await renderer.cacheSnapshot())!.records.length).toBe(retained);
+        state.setSettings({ debugCacheStatistics: false });
+        await renderer.renderFrame(performance.now());
+        expect(state.runtime.multiview.layers).toHaveLength(0);
+        expect((await renderer.cacheSnapshot())!.records.length).toBe(retained);
+        expect(state.runtime.historyRevision).toBe(history);
+        expect(state.runtime.sampling.frame).toBe(frame + 2);
+        const indexBytes = () =>
+          [...renderer.debugGPU.resources]
+            .filter(
+              (r): r is GPUBuffer =>
+                r instanceof GPUBuffer &&
+                r.label.startsWith('Multiview sparse indices')
+            )
+            .reduce((sum, r) => sum + r.size, 0);
+        const initialIndexBytes = indexBytes();
+        for (const selection of [0, 1, 0, 1]) {
+          state.setSettings({ multiview: { selection } });
+          await renderer.renderFrame(performance.now());
+          expect(indexBytes()).toBe(initialIndexBytes);
+        }
       }
     } finally {
       await renderer.dispose();

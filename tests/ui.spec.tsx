@@ -44,10 +44,19 @@ it('applies multiview drafts without resetting sampling and fits a narrow panel'
     input.value = '64';
     input.dispatchEvent(new Event('change', { bubbles: true }));
     expect(state.store.multiview.depthResolution).toBe(128);
+    const grace = [
+      ...host.querySelectorAll<HTMLInputElement>('label input'),
+    ].find((e) =>
+      e.parentElement?.textContent?.includes('Reprojection capacity multiplier')
+    )!;
+    grace.value = '1';
+    grace.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(state.store.multiview.reprojectionCapacityScale).toBe(2);
     [...host.querySelectorAll('button')]
       .find((e) => e.textContent === 'Apply cache layout')!
       .click();
     expect(state.store.multiview.depthResolution).toBe(64);
+    expect(state.store.multiview.reprojectionCapacityScale).toBe(1);
     expect(state.runtime.historyRevision).toBe(revision);
     const forward = host.querySelectorAll('details')[1];
     forward.open = false;
@@ -278,6 +287,8 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       host.querySelector<HTMLSelectElement>(
         'select[aria-label="EMA during movement"]'
       )!;
+    motionMode().value = String(EMAMotionMode['Discard history']);
+    motionMode().dispatchEvent(new Event('change', { bubbles: true }));
     expect(motionMode().selectedOptions[0].textContent).toBe('Use base rate');
     input('Reproject EMA history').click();
     expect(appState.store.reconstructionOptions.emaReprojection).toBe(false);
@@ -429,6 +440,18 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(host.querySelector('#panel-Render')!.textContent).not.toContain(
       'Tracked allocations'
     );
+    tab('Debug').click();
+    const stats = input('Detailed cache statistics');
+    expect(stats.checked).toBe(false);
+    expect(host.textContent).not.toContain('Occupancy and memory by layer');
+    const statsRevision = appState.runtime.historyRevision;
+    stats.click();
+    expect(appState.store.debugCacheStatistics).toBe(true);
+    expect(host.textContent).toContain('Occupancy and memory by layer');
+    expect(appState.runtime.historyRevision).toBe(statsRevision);
+    stats.click();
+    expect(appState.store.debugCacheStatistics).toBe(false);
+    expect(host.textContent).not.toContain('Occupancy and memory by layer');
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     const samplingStatus = { ...appState.runtime.sampling };
     appState.setRuntime('sampling', {
