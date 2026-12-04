@@ -397,6 +397,10 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
     };
     return {
       surfaceTriangle,
+      rasterDraws: instances.map((instance, object) => ({
+        object,
+        triangles: (instance.source ?? instance).faces.length,
+      })),
       facesBuffer,
       normalsBuffer,
       uvsBuffer,

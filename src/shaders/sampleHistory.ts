@@ -114,6 +114,61 @@ export function sampleHistoryLayout(
   };
 }
 
+/** Preserve columnar viewport records when only its grace reservation changes.
+ * Each dispatch owns one old/new slot pair; no CPU payload readback is needed.
+ */
+export function copyHistoryCapacity(
+  device: GPUDevice,
+  encoder: GPUCommandEncoder,
+  source: GPUBuffer[],
+  destination: GPUBuffer[],
+  from: ReturnType<typeof sampleHistoryLayout>,
+  to: ReturnType<typeof sampleHistoryLayout>
+) {
+  const kept = Math.min(from.capacity, to.capacity),
+    count = from.pixels * kept,
+    width = device.limits.maxComputeWorkgroupsPerDimension;
+  const writes = to.sampleArrays
+    .map((field) => {
+      const old = from.sampleArrays.find((s) => s.name === field.name)!;
+      return `for(var word=0u;word<${field.stride / 4}u;word++){newHistory[${field.offset / 4}u+newSlot*${field.stride / 4}u+word]=oldHistory[${old.offset / 4}u+oldSlot*${old.stride / 4}u+word];}`;
+    })
+    .join('\n');
+  const module = device.createShaderModule({
+    label: 'Resize primary history grace',
+    code: /*wgsl*/ `
+    @group(0) @binding(0) var<storage,read> oldHistory:array<u32>;
+    @group(0) @binding(1) var<storage,read_write> newHistory:array<u32>;
+    @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
+      let i=id.x+id.y*${width}u*64u;if i>=${count}u{return;}
+      let cell=i/${kept}u;let sample=i%${kept}u;let oldSlot=cell*${from.capacity}u+sample;let newSlot=cell*${to.capacity}u+sample;
+      ${writes}
+    }
+  `,
+  });
+  const pipeline = device.createComputePipeline({
+    layout: 'auto',
+    compute: { module, entryPoint: 'main' },
+  });
+  destination.forEach((buffer, i) => {
+    const group = device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: source[i] } },
+        { binding: 1, resource: { buffer } },
+      ],
+    });
+    const pass = encoder.beginComputePass({
+      label: 'Resize primary history grace',
+    });
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, group);
+    const groups = Math.ceil(count / 64);
+    pass.dispatchWorkgroups(Math.min(groups, width), Math.ceil(groups / width));
+    pass.end();
+  });
+}
+
 /** Validate the complete history layout against the actual device limits. */
 export function validateSampleHistoryAllocation(
   width: number,
@@ -489,12 +544,17 @@ export function sampleOrderWGSL(policy: SampleRetention, transport = false) {
 
   `;
 }
-export function sampleRetentionWGSL(capacity: number, policy: SampleRetention) {
+export function sampleRetentionWGSL(
+  capacity: number,
+  policy: SampleRetention,
+  freshCapacity = capacity
+) {
   return /* wgsl */ `${sampleOrderWGSL(policy)}
-  fn retainSample(
+  fn retainSampleWithLimit(
     selected: ptr<function, array<HistorySample, ${capacity}>>,
     count: ptr<function, u32>,
-    s: HistorySample
+    s: HistorySample,
+    limit:u32
   ) {
     if s.birth == 0u || !(s.weight > 0.0) || !all(abs(s.position) < vec3f(3.402823e38)) ||
        !all(abs(s.contribution) < vec3f(3.402823e38)) {
@@ -505,15 +565,18 @@ export function sampleRetentionWGSL(capacity: number, policy: SampleRetention) {
       let previous = (*selected)[i];
       if sampleBefore(previous, s) { insertion++; }
     }
-    if insertion >= ${capacity}u { return; }
+    let maximum=min(${capacity}u,max(*count,limit));
+    if insertion >= maximum { return; }
 
-    var i = min(*count, ${capacity - 1}u);
+    var i = min(*count, maximum-1u);
     while i > insertion {
       (*selected)[i] = (*selected)[i - 1u];
       i--;
     }
     (*selected)[insertion] = s;
-    *count = min(*count + 1u, ${capacity}u);
+    *count = min(*count + 1u, maximum);
   }
+  fn retainSample(selected:ptr<function,array<HistorySample,${capacity}>>,count:ptr<function,u32>,s:HistorySample){retainSampleWithLimit(selected,count,s,${capacity}u);}
+  fn retainFreshSample(selected:ptr<function,array<HistorySample,${capacity}>>,count:ptr<function,u32>,s:HistorySample){retainSampleWithLimit(selected,count,s,${freshCapacity}u);}
   `;
 }

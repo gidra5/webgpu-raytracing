@@ -223,3 +223,96 @@ it('retains complete records deterministically with oldest, first, and uniform-p
     device.destroy();
   }
 });
+
+it('limits fresh growth to N while replacement preserves an inherited overfull population', async () => {
+  const adapter = await navigator.gpu.requestAdapter(),
+    device = await adapter!.requestDevice();
+  const capacity = 4,
+    nominal = 2,
+    initialCounts = [0, 3, 4],
+    size = initialCounts.length * capacity * LOGICAL_SAMPLE_BYTES;
+  const output = device.createBuffer({
+    size,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+  });
+  const read = device.createBuffer({
+    size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const priority = (birth: number) => birth * 7919;
+  const rank = (birth: number) => {
+    let x =
+      (priority(birth) ^ (Math.imul(birth, 747796405) + 2891336453)) >>> 0;
+    x = Math.imul(x ^ (x >>> 16), 2246822519) >>> 0;
+    x = Math.imul(x ^ (x >>> 13), 3266489917) >>> 0;
+    return (x ^ (x >>> 16)) >>> 0;
+  };
+  device.pushErrorScope('validation');
+  try {
+    for (const policy of [
+      SampleRetention.KeepFirst,
+      SampleRetention.ReplaceOldest,
+      SampleRetention.UniformReservoir,
+    ]) {
+      const module = device.createShaderModule({
+        code: /*wgsl*/ `
+        ${structs}${sampleHistoryTypes(1, capacity)}${sampleRetentionWGSL(capacity, policy, nominal)}
+        @group(0) @binding(0) var<storage,read_write> output:array<HistorySample>;
+        fn observation(birth:u32)->HistorySample{return HistorySample(vec3f(f32(birth),2,3),7u,vec3f(f32(birth),1,2),3u,birth,birth*7919u,1,1u);}
+        @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3u){
+          let inherited=array<u32,3>(0u,3u,4u);var selected:array<HistorySample,${capacity}>;var count=0u;
+          for(var i=0u;i<inherited[id.x];i++){retainSample(&selected,&count,observation(10u+i));}
+          for(var i=100u;i<110u;i++){retainFreshSample(&selected,&count,observation(i));}
+          for(var i=0u;i<${capacity}u;i++){output[id.x*${capacity}u+i]=selected[i];}
+        }
+      `,
+      });
+      const pipeline = await device.createComputePipelineAsync({
+        layout: 'auto',
+        compute: { module, entryPoint: 'main' },
+      });
+      const group = device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: output } }],
+      });
+      const encoder = device.createCommandEncoder(),
+        pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(3);
+      pass.end();
+      encoder.copyBufferToBuffer(output, read);
+      device.queue.submit([encoder.finish()]);
+      await read.mapAsync(GPUMapMode.READ);
+      const words = new Uint32Array(read.getMappedRange());
+      for (let row = 0; row < initialCounts.length; row++) {
+        const compare = (a: number, b: number) =>
+          policy === SampleRetention.KeepFirst
+            ? a - b
+            : policy === SampleRetention.ReplaceOldest
+              ? b - a
+              : rank(a) - rank(b) || a - b;
+        let expected = Array.from(
+          { length: initialCounts[row] },
+          (_, i) => 10 + i
+        ).sort(compare);
+        for (let birth = 100; birth < 110; birth++)
+          expected = [...expected, birth]
+            .sort(compare)
+            .slice(0, Math.max(expected.length, nominal));
+        const births = Array.from(
+          { length: capacity },
+          (_, i) => words[(row * capacity + i) * 12 + 8]
+        ).filter(Boolean);
+        expect(births).toEqual(expected);
+        expect(births.length).toBe(Math.max(initialCounts[row], nominal));
+      }
+      read.unmap();
+    }
+    expect(await device.popErrorScope()).toBeNull();
+  } finally {
+    output.destroy();
+    read.destroy();
+    device.destroy();
+  }
+});

@@ -44,19 +44,17 @@ it('applies multiview drafts without resetting sampling and fits a narrow panel'
     input.value = '64';
     input.dispatchEvent(new Event('change', { bubbles: true }));
     expect(state.store.multiview.depthResolution).toBe(128);
-    const grace = [
-      ...host.querySelectorAll<HTMLInputElement>('label input'),
-    ].find((e) =>
-      e.parentElement?.textContent?.includes('Reprojection capacity multiplier')
-    )!;
-    grace.value = '1';
-    grace.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(state.store.multiview.reprojectionCapacityScale).toBe(2);
+    expect(host.textContent).not.toContain('Reprojection capacity multiplier');
+    expect(host.textContent).not.toContain('Linear depth range');
+    state.setSettings({
+      multiview: { reprojectionCapacityScale: 3, linearRange: 6.5 },
+    });
     [...host.querySelectorAll('button')]
       .find((e) => e.textContent === 'Apply cache layout')!
       .click();
     expect(state.store.multiview.depthResolution).toBe(64);
-    expect(state.store.multiview.reprojectionCapacityScale).toBe(1);
+    expect(state.store.multiview.reprojectionCapacityScale).toBe(3);
+    expect(state.store.multiview.linearRange).toBe(6.5);
     expect(state.runtime.historyRevision).toBe(revision);
     const forward = host.querySelectorAll('details')[1];
     forward.open = false;
@@ -71,6 +69,8 @@ it('applies multiview drafts without resetting sampling and fits a narrow panel'
       .find((e) => e.textContent === 'Apply cache layout')!
       .click();
     expect(state.store.multiview.depthResolution).toBe(128);
+    expect(state.store.multiview.reprojectionCapacityScale).toBe(3);
+    expect(state.store.multiview.linearRange).toBe(6.5);
     expect(document.pointerLockElement).toBeNull();
   } finally {
     dispose();
@@ -344,8 +344,17 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     for (const name of [
       'Camera-ray depth peels',
       'Base retained samples per cell (N)',
-    ])
+      'Reprojection capacity multiplier',
+      'Linear depth range b (world units)',
+    ]) {
       expect(input(name).closest('[role="tabpanel"]')?.id).toBe('panel-Render');
+      expect(disclosure('Reprojection').contains(input(name))).toBe(true);
+      expect(disclosure('Multiview cache').contains(input(name))).toBe(false);
+    }
+    edit('Reprojection capacity multiplier', '3');
+    edit('Linear depth range b (world units)', '6.5');
+    expect(appState.store.multiview.reprojectionCapacityScale).toBe(3);
+    expect(appState.store.multiview.linearRange).toBe(6.5);
     edit('Samples per frame', '3');
     expect(appState.store.gi.samplesPerBounce).toBe(3);
     expect(
@@ -396,6 +405,12 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       );
       expect(appState.store.gBuffer.policy).toBe(
         defaultSettings.gBuffer.policy
+      );
+      expect(appState.store.multiview.reprojectionCapacityScale).toBe(
+        defaultSettings.multiview.reprojectionCapacityScale
+      );
+      expect(appState.store.multiview.linearRange).toBe(
+        defaultSettings.multiview.linearRange
       );
       edit('Base retained samples per cell (N)', '16');
       expect(appState.store.gBuffer.samples).toBe(

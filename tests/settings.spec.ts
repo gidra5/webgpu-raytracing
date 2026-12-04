@@ -20,6 +20,26 @@ import {
   validateCameraProjection,
 } from '../src/store';
 describe('settings changes', () => {
+  it('validates rescue-plane controls and resets their layout history', () => {
+    const state = createAppState();
+    try {
+      state.setRuntime('counter', 12);
+      state.setSettings({
+        reprojection: {
+          secondaryPlanes: true,
+          secondaryDepthResolution: 127.5,
+        },
+      });
+      expect(state.store.reprojection.secondaryDepthResolution).toBe(128);
+      expect(state.runtime.counter).toBe(0);
+      expect(() =>
+        state.setSettings({ reprojection: { secondaryPlanes: 1 as any } })
+      ).toThrow('secondary');
+      expect(state.store.reprojection.secondaryPlanes).toBe(true);
+    } finally {
+      state.disposeState();
+    }
+  });
   it('validates reconstruction choices and keeps retained samples when switching filters', () => {
     const state = createAppState();
     try {

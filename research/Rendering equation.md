@@ -83,9 +83,13 @@ The $\Omega$ here basically defines all the points that contribute radiance, but
 1. Direction $\omega \in S^2$ of where we look, until the next surface
 2. Point $x' \in A$ on some surface that is visible from current point, where we want to look
 
-These have different jacobian terms. The first one, depending on choice of coordinate, has cosine terms, while second one additionally has distance terms and visibility terms.
-
+These have different jacobian terms. The first one only has cosine term:
+$$L_{surf}\left(x\right)=L_{e}+\sigma_{r}\intop\nolimits_{S^2}p_{surf}(x, \omega)L(x_{hit},\omega)\mathrm{d}\omega$$
+, while second one additionally has distance terms and visibility terms.
+$$L_{surf}\left(x\right)=L_{e}+\sigma_{r}\intop\nolimits_{S^2}p_{surf}(y\to x)L(y,\omega)G(x,y)V(x,y)\mathrm{d}y$$
+$$ G(x,y)= \frac{|\cos\theta_x\cos\theta_y|} {\|x-y\|^2}. $$
 First one is best suited to diffuse terms, second one for zero measure objects sampling
+
 ## Path integral
 We may further collapse recursive integral form above into a [path integral](https://graphics.stanford.edu/papers/veach_thesis/thesis.pdf):
 $$
@@ -1806,7 +1810,60 @@ https://users.cg.tuwien.ac.at/zsolnai/wp/wp-content/uploads/2014/12/ssss.pdf
 https://eugenedeon.com/pdfs/zv2020.pdf
 
 # Visibility
-https://chatgpt.com/c/6b12ce2a-cc40-83ed-9b61-bb1d29b1b900
+
+When we talked about RTE, and specifically Rendering equation part of it, we needed to integrate over incoming light. That was possible to express either as choosing a direction where it comes from, or a point on another surface that is visible from the current one.
+This means that visibility function between two points $V(x,y)$ is essential for rendering equation and basically encapsulates most of the computational work in complex scenes, as intersection starts to dominate the ray tracing. This function has the expected property of reciprocity:
+$$V(x,y)=V(y,x)$$
+We can reformulate visibility through an occlusion function $V(x, \omega, d)$, that computes how far is the first hit for the point $x$ in the direction $w$: 
+$$v(x,\omega, d)=\begin{cases}
+    1 & \text{if } x+t_{hit} \omega <d \\
+    0 & \text{otherwise}
+\end{cases} $$
+It essentially simply replaces second point with a direction and a distance to it.
+The soft visibility function arises when we marginalize over directions, spatial neighborhoods, uncertain geometry or other information:
+Ambient occlusion is marginalization over directions at the infinite distance.
+
+ $$v(d)=\mathbb E[V(d)] =P(D>d)=1-F_D(d). $$
+Let the first intersection distance be
+
+ $$D(x,\omega)=\inf\{t>0:x+t\omega\in\mathcal S\}. $$
+
+Then
+
+ $$\boxed{ V(x,\omega,d)= \begin{cases} 1,&d<D(x,\omega),\\ 0,&d\geq D(x,\omega). \end{cases} } $$
+ Since
+
+$$ V(x,y)=V(x,m)V(m,y), $$
+Since visibility is a step function,
+
+$$\boxed{ D(x,\omega)=\int_0^\infty V(x,\omega,d)\,dd. } $$
+
+Then two points are visible when distance between them agrees with occlusion function:
+$$v(x,\omega)=v(y,-\omega)=||x-y||$$
+Whats interesting is that we can factorize it in terms of subsets of scene. Suppose the scene consists of objects
+$$ \mathcal S=\bigcup_{i=1}^N\mathcal S_i. $$
+Define the first-intersection distance considering only object $i$: 
+$$D_i(x,\omega)= \inf\{t>0:x+t\omega\in\mathcal S_i\}. $$Then the actual first-intersection distance is
+$$\boxed{ D(x,\omega)=\min_i D_i(x,\omega). } $$
+Consequently, visibility factorizes multiplicatively:
+$$v(x,\omega, d)=\prod_i v_i(x,\omega, d)$$
+This means we can precompute these functions for subsets of the scene and compose them hierarchically.
+We can marginalize over directional part and retain "elevation" relative to the surface normal as input. Since it is part of the surface radiance integral, keeping the cosine term as input is useful as we already should have it available.
+we can marginalize over the remaining cosine term and get ambient occlusion at infinity.
+
+### **3. Non-exponential radiative transfer**
+
+There is a paper remarkably close to what we are discussing:
+
+[**A Radiative Transfer Framework for Non-Exponential Media**](https://benedikt-bitterli.me/nec/?utm_source=chatgpt.com) — Bitterli et al., SIGGRAPH Asia 2018.
+
+The authors explicitly start with binary visibility in realizations of random geometry and derive continuous transmittance by ensemble averaging:
+
+\[ T(x,y)=\mathbb E_{\mathcal S}[V_{\mathcal S}(x,y)]. \]
+
+They investigate correlated obstacles, parametric free-flight distributions, reciprocity and bidirectional transport.
+
+DOI+1
 [12/4/2026 5:25 PM] Roman Храновський: General occlusion function is v(x,w,d)={d<D}, where d is any hit distance, its marginals, extinction coeff  
 [12/4/2026 5:26 PM] Roman Храновський in reply to Roman Храновський:  
 > ‎⁨General occlusion function is v(x,w,d)={d<D},...  

@@ -391,6 +391,8 @@ export const defaultSettings = {
   sunDirection: [1, 1, 1] as number[],
   reprojection: {
     enabled: true,
+    secondaryPlanes: false,
+    secondaryDepthResolution: 128,
     visibilityCheck: false,
     searchRadius: 1,
     pointAccuracy: 1e-4,
@@ -502,6 +504,18 @@ export function usesTransportHistory(settings: RendererSettings) {
 export function usesLegacyGI(settings: RendererSettings) {
   return settings.gi.enabled && !usesTransportHistory(settings);
 }
+/** Ordinary viewport history separates inherited capacity from fresh N.
+ * GI/transport retain their existing workset layouts; multiview owns its grace.
+ */
+export function viewportSampleCapacity(settings: RendererSettings) {
+  return settings.reprojection.enabled &&
+    settings.shadingModel === ShadingModel.Diffuse &&
+    !settings.multiview.enabled &&
+    !usesLegacyGI(settings) &&
+    !usesTransportHistory(settings)
+    ? settings.gBuffer.samples * settings.multiview.reprojectionCapacityScale
+    : settings.gBuffer.samples;
+}
 export type SettingsPatch = {
   [K in keyof RendererSettings]?: RendererSettings[K] extends object
     ? Partial<RendererSettings[K]>
@@ -585,6 +599,7 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'camera.runSpeed': [1, 100],
   'reprojection.pointAccuracy': [1e-8, 1],
   'reprojection.searchRadius': [0, 4],
+  'reprojection.secondaryDepthResolution': [4, 4096, true],
   'gBuffer.layers': [1, 16, true],
   'gBuffer.samples': [1, 64, true],
   'gi.layerProbability': [0, 1],
@@ -636,6 +651,11 @@ export function normalizeSettings(
     }
   }
   validateMultiview(next.multiview);
+  if (
+    typeof next.reprojection.secondaryPlanes !== 'boolean' ||
+    typeof next.reprojection.secondaryDepthResolution !== 'number'
+  )
+    throw Error('Invalid secondary rescue plane setting');
   if (typeof next.debugCacheStatistics !== 'boolean')
     throw Error('Cache statistics must be enabled or disabled.');
   if (typeof next.camera.apertureTexture !== 'string')

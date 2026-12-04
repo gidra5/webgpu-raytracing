@@ -391,3 +391,114 @@ remaining cases. A failed preview prevents its source run. `CITY_OUTPUT` and
 `CITY_TIMEOUT_MS` select the report directory and per-case timeout. Scene IDs
 may be passed after `--`. This is loading/correctness triage at 160×90 and four
 frames, not a city throughput benchmark or a memory-residency guarantee.
+
+### Secondary-rescue resolution and capacity sweep (2026-12-05)
+
+This measures the focused GPU secondary-rescue path, with the CPU six-view
+cache disabled. `npm run benchmark:rescue` repeats the cube-in-a-corner fixture
+from `tests/support/secondaryScene.ts`. The machine used an RTX 3070 (8 GiB),
+Chrome headless, high-performance adapter selection and highest exposed limits.
+Another GPU workload was paused before the accepted measurements; the initial
+contended run is preserved separately and excluded from these tables.
+
+Each resolution creates a fresh browser context and device. Four peels,
+Keep-first, FAST/seed 42, perspective 60°, near/far .01/1000, no GI,
+reconstruction, filling, bloom or motion blur. One p=1 frame populates N
+observations per pixel/layer, then p=0 remains strict. After 12 warmups, measure
+64 stationary frames and a full 360-step orbit at 1°/frame. This corresponds to
+a six-second orbit at 60 FPS, not achieved rendering performance. The scene
+uses constant emission to isolate cache geometry, ownership and data movement;
+these are not city or path-tracing throughput measurements.
+
+Timings surround `renderFrame` and include GPU completion. Explicit inspection
+and validation happen outside those intervals. These are single sweeps, not
+three-run performance acceptance results. GPU validation compares exact frozen
+position/triangle/oriented-instance/birth keys, counts occurrences and checks
+radiance bits at 30° checkpoints and the final pose. It detects losses,
+duplicates, unknown records and changed radiance without reading sample
+payloads to JavaScript. The diagnostic is separately tested with deliberately
+lost, cloned, moved and modified records.
+
+Allocation is tracked logical renderer memory before validator allocation,
+not physical residency. Validation scratch stays resident during measurement:
+0.75/3/12/48/192 MiB for the five N=2 resolutions below. It is separate from the
+reported renderer memory and released afterward.
+
+Base settings: N=2, grace=2, D=1024, linear range b=1. Memory is MiB; time is ms.
+
+| Render size | Initial records | Stationary median | Moving median / p95 | Allocated MiB | Original keys lost | Peak extra references |
+| ----------- | --------------: | ----------------: | ------------------: | ------------: | -----------------: | --------------------: |
+| 32×32       |           8,192 |              13.4 |         13.9 / 15.3 |         228.6 |                  0 |                     0 |
+| 64×64       |          32,768 |              24.9 |         24.2 / 26.3 |         452.1 |                  0 |                     0 |
+| 128×128     |         131,072 |              43.5 |         43.5 / 45.1 |         907.8 |                  0 |                     0 |
+| 256×256     |         524,288 |              82.0 |         80.6 / 84.6 |       1,853.9 |                  0 |                     5 |
+| 512×512     |       2,097,152 |             161.4 |       167.9 / 176.6 |       3,885.3 |                  0 |                    36 |
+
+All base cases recover the initial total visible contribution and have zero
+empty pixel/layer locations at the final pose. **256 and 512 fail unique
+ownership during the orbit** despite losing no originals. Do not describe
+these as fully passing reprojection tests. No changed radiance, unknown keys,
+GPU validation error or device loss was observed in accepted runs.
+
+Tighter settings, same motion/population protocol. Retention includes surface
+and background observations; surface retention is also reported for loss cases.
+
+| Size |   N |    D |   b | Grace | Moving median |     MiB | Original keys retained after orbit |
+| ---- | --: | ---: | --: | ----: | ------------: | ------: | ---------------------------------: |
+| 128² |   1 | 1024 |   1 |     2 |          27.9 |   496.3 |                               100% |
+| 512² |   1 | 1024 |   1 |     2 |         101.2 | 2,113.3 |                               100% |
+| 128² |   1 |  128 |   1 |     2 |           8.5 |    80.2 |                               100% |
+| 512² |   1 |  128 |   1 |     2 |          23.9 |   448.8 |                               100% |
+| 128² |   1 |  128 |  .1 |     2 |           8.4 |    80.2 |                               100% |
+| 512² |   1 |  128 |  .1 |     2 |          23.5 |   448.8 |                               100% |
+| 128² |   1 |  128 |  .1 |     1 |           8.2 |    49.9 |                               100% |
+| 512² |   1 |  128 |  .1 |     1 |          19.4 |   264.6 |                               100% |
+| 128² |   1 |   32 |  .1 |     1 |           5.9 |    24.1 |                               100% |
+| 512² |   1 |   32 |  .1 |     1 |          11.4 |   161.5 |        27.96% (56.12% of surfaces) |
+| 128² |   1 |   16 | .01 |     1 |           5.7 |    19.8 |        53.15% (69.05% of surfaces) |
+| 512² |   1 |   16 | .01 |     1 |          10.2 |   144.3 |        14.97% (35.81% of surfaces) |
+
+N=1 also exposes a presentation coverage problem independently of loss: the
+loss-free 128² runs finish with one empty pixel/layer location, and the loss-free
+512² runs with 41, despite unchanged total visible sample count. Samples have
+been redistributed to other pixel locations. Full per-layer counts are recorded
+by the v2 benchmark; equal sums alone are no longer a passing coverage criterion.
+This needs exact pixel-assignment diagnosis separately from pool exhaustion.
+The D128/b.1 repeat with grace 2 measured 23.2 ms at 512² (versus 23.5 ms in the
+first sweep) and reproduced the same 41 holes. The split across layers 0–3 is
+8/17/7/9 empty locations, with matching numbers of overfilled pixels. Grace 1
+reproduces that same split; it changes memory and timing, not this coverage
+failure. The single hole at 128² is in layer 2; its primary image remains full.
+
+The scaling mechanisms are visible in the layout and dispatches:
+
+- Primary history grows as W×H×L×N×G. Auxiliary storage reserves
+  2(W+H)×D×L×N×G slots, in **two dense 40-byte banks**, plus bitsets,
+  geometry textures and dense worklist scratch. The GPU kernels repeatedly scan
+  and clear this reservation, even when most slots are empty and p=0.
+- At 512²/D1024/N2/G2, the multiview category alone is 3,557 MiB; viewport
+  history is 288 MiB. Similar stationary/moving times show that avoiding CPU
+  readbacks did not eliminate the dense per-frame work.
+- For a square target R, auxiliary capacity / initial population = 4DG/R.
+  Thus D=32/G1 can hold one complete initial population at 128², but only a
+  quarter at 512². During an orbit, most old samples can need rescue at once;
+  the finite pool really exhausts. These losses include finite surfaces, not
+  only background. A zero last-frame drop counter does not undo earlier loss.
+- Lowering b from 1 to .1 at fixed D128 changed neither retention nor the
+  measured memory meaningfully. The D16/b.01 failures change two parameters;
+  they do not establish b alone as a cause.
+
+Follow-up: fix unique ownership and same-pose pixel redistribution; then
+separate payload reservation from geometric grid dimensions and make worklists
+operate on occupied observations/cells. Preserve explicit capacity failures and
+strict p=0. No production renderer optimizations were made for this sweep.
+
+Reproduce with `npm run benchmark:rescue`. Override `RESCUE_SIZES` (comma-separated
+actual square render sizes), `RESCUE_SAMPLES`, `RESCUE_DEPTH`, `RESCUE_LINEAR`,
+`RESCUE_GRACE`, `RESCUE_STEPS`, `RESCUE_STATIONARY`, and `RESCUE_OUTPUT`.
+Default output is `.cache/rescue-resolution/results.json`; tighter results are
+in `.cache/rescue-n1`, `rescue-d128`, `rescue-b01`, `rescue-tight`, and
+`rescue-extreme`; the grace-one control and per-layer repeat are in
+`rescue-g1` and `rescue-coverage`. v2 additionally reports per-layer coverage and separate
+retention/ownership/coverage gates. A failed quality gate exits nonzero, even
+when the performance samples completed successfully.

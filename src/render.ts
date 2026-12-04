@@ -26,6 +26,7 @@ import {
   SampleRetention,
   usesTransportHistory,
   usesLegacyGI,
+  viewportSampleCapacity,
   usesSampleField,
   validateCameraProjection,
   TransportCoverage,
@@ -37,6 +38,7 @@ import {
   createSignal,
   createRoot,
   onCleanup,
+  untrack,
 } from 'solid-js';
 import rng from './shaders/rng';
 import { samplingModule } from './shaders/sampling';
@@ -68,6 +70,7 @@ import reproject from './shaders/reprojection';
 import pathtracing from './shaders/pathtracing';
 import {
   sampleHistoryLayout,
+  copyHistoryCapacity,
   sampleHistoryTypes,
   validateSampleHistoryAllocation,
   guideTileCount,
@@ -76,6 +79,11 @@ import {
   unpackHistoryReadback,
 } from './shaders/sampleHistory';
 import sampleResolve from './shaders/sampleResolve';
+import {
+  createSecondaryCache,
+  secondaryCacheActive,
+  validateSecondaryAllocation,
+} from './secondaryCache';
 import {
   emaShader,
   anchorShader,
@@ -228,13 +236,14 @@ function validateFrameSize(
     width,
     height,
     settings.gBuffer.layers,
-    settings.gBuffer.samples,
+    viewportSampleCapacity(settings),
     gpu.device.limits,
     usesTransportHistory(settings),
     usesLegacyGI(settings) ? settings.gi : undefined,
     settings.camera.circleOfConfusion > 0,
     settings.gBuffer.policy === SampleRetention.UniformReservoir
   );
+  validateSecondaryAllocation(settings, width, height, gpu.device.limits);
   if (
     settings.reconstruction !== ReconstructionFilter.None ||
     settings.reconstructionOptions.fillHoles ||
@@ -338,11 +347,8 @@ function createFramePipeline(
     imageTexture: GPUTexture;
     historyBuffer: GPUBuffer;
   };
+  let previousHistoryLayout: ReturnType<typeof sampleHistoryLayout> | undefined;
   const geometryData = createMemo<GeometryData[]>((prev) => {
-    if (prev) {
-      for (const data of prev)
-        for (const resource of Object.values(data)) resource.destroy();
-    }
     const width = runtime.view[0];
     const height = runtime.view[1];
     const depthOrArrayLayers = store.gBuffer.layers;
@@ -353,7 +359,7 @@ function createFramePipeline(
     };
     const layout = sampleHistoryLayout(
       width * height * depthOrArrayLayers,
-      store.gBuffer.samples,
+      viewportSampleCapacity(store),
       usesTransportHistory(store),
       guideTileCount(width, height, depthOrArrayLayers),
       usesLegacyGI(store) ? store.gi : undefined,
@@ -370,7 +376,7 @@ function createFramePipeline(
       true,
       layout.reservoir
     );
-    return Array.from({ length: 2 }, (_, index) => ({
+    const next = Array.from({ length: 2 }, (_, index) => ({
       imageTexture: gpu.tagResource(
         createTexture(options, {
           label: 'Frame radiance ' + index,
@@ -389,6 +395,34 @@ function createFramePipeline(
         allocationLayout
       ),
     }));
+    if (
+      prev &&
+      previousHistoryLayout &&
+      untrack(() => runtime.counter) > 0 &&
+      !layout.transport &&
+      !layout.gi &&
+      !previousHistoryLayout.transport &&
+      !previousHistoryLayout.gi &&
+      previousHistoryLayout.pixels === layout.pixels &&
+      previousHistoryLayout.lens === layout.lens &&
+      previousHistoryLayout.reservoir === layout.reservoir
+    ) {
+      const encoder = device.createCommandEncoder();
+      copyHistoryCapacity(
+        device,
+        encoder,
+        prev.map((d) => d.historyBuffer),
+        next.map((d) => d.historyBuffer),
+        previousHistoryLayout,
+        layout
+      );
+      device.queue.submit([encoder.finish()]);
+    }
+    previousHistoryLayout = layout;
+    if (prev)
+      for (const data of prev)
+        for (const resource of Object.values(data)) resource.destroy();
+    return next;
   });
   const diffuseActive = () =>
     store.shadingModel === ShadingModel.Diffuse &&
@@ -550,7 +584,7 @@ function createFramePipeline(
   const historyLayout = () =>
     sampleHistoryLayout(
       runtime.view[0] * runtime.view[1] * store.gBuffer.layers,
-      store.gBuffer.samples,
+      viewportSampleCapacity(store),
       usesTransportHistory(store),
       guideTileCount(runtime.view[0], runtime.view[1], store.gBuffer.layers),
       usesLegacyGI(store) ? store.gi : undefined,
@@ -560,7 +594,7 @@ function createFramePipeline(
   const historyTypes = (readOnly = false) =>
     sampleHistoryTypes(
       historyLayout().pixels,
-      store.gBuffer.samples,
+      viewportSampleCapacity(store),
       usesTransportHistory(store),
       historyLayout().guides,
       usesLegacyGI(store) ? store.gi : undefined,
@@ -616,6 +650,13 @@ function createFramePipeline(
     normalsBuffer,
     uvsBuffer,
   } = sceneGPU;
+  const secondaryCache = createSecondaryCache(
+    gpu,
+    state,
+    sceneGPU,
+    viewInvBuffer
+  );
+  const secondaryEnabled = () => secondaryCacheActive(store);
   const postprocessInput = () => {
     const reconstruction = reconstructionData();
     return {
@@ -930,7 +971,7 @@ function createFramePipeline(
           return normalize(transpose(mat3x3f(m.inverseWorld[0].xyz,m.inverseWorld[1].xyz,m.inverseWorld[2].xyz))*n)*0.5+0.5;
         } else if ${store.blitView == BlitView.HistorySamples} {
           let count=textureLoad(imageTexture,upos,layer).w;
-          return vec3f(count / ${store.gBuffer.samples}.0);
+          return vec3f(count / ${viewportSampleCapacity(store)}.0);
         } else if ${store.blitView == BlitView.SampleVariance} {
           var count=0.0;var mean=0.0;var m2=0.0;
           for(var j=0u;j<SAMPLE_CAPACITY;j++){let sample=loadCurrentSample((idx+layer*viewport.x*viewport.y)*SAMPLE_CAPACITY+j);if sample.birth==0u{continue;}let luminance=dot(sample.contribution*sample.weight,vec3f(0.2126,0.7152,0.0722));count+=1.0;let delta=luminance-mean;mean+=delta/count;m2+=delta*(luminance-mean);}
@@ -1265,6 +1306,7 @@ function createFramePipeline(
           ].join('\n')
         : ''
     }
+    ${secondaryCache.shader(x)}
     ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
     ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', previousViewInvBuffer)}
     ${projectionBindings(x)}
@@ -1304,7 +1346,7 @@ function createFramePipeline(
     ${reproject(store)}
     ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
     ${utils}
-    ${!usesTransportHistory(store) ? sampleResolve(store, cacheEnabled()) : transportResolve(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
+    ${!usesTransportHistory(store) ? sampleResolve(store, cacheEnabled(), secondaryEnabled()) : transportResolve(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
     ${usesLegacyGI(store) ? giAccumulation(store, cacheEnabled()) : ''}
   `;
   const computePipeline = reactiveComputePipeline({
@@ -1890,6 +1932,7 @@ function createFramePipeline(
     // directly from the previous pixel arrays, including when GI is enabled.
     const layout = historyLayout();
     if (sharedCache) multiview.encodeBegin(encoder, dispatchMultiview);
+    if (secondaryEnabled()) secondaryCache.begin(encoder, dispatchMultiview);
     if (usesLegacyGI(store)) {
       encoder.clearBuffer(
         geometryBuffer(),
@@ -2153,6 +2196,7 @@ function createFramePipeline(
     }
     await finishStage('path tracing');
     if (disposed || !gpu.isCurrent) return;
+    if (secondaryEnabled()) secondaryCache.end(encoder, dispatchMultiview);
     if (sharedCache) {
       multiview.encodeCompose(encoder, dispatchMultiview);
       multiview.encodeExport(encoder, dispatchMultiview);
@@ -2301,6 +2345,7 @@ function createFramePipeline(
     });
     if (sharedCache)
       await gpu.profiling.async('cache.finish', () => multiview.finish());
+    if (secondaryEnabled()) secondaryCache.finish();
     setRenderJSTime(performance.now() - now);
     setPrevView(view);
     lastHistory = submittedHistory;
@@ -2339,6 +2384,8 @@ function createFramePipeline(
     inspectCache: (view = 0, plane = 0, layer = 0, x = 0, y = 0) =>
       multiview.inspect(view, plane, layer, x, y),
     cacheSnapshot: () => multiview.snapshot,
+    inspectSecondary: () => secondaryCache.inspect(),
+    inspectSecondaryMetrics: () => secondaryCache.metrics(),
     invalidateCache: () => {
       bloomInvalid = true;
       multiview.invalidate();
@@ -2506,7 +2553,7 @@ function createFramePipeline(
         throw new Error('Sample coordinates are outside the history buffer.');
       const capacity = cacheEnabled()
         ? multiview.inspect(0, 0, layer, x, y).capacity
-        : store.gBuffer.samples;
+        : viewportSampleCapacity(store);
       const samples: RetainedSample[] = [];
       if (cacheEnabled()) {
         for (const s of multiview.inspect(0, 0, layer, x, y).samples)
@@ -2837,6 +2884,10 @@ export async function createRenderer(
           y?: number
         ) => ReturnType<ReturnType<typeof createMultiviewResources>['inspect']>;
         cacheSnapshot: () => CacheSnapshot | undefined;
+        inspectSecondary: ReturnType<typeof createSecondaryCache>['inspect'];
+        inspectSecondaryMetrics: ReturnType<
+          typeof createSecondaryCache
+        >['metrics'];
         invalidateCache: () => void;
         inspectSamples: (
           x: number,
@@ -3045,6 +3096,10 @@ export async function createRenderer(
     inspectCache: (view = 0, plane = 0, layer = 0, x = 0, y = 0) =>
       schedule(async () => active?.inspectCache(view, plane, layer, x, y)),
     cacheSnapshot: () => schedule(async () => active?.cacheSnapshot()),
+    inspectSecondary: () =>
+      schedule(async () => active?.inspectSecondary() ?? []),
+    inspectSecondaryMetrics: () =>
+      schedule(async () => active?.inspectSecondaryMetrics() ?? null),
     inspectSamples: (x: number, y: number, layer = 0) =>
       schedule(async () => {
         if (!active) throw new Error('Load a scene before inspecting samples.');

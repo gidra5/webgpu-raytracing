@@ -8,20 +8,17 @@ js blocks rendering, ui becomes unresponsive during scene load
 
 node electron webgpu rt
 
-we can cache mutual visibility between surfaces, not just points. Suppose we traced a ray in particular direction and hot a triangle i. We can compute how much the triangle takes on the hemisphere and assing its footprint the visibility based on a single sample
-keep set of mutual visible samples inside each sample. checking mutual visibility should be cheap if i remember correctly.
-
 ssrt
 
 Make sample storage soft capped - we generate up to n samples, but allow additional m, so that we can smoothly move camera without discarding overflowing samples. Ideally total is proportional to Jacobian determinant aka area of the surface under the pixel
 
-Random tournament selection for importance sampling
+Random tournament selection for importance sampling. kindof like resampling importance sampling?
 
 what do these do
 walkDepth: 1,
 referencesPerPath: 1,
 
-motion blur bloom, gi tonemapping
+gi tonemapping
 
 smarter retention policy - keep the most converged. merge others in some way. Maybe do the thing reservoir sampling does with picking representative
 
@@ -66,7 +63,14 @@ We might also consider actual rasterization for generating the caches. Each cell
 
 tracking radiance space and time derivatives and second derivatives. deriving distributional derivatives from scene changes
 
-we added grace capacity to cache so that we dont drop as much samples. But maybe extending cell's spatial ownership can also help to lessen this grace capacity requirement. because it might be that due to reprojection errors we assign samples to the wrong cell causing crowding. with spatial grace neighboring cells could take these samples instead of discarding, if they are close enough. allowing half of the pixel size spatial grace will basically double cover the frame, giving each sample two options for reprojection.
+Next lets integrate these secondary planes with GI bounces. If i remember correctly, we are not just caching primary hit samples, but also secondary hits in the primary plane. Besides that we also sample them for GI accumulation and stuff. Lets allow secondary planes to participate in this process as well.
+Finally lets replicate that with secondary views.
+depth layers of primary view. rasterize primary plane geometry.
+
+dont hide Viewport observations and sample retention under inner collasible
+
+how exactly we currently implemented layer separation.
+some worklists are still allocated it seems even when old cpu multiview is not enabled?
 
 firefly rejection
 
@@ -77,6 +81,8 @@ motion blur approximation works, but not the sampled one. on a static scene ther
 Ray time. Instead of generating whole scenes at specific time, we store time corresponding to the ray in it, and as we traverse the bvh interpolate the instances
 Flight time? 
 
+NEE for lights. And stokes theorem that allows to sample around the edge?
+
 TLAS and BLAS?
 
 We can also importance sample different scene times by picking corresponding time and object and tracing the ray to it at that time. Or rather NEE it 
@@ -84,13 +90,3 @@ Rasterize geometry and use that as primary hits and stuff
 
 Visibility probes. Generate small depth cubemaps at predefined points and use them as visibility hints
 Cache visible objects, triangles, points and sample them
-
-Lets focus on fixing a specific case. Reprojection errors related to extreme angles are most visible with reconstructions disabled, keep first policy and enough layers to represent the scene (4-8). 
-With this setup, ideally every point should have a cell to occupy. But since we use static limited capacity and cant scale it to account for extreme angles, as we orbit the model (a cube in the corner), the samples on such surfaces effectively get evicted forcefully. The secondary planes are intended specifically as "rescue cells" for such samples, that will preserve them, allowing to maintain roughly constant sample density across surfaces as we orbit and surfaces appear and disappear at extreme angles.
-Thats our core case we currently will fix, this requires us to only add secondary planes to our current reprojection flow. As we will probably need separate raster passes anyway, we can only do them for these new planes, and migrate primary plane to raster pipeline later.
-So pipeline adjustments roughly look like this:
-1. Add new passes to render secondary planes geometry data
-2. integrate to reprojection pipeline as alternative caches for the samples during gather.
-3. integrate to presentation pipeline so that it collects samples from secondary planes as well for the pixel color estimation.
-
-With this setup every point should have a cell to occupy, especially in cases like parallel movement or camera rotation, where there is no stretching or compressing of areas that are the causes of crowding within the cells. Currently as camera moves, most samples are gone and at 0.01 render prob rate the issues become very clear.

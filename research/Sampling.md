@@ -792,76 +792,43 @@ More concretely, biased estimators basically introduce an approximation at some 
 
 Standard rasterization based rendering can be considered a form of biased estimation. Then hybrid rendering is the accounting for the bias, which eventually gives us much better results.
 
-## Randomised debiasing
+## Russian roulette with a control variate
 Multi fidelity mc
 
-It is generally called **Russian roulette with a control variate**, or, more broadly, **randomized debiasing**. In statistics, the underlying weighting mechanism is known as the **Horvitz–Thompson estimator**.
+It is also sometimes called randomize debiasing. In statistics, the underlying weighting mechanism is known as the Horvitz–Thompson estimator.
 
-Suppose we have an expensive integrand \(f(x)\) and a cheap approximation \(g(x)\).
-
+Suppose we have an expensive integrand $f(x)$ and a cheap approximation $g(x)$.
 Define
-
-\[ \widehat f(x)=g(x)+\frac{B}{q(x)}(f(x)-g(x)), \]
-
-where
-
-\[ B\sim\operatorname{Bernoulli}(q(x)). \]
-
-Conditioned on \(x\),
-
-\[ \mathbb E_B[\widehat f(x)]=f(x), \]
-
-\[ \operatorname{Var}_B[\widehat f(x)] =\frac{1-q(x)}{q(x)}(f(x)-g(x))^2. \]
-
-Ordinary Russian roulette is simply the special case \(g(x)=0\).
-
-### Optimal acceptance probability
+$$\widehat f(x)=g(x)+\frac{B}{q(x)}(f(x)-g(x)), $$
+where $$B\sim\operatorname{Bernoulli}(q(x)). $$
+Conditioned on $x$
+ $$\mathbb E_B[\widehat f(x)]=f(x), $$
+ $$\operatorname{Var}_B[\widehat f(x)] =\frac{1-q(x)}{q(x)}(f(x)-g(x))^2. $$
+Ordinary Russian roulette is simply the special case $g(x)=0$.
 
 Suppose we want to minimize variance under a fixed computational budget.
 
 Let:
-
-- \(c(x)\) be the additional cost of evaluating \(f(x)\).
-    
-- \(r(x)=f(x)-g(x)\) be the approximation residual.
-    
-- \(C\) be the expected additional computational budget.
-    
+- $c(x)$ be the additional cost of evaluating $f(x)$.
+- $r(x)=f(x)-g(x)$ be the approximation residual.
+- $C$ be the expected additional computational budget.
 
 We obtain the constrained optimization problem
-
-\[ \min_q\int p(x)\frac{r(x)^2}{q(x)}\,dx \]
-
+$$ \min_q\int \frac{r(x)^2}{q(x)}\,dx $$
 subject to
-
-\[ \int p(x)q(x)c(x)\,dx=C. \]
-
+$$\int q(x)c(x)\,dx=C. $$
 Introducing a Lagrange multiplier:
-
-\[ \mathcal L(q)= \int p(x) \left[ \frac{r(x)^2}{q(x)} +\lambda q(x)c(x) \right]dx. \]
-
-Differentiating with respect to \(q(x)\):
-
-\[ -\frac{r(x)^2}{q(x)^2} +\lambda c(x)=0. \]
-
+$$\mathcal L(q)= \int \left[ \frac{r(x)^2}{q(x)} +\lambda q(x)c(x) \right]dx. $$
+Differentiating with respect to $q(x)$:
+$$-\frac{r(x)^2}{q(x)^2} +\lambda c(x)=0. $$
 Therefore,
-
-\[ \boxed{ q^*(x)=\min\left( 1,\frac{|f(x)-g(x)|}{\sqrt{\lambda c(x)}} \right) } \]
-
+$$\boxed{ q^*(x)=\min\left( 1,\frac{|f(x)-g(x)|}{\sqrt{\lambda c(x)}} \right) } $$
 The optimal acceptance probability is proportional to the **absolute approximation error divided by the square root of evaluation cost**.
 
-### When the residual is unknown
-
-Of course, evaluating the residual defeats the purpose of the method.
-
-Instead, given some cheaply available information \(z\), we estimate its conditional second moment:
-
-\[ m_2(z)=\mathbb E[(f-g)^2\mid z]. \]
-
+Of course, evaluating the residual defeats the purpose of the method. Instead, given some cheaply available information $z$, we estimate its conditional second moment:
+$$m_2(z)=\mathbb E[(f-g)^2\mid z]. $$
 The optimal rule becomes
-
-\[ \boxed{ q^*(z)=\min\left( 1,\sqrt{\frac{m_2(z)}{\lambda c(z)}} \right). } \]
-
+$$\boxed{ q^*(z)=\min\left( 1,\sqrt{\frac{m_2(z)}{\lambda c(z)}} \right). } $$
 In other words, acceptance should be proportional to the predicted RMSE of the approximation, not its mean error.
 
 This quantity can itself be learned progressively from accepted evaluations.

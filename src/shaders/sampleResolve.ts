@@ -2,18 +2,23 @@ import {
   ProjectionType,
   SampleRetention,
   usesLegacyGI,
+  viewportSampleCapacity,
   type RendererSettings,
 } from '../store';
 import { sampleRetentionWGSL } from './sampleHistory';
 import { GI_WORKGROUP_SIZE } from './giAccumulation';
 import { SamplingPass, SampleDimension } from '../sampling/types';
 /** Backward gather of immutable records, followed by sampling/reconstruction. */
-export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
-  ${sampleRetentionWGSL(settings.gBuffer.samples, settings.gBuffer.policy)}
+export default (
+  settings: RendererSettings,
+  multiview = false,
+  secondary = false
+) => /* wgsl */ `
+  ${sampleRetentionWGSL(viewportSampleCapacity(settings), settings.gBuffer.policy, settings.gBuffer.samples)}
 
   fn visibleSampleLayer(s: HistorySample, oldLayer: u32) -> u32 {
     // Static geometry and an unchanged camera cannot change visibility.
-    ${multiview ? '' : 'if frame.motion == 0u && s.birth <= counter { return oldLayer; }'}
+    ${multiview ? '' : `if frame.motion == 0u && s.birth <= counter && oldLayer < ${settings.gBuffer.layers}u { return oldLayer; }`}
     let background = s.objectIdx == MISS_OBJECT;
     let lens=${settings.camera.circleOfConfusion > 0 ? `s.lens*${settings.camera.circleOfConfusion}` : 'vec2f(0)'};
     var origin = (viewMatrix * vec4f(lens+jitter / viewportf, 0, 1)).xyz;
@@ -84,7 +89,9 @@ export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
   fn matchesLayerSurface(s:HistorySample,layerAnchor:ReprojectionAnchor)->bool {
     let anchor=layerAnchor.sample;
     if s.objectIdx!=anchor.objectIdx{return false;}
-    if anchor.objectIdx==MISS_OBJECT{return true;}
+    // A direction has no finite depth. Keep its originating camera peel as
+    // the owner instead of cloning one observation into every empty layer.
+    if anchor.objectIdx==MISS_OBJECT{return s.faceIdx==anchor.faceIdx;}
     if s.faceIdx==anchor.faceIdx{return s.frontFace==anchor.frontFace;}
     let normal=worldNormalForGeometry(Geometry(s.position,1.0,s.faceIdx,s.objectIdx))*select(-1.0,1.0,s.frontFace!=0u);
     let agreement=dot(normal,layerAnchor.normal);
@@ -111,7 +118,7 @@ export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
     layer = globalId.z;
     counter = frame.counter;
     let idx = pixel.x + pixel.y * viewport.x + layer * viewport.x * viewport.y;
-    var selected: array<HistorySample, ${settings.gBuffer.samples}>;
+    var selected: array<HistorySample, ${viewportSampleCapacity(settings)}>;
     var count = 0u;
     ${multiview ? 'var cacheFull=false;' : ''}
     rng_state = seed + idx;
@@ -141,7 +148,7 @@ export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
           let searchMin=vec2i(floor(previous.xy-vec2f(radius)));
           let searchMax=vec2i(floor(previous.xy+vec2f(radius)));
           ${
-            !settings.reprojection.visibilityCheck
+            !settings.reprojection.visibilityCheck && !secondary
               ? `
           // A pixel can contain several visible surfaces. The stochastic anchor
           // is only a cheap guide, not proof that another subpixel hit is hidden.
@@ -179,15 +186,17 @@ export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
                     // Most neighboring records belong to another output pixel.
                     // Reject them before fetching triangle normals or testing a
                     // tangent-plane match; keep the same surface/visibility rules.
-                    ${settings.reprojection.visibilityCheck ? '' : 'if gatherAttempt==0u&&!matchesLayerSurface(s,layerAnchor){continue;}'}
+                    ${secondary ? 'if !rescuePrimaryMatches(slot,layer){continue;}' : settings.reprojection.visibilityCheck ? '' : 'if gatherAttempt==0u&&!matchesLayerSurface(s,layerAnchor){continue;}'}
                     ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[19],1u);' : ''}
                     ${
-                      settings.reprojection.visibilityCheck
-                        ? `if visibleSampleLayer(s,oldLayer)!=layer {
+                      secondary
+                        ? ''
+                        : settings.reprojection.visibilityCheck
+                          ? `if visibleSampleLayer(s,oldLayer)!=layer {
                       ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[21],1u);' : ''}
                       continue;
                     }`
-                        : `if gatherAttempt==1u&&visibleSampleLayer(s,oldLayer)!=layer {
+                          : `if gatherAttempt==1u&&visibleSampleLayer(s,oldLayer)!=layer {
                       ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[21],1u);' : ''}
                       continue;
                     }`
@@ -201,7 +210,7 @@ export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
               }
             }
           }
-          ${!settings.reprojection.visibilityCheck ? '}' : ''}
+          ${!settings.reprojection.visibilityCheck && !secondary ? '}' : ''}
         }
       }
     }
@@ -209,10 +218,11 @@ export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
     }
 
     rng_state = seed + idx;
+    ${secondary ? 'if counter>0u{rescueGather(pixel,layer,&selected,&count);}' : ''}
     if pixelRenders(pixel)&&!${settings.reprojection.debug} ${usesLegacyGI(settings) ? '&& (giParameters.paused==0u||counter==0u||frame.motion!=0u)' : ''} {
       for (var i = 0u; i < ${settings.gi.samplesPerBounce}u; i++) {
         ${usesLegacyGI(settings) && settings.camera.jitterStrength === 0 && settings.camera.circleOfConfusion === 0 ? 'if counter>0u&&frame.motion==0u&&giHasPrimary(&selected,count){break;}' : ''}
-        ${settings.gBuffer.policy === SampleRetention.KeepFirst ? (multiview ? 'if cacheFull{break;}' : `if count >= SAMPLE_CAPACITY ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }`) : ''}
+        ${settings.gBuffer.policy === SampleRetention.KeepFirst ? (multiview ? 'if cacheFull{break;}' : `if count >= ${settings.gBuffer.samples}u ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }`) : ''}
         beginSampling(pixel,layer,${SamplingPass.Camera}u,i);
         let film = vec2f(pixel) + vec2f(0.5) + (sample2D(${SampleDimension.Film}u) - 0.5) * ${settings.camera.jitterStrength};
         let ray = cameraRay(film, viewMatrix);
@@ -231,7 +241,7 @@ export default (settings: RendererSettings, multiview = false) => /* wgsl */ `
         let s = HistorySample(position, face, contribution, object,
           counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,giTraceSunFlags)' : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
         ${multiview ? 'mvFresh(idx,s);' : ''}
-        ${usesLegacyGI(settings) ? 'giRetainPrimary(&selected,&count,s);' : 'retainSample(&selected, &count, s);'}
+        ${usesLegacyGI(settings) ? 'giRetainPrimary(&selected,&count,s);' : 'retainFreshSample(&selected, &count, s);'}
       }
     }
 

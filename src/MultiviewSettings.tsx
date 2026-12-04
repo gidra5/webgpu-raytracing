@@ -15,11 +15,30 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 export function MultiviewSettingsPanel(props: {
   state: AppState;
   defaults: () => MultiviewSettings;
-  children?: JSX.Element;
 }) {
   const [draft, setDraft] = createSignal(clone(props.state.store.multiview));
   const [error, setError] = createSignal('');
-  createEffect(() => setDraft(clone(props.state.store.multiview)));
+  let previous = clone(props.state.store.multiview);
+  const layoutOnly = (settings: MultiviewSettings) => {
+    const {
+      linearRange: _linear,
+      reprojectionCapacityScale: _grace,
+      ...layout
+    } = settings;
+    return JSON.stringify(layout);
+  };
+  createEffect(() => {
+    const next = clone(props.state.store.multiview);
+    if (layoutOnly(next) === layoutOnly(previous)) {
+      // Shared reprojection controls are immediate; keep unapplied view edits.
+      setDraft((current) => ({
+        ...current,
+        linearRange: next.linearRange,
+        reprojectionCapacityScale: next.reprojectionCapacityScale,
+      }));
+    } else setDraft(next);
+    previous = next;
+  });
   const edit = (change: (s: MultiviewSettings) => void) => {
     const next = clone(draft());
     change(next);
@@ -61,14 +80,20 @@ export function MultiviewSettingsPanel(props: {
     );
   const apply = () => {
     try {
-      validateMultiview(draft());
+      const next = {
+        ...clone(draft()),
+        linearRange: props.state.store.multiview.linearRange,
+        reprojectionCapacityScale:
+          props.state.store.multiview.reprojectionCapacityScale,
+      };
+      validateMultiview(next);
       if (
         props.state.runtime.error.startsWith(
           'Multiview layout could not be applied'
         )
       )
         props.state.setRuntime('error', '');
-      props.state.setSettings({ multiview: clone(draft()) });
+      props.state.setSettings({ multiview: next });
       setError('');
     } catch (e) {
       setError(String(e));
@@ -78,7 +103,6 @@ export function MultiviewSettingsPanel(props: {
     <details class="settings-group">
       <summary>Multiview cache</summary>
       <div class="group-body">
-        {props.children}
         {field(
           'Enable six-view cache',
           <input
@@ -123,14 +147,6 @@ export function MultiviewSettingsPanel(props: {
             }
           />
         )}
-        {numeric(
-          'Linear depth range b (world units)',
-          () => draft().linearRange,
-          (n) => edit((s) => (s.linearRange = n)),
-          0,
-          1e12,
-          0.1
-        )}
         <Show when={draft().selection === PlaneSelection.WorldRay}>
           {numeric(
             'World alignment p',
@@ -151,18 +167,6 @@ export function MultiviewSettingsPanel(props: {
             0.01
           )}
         </Show>
-        {numeric(
-          'Reprojection capacity multiplier',
-          () => draft().reprojectionCapacityScale,
-          (n) => edit((s) => (s.reprojectionCapacityScale = n)),
-          1,
-          64
-        )}
-        <p class="hint">
-          Reprojection may retain up to this multiple of N per cell. Fresh
-          observations cannot grow a cell beyond N; replacement policies may
-          refresh retained samples without increasing its size.
-        </p>
         <For each={viewNames}>
           {(name, i) => {
             const v = () => draft().views[i()];

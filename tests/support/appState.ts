@@ -14,7 +14,11 @@ export const testSettings = {
     emaEnabled: false,
     fillHoles: false,
   },
-  multiview: { ...structuredClone(defaultSettings.multiview), enabled: false },
+  multiview: {
+    ...structuredClone(defaultSettings.multiview),
+    enabled: false,
+    reprojectionCapacityScale: 1,
+  },
   pixelRenderProbability: 1,
   sampling: { method: SamplingMethod.WhiteNoise, giBlueNoiseBase: false },
   gi: {

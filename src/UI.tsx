@@ -21,6 +21,7 @@ import {
   TransportCoverage,
   usesTransportHistory,
   usesLegacyGI,
+  viewportSampleCapacity,
   type SettingsPatch,
   type RendererSettings,
 } from './store';
@@ -30,6 +31,7 @@ import MemoryReport from './MemoryReport';
 import { MultiviewSettingsPanel, MultiviewPreview } from './MultiviewSettings';
 import type { CacheSnapshot } from './multiview/cache';
 import { samplingNotices } from './sampling/notices';
+import { secondaryCacheActive } from './secondaryCache';
 import { sampleHistoryLayout, guideTileCount } from './shaders/sampleHistory';
 export type UIActions = {
   cacheSnapshot?: () => Promise<CacheSnapshot | undefined>;
@@ -58,7 +60,7 @@ export default function UI(props: { actions: UIActions }) {
       (2 *
         (sampleHistoryLayout(
           pixels,
-          store.gBuffer.samples,
+          viewportSampleCapacity(store),
           usesTransportHistory(store),
           guideTileCount(
             runtime.view[0],
@@ -1033,44 +1035,7 @@ export default function UI(props: { actions: UIActions }) {
             <MultiviewSettingsPanel
               state={appState}
               defaults={() => props.actions.defaults().multiview}
-            >
-              {group(
-                'Viewport observations and sample retention',
-                <>
-                  {number('Camera-ray depth peels', 'gBuffer.layers', 1, 16, 1)}
-                  {number(
-                    'Base retained samples per cell (N)',
-                    'gBuffer.samples',
-                    1,
-                    64,
-                    1
-                  )}
-                  {select(
-                    'Retention policy',
-                    'gBuffer.policy',
-                    SampleRetention
-                  )}
-                  <p class="hint">
-                    History allocation: {historyMemoryMiB().toFixed(0)} MiB.
-                    Per-buffer limit:{' '}
-                    {runtime.historyBufferLimitBytes
-                      ? (runtime.historyBufferLimitBytes / 1048576).toFixed(0) +
-                        ' MiB'
-                      : '—'}
-                    . See the Memory tab for the full resource breakdown.
-                  </p>
-                  <p class="hint">
-                    Each retained record keeps its own position and
-                    contribution. Replace oldest keeps tracing; uniform
-                    reservoir retains random-priority samples; keep first stops
-                    inserting into full lists. GI lighting updates continue,
-                    including during camera movement, until paused.
-                  </p>
-                </>,
-                false,
-                ['gBuffer.layers', 'gBuffer.samples', 'gBuffer.policy']
-              )}
-            </MultiviewSettingsPanel>{' '}
+            />
             {group(
               'Sample transport (experimental)',
               <>
@@ -1316,6 +1281,77 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Reprojection',
               <>
+                {group(
+                  'Viewport observations and sample retention',
+                  <>
+                    {number(
+                      'Camera-ray depth peels',
+                      'gBuffer.layers',
+                      1,
+                      16,
+                      1
+                    )}
+                    {number(
+                      'Base retained samples per cell (N)',
+                      'gBuffer.samples',
+                      1,
+                      64,
+                      1
+                    )}
+                    {select(
+                      'Retention policy',
+                      'gBuffer.policy',
+                      SampleRetention
+                    )}
+                    {number(
+                      'Reprojection capacity multiplier',
+                      'multiview.reprojectionCapacityScale',
+                      1,
+                      64,
+                      1
+                    )}
+                    {number(
+                      'Linear depth range b (world units)',
+                      'multiview.linearRange',
+                      0,
+                      1e12,
+                      0.1
+                    )}
+                    <p class="hint">
+                      Reprojected primary, rescue and multiview cells may retain
+                      up to the multiplier × N. Fresh viewport observations use
+                      N; replacement can refresh an overfull population without
+                      increasing its size. Linear depth range controls the
+                      shared near-linear part of auxiliary log-depth mapping.
+                    </p>
+                    <p class="hint">
+                      Primary history allocation:{' '}
+                      {historyMemoryMiB().toFixed(0)} MiB. Per-buffer limit:{' '}
+                      {runtime.historyBufferLimitBytes
+                        ? (runtime.historyBufferLimitBytes / 1048576).toFixed(
+                            0
+                          ) + ' MiB'
+                        : '—'}
+                      . See the Memory tab for auxiliary allocations and the
+                      full breakdown.
+                    </p>
+                    <p class="hint">
+                      Each retained record keeps its own position and
+                      contribution. Replace oldest keeps tracing; uniform
+                      reservoir retains random-priority samples; keep first
+                      stops inserting into full lists. GI lighting updates
+                      continue, including during camera movement, until paused.
+                    </p>
+                  </>,
+                  false,
+                  [
+                    'gBuffer.layers',
+                    'gBuffer.samples',
+                    'gBuffer.policy',
+                    'multiview.reprojectionCapacityScale',
+                    'multiview.linearRange',
+                  ]
+                )}
                 {check('Reproject retained samples', 'reprojection.enabled')}
                 <fieldset
                   disabled={
@@ -1339,10 +1375,20 @@ export default function UI(props: { actions: UIActions }) {
                       0,
                       4
                     )}
-                    {check(
-                      'Check cached sample visibility',
-                      'reprojection.visibilityCheck'
-                    )}
+                    <Show
+                      when={!secondaryCacheActive(store)}
+                      fallback={
+                        <p class="hint">
+                          Rescue mode checks exact camera-layer ownership once
+                          per point during movement.
+                        </p>
+                      }
+                    >
+                      {check(
+                        'Check cached sample visibility',
+                        'reprojection.visibilityCheck'
+                      )}
+                    </Show>
                   </Show>
                   {number(
                     'Surface matching tolerance',
@@ -1350,6 +1396,30 @@ export default function UI(props: { actions: UIActions }) {
                     1e-8,
                     1
                   )}
+                  {check(
+                    'Secondary rescue planes',
+                    'reprojection.secondaryPlanes'
+                  )}
+                  <Show when={store.reprojection.secondaryPlanes}>
+                    {number(
+                      'Secondary depth resolution',
+                      'reprojection.secondaryDepthResolution',
+                      4,
+                      4096,
+                      1
+                    )}
+                    <p class="hint">
+                      Four auxiliary planes preserve samples crowded out during
+                      movement. Uses the camera peel count and samples per cell.
+                    </p>
+                    <Show when={!secondaryCacheActive(store)}>
+                      <p class="hint">
+                        Inactive with these settings. Use diffuse perspective
+                        rendering without GI, lens blur or the separate
+                        multiview cache.
+                      </p>
+                    </Show>
+                  </Show>
                 </fieldset>
                 <p class="hint">
                   Movement gathers nearby cached samples using the current
@@ -1367,6 +1437,8 @@ export default function UI(props: { actions: UIActions }) {
                 'reprojection.searchRadius',
                 'reprojection.visibilityCheck',
                 'reprojection.pointAccuracy',
+                'reprojection.secondaryPlanes',
+                'reprojection.secondaryDepthResolution',
               ]
             )}
           </section>

@@ -166,3 +166,42 @@ research/features. Existing assessments and experiments are preserved.
   full city scenes can coexist, or that desktop-size histories fit. Source
   textures reached 2048 pixels; full instances represented 2.83 / 10.0 / 10.0
   million triangles. Artifacts: `.cache/city-validation/results.json`.
+- R02 focused follow-up: ordinary primary history now has opt-in XZ±/YZ± rescue
+  stores under Render → Reprojection. Auxiliary geometry uses native raster
+  passes with depth/normal/triangle/instance outputs and approximate normal-based
+  separation. Primary peels and backward gathering remain; only displaced finite
+  observations migrate into auxiliary stores. GPU worklists support recovery,
+  alternative-plane capacity retry and exact-pixel presentation without ordinary
+  payload readbacks. This supports diffuse perspective, no GI or lens blur, with
+  the separate CPU multiview cache disabled. It does not complete R03's six-view
+  backend port. Four/eight-layer cube-in-a-corner tests retain 380/382 original
+  cube observations through the orbit and back, versus 102/382 without rescue,
+  with no reconstruction or new lighting after the initial frame. Stationary
+  stability, color contribution, hidden-layer rejection, resize and allocation
+  release pass. See `tests/secondaryCache.spec.ts` and `docs/sample-history.md`.
+- R02/R12 round-trip follow-up: grace now applies to ordinary primary history as
+  well as rescue cells. Fresh population growth remains N; overfull inherited
+  populations can be refreshed without growth. Compatible primary grace changes
+  copy columns on the GPU. Shared grace/linear-range controls and viewport
+  retention settings moved under Reprojection, preserving multiview draft edits.
+  Failed geometric/capacity assignments now use vacant resident slots instead of
+  destroying records. A one-bit marker distinguishes unassigned records and
+  on-demand metrics report actual pool exhaustion. Camera-layer classification
+  prevents reference duplication across stochastic peels, including background.
+  With N=2, grace=2, b=1, D=1024, scale=.4, FAST jitter and no reconstruction or
+  new sampling, the full-turn regression preserves all 8,192 original records,
+  their radiance and the final visible count, at both 11.25° and 1° per-frame
+  increments. This is a bounded resident-pool
+  preservation result, not a claim of unbounded cache capacity.
+- R08/R12 resolution follow-up: the focused GPU rescue path is now measured
+  through 512×512 and N=1/D128/b=.1, plus D32/D16 and grace=1 stress cases.
+  At N2/D1024/G2, moving medians rise from 13.9 ms at 32² to 167.9 ms at 512²,
+  and allocation from 229 to 3,885 MiB. Empty dense slot/worklist scans remain
+  expensive even at p=0. D128/N1/b=.1 retains all original keys at 512² in
+  23.5 ms / 449 MiB, but unique ownership still fails transiently (as it does
+  in the base 256²/512² cases). N1 also leaves empty presentation locations
+  after returning despite equal total contributions. D32/G1 at 512² genuinely
+  exhausts its pool and retains only 27.96% of originals, including loss of
+  finite surface records. These cases remain open; the earlier low-resolution
+  success does not close R08/R12. Reproduce with `npm run benchmark:rescue`;
+  protocol, memory formulas and results are in `docs/profiling.md`.
