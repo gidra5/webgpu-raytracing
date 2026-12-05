@@ -87,8 +87,9 @@ Implementation: [`sampleHistory.ts`](../src/shaders/sampleHistory.ts) defines la
 Enable **Render → Reprojection → Secondary rescue planes** to supplement the
 ordinary primary history with XZ± and YZ± stores. This focused path currently
 supports diffuse perspective rendering without GI or lens blur, with the separate
-multiview cache disabled. It is opt-in for comparison with the original renderer.
-The primary camera-ray peels and backward gather remain in place.
+multiview cache disabled. It can be toggled for comparison with the original renderer.
+The primary camera-ray peels remain in place. A shared backward gather handles
+the primary and all four auxiliary planes, across every cache layer.
 
 Native raster passes generate depth, geometric normal, triangle and instance IDs
 for each auxiliary plane/layer. Separation uses a normal-based footprint estimate
@@ -96,18 +97,29 @@ in the perspective/log-depth coordinates, not exact triangle/cell clipping. Thes
 passes discover geometry only; they launch no lighting paths. Static maps are
 reused until the camera or geometry changes.
 
-Before primary gather, auxiliary samples are projected by their unchanged world
-positions and grouped by exact destination pixel. Their actual camera visibility
-and peel are checked, independently of their auxiliary layer number. Primary
-records are also classified once per point during movement, so stochastic layer
-anchors cannot duplicate one reference across peels. Background references keep
-their originating peel. Primary gather can recover these records. After tracing, records displaced from primary
-history are retained in a suitable auxiliary cell. Capacity failures can try the
-other finite auxiliary projection without displacing its accepted records.
-Primary and auxiliary storage do not duplicate a surviving observation.
+Each current cell reconstructs a geometric anchor and queries neighboring cells
+in the previous cache's coordinate system, on all five planes and all layers.
+Previous retained fragments supply additional anchors when raster coverage misses.
+At a cell footprint of 1.5 pixels, half-open owner regions overlap by .25
+pixel on each side. Mixed surfaces may share a cell; triangle/normal identity is
+not a storage rejection rule. Distance to the anchor and normal agreement rank
+eligible owners, with a fixed cell-index tie break. Capacity is frozen within
+each retry round. A source has only one canonical owner; no racing atomic claim
+arbitrates ownership. Retries can use remaining capacity on other layers/planes.
+The previous sample bank remains immutable throughout gathering.
 
-Presentation adds visible auxiliary observations to primary observations before
-normalization. This can produce more than N observations for a display pixel;
+Development captures can compare per-round precomputed winners with independent
+evaluation of the same rule in each gather (`rescueOwners=independent`). Winners
+are never reused across moving frames. Primary camera tracing then adds fresh
+observations through the existing sampling/retention rules.
+
+Presentation gathers current neighboring cells on every plane and layer before
+normalization. Auxiliary queries bound the projected pixel's depth span using
+the geometric anchor's tangent plane, with neighboring geometric hints for
+under-covered pixels. Every retrieved observation must still project into the
+exact display pixel and pass camera visibility/peel checks, independently of its
+storage layer. No color is copied from a neighboring pixel. This can produce
+more than N observations for a display pixel;
 each assigned storage cell has capacity N × grace. There is no color splatting, automatic
 hole filling, or extra lighting when rendering probability is zero. All worklists
 and retained payloads remain on the GPU. `renderer.inspectSecondary()` is an
@@ -119,7 +131,10 @@ cache domain, lack a matching geometric fragment, or exceed a local cell's
 capacity remain unassigned in those slots and retry assignment next frame.
 Their positions and radiance stay unchanged, including background directions.
 Presentation applies the same exact projection and visibility rules to them.
-One bit per slot marks this temporary state; `inspectSecondary()` exposes it as
+Only this unassigned population has a compact forward pixel index. Assigned
+auxiliary records use spatial backward lookup, not a global forward list.
+Count/scan/scatter uses GPU-produced counts and indirect dispatch. One bit per
+slot marks this temporary state; `inspectSecondary()` exposes it as
 `unassigned`. For those records, reported plane/cell coordinates describe a
 storage slot rather than a geometric owner. True pool exhaustion can still lose
 records. `renderer.inspectSecondaryMetrics()` reports capacity, retained and
@@ -133,6 +148,55 @@ linear range shares `multiview.linearRange` (default 4), and grace reuses
 Reprojection rather than the multiview layout draft. A wide clipping range or
 coarse depth resolution can still crowd cells and increase unassigned occupancy.
 Memory is included in the cache category.
+
+**Preserve unassigned samples (fallback)**, under the rescue-plane controls in
+Reprojection, defaults to enabled. After ordinary cell assignment, unmatched
+inherited records are paired with vacant auxiliary slots and marked unassigned.
+Their compact pixel index supports discovery/presentation without claiming that
+they occupy a geometric cell. This includes points temporarily outside the
+forward domain, crowded cells and points missed by the bounded backward search.
+There is no additional lighting work and no separate unbounded archive.
+
+Turning fallback off skips its pending/free-slot compaction, preservation,
+projection and index construction/query passes. Unmatched observations are
+discarded instead. Toggling does not clear assigned history or reset the sampling
+clock; turning it back on cannot recover already discarded records. Reserved
+pool/worklist capacity stays allocated so the toggle does not recreate history.
+On-demand metrics report zero unassigned records and the per-frame discarded
+count when fallback is disabled. A faster full orbit with fallback off also has
+a shrinking sample population; compare retained counts alongside frame time.
+
+Presentation now projects/classifies every retained current record once, after
+fresh tracing and retention finish. One `u32` display-cell ID identifies its
+exact pixel and visible camera peel, or invalid. The dead owner-key scratch
+column is reused for these IDs; no persistent per-sample allocation is added.
+Pixel/layer gathers reject unrelated IDs before loading RGB or reprojecting.
+Visibility uses the existing cutout/triangle/orientation logic and is evaluated
+at most once per record per frame, rather than once per output peel. Results
+are not reused across moving frames. Development captures can compare the old
+inline checks with `rescuePresentation=inline`; normal builds use classification.
+
+The same pass counts classified observations per output pixel/peel. It reuses
+the primary-to-old-source mapping column, whose lifetime ends after tracing;
+only integer counts are atomic, never colors. Outputs with no eligible samples
+write zero and skip neighborhood searches. Gathering stops once all observations
+known to belong to that output have been found. The existing bounded neighbor
+recovery remains for nonempty outputs whose samples have not yet been found.
+This neither adds observations nor relaxes exact pixel/visibility ownership.
+
+Ownership also checks backward discoverability: an eligible destination must
+actually be able to visit the source through its geometric anchor or retained-
+fragment hint. Ranking an unreachable cell used to strand observations despite
+available, reachable alternatives. The same deterministic rule is used by
+precomputed and independent ownership evaluation.
+
+After presentation consumes the count column, it stores a source-record index
+there for the displayed pixel/peel. Reconstruction reads that record from primary
+or auxiliary storage, instead of treating a mixed-surface storage cell as camera
+geometry. Real display holes receive geometry anchors even if the corresponding
+primary storage cell is occupied. Neighbor consensus, temporal geometry and
+confidence use the displayed population; they do not infer independent evidence
+from unrelated primary buckets. No representative position/normal array is added.
 
 The regression includes the cube-in-a-corner grazing-angle cases with four/eight
 layers and a full 360° orbit. The full-turn case uses N=2, grace 2, linear range 1,
@@ -151,7 +215,132 @@ rejection, resizing and allocation release.
 
 Resolution scaling and tighter settings are measured by
 `npm run benchmark:rescue`; see [profiling](profiling.md#secondary-rescue-resolution-and-capacity-sweep-2026-12-05).
-The 32² regression is not evidence of complete high-resolution correctness:
-the larger sweep found transient duplicate ownership, N=1 pixel redistribution,
-and real pool exhaustion at very low depth reservations. Exact key retention,
-unique storage, and final per-layer pixel coverage are separate validation gates.
+The historical forward-assignment sweep found transient duplicate ownership,
+N=1 pixel redistribution, and real pool exhaustion at very low depth reservations.
+Exact key retention, unique storage, and final per-layer pixel coverage remain
+separate validation gates for the shared backward implementation.
+
+For assignment diagnosis, the development URL flag `rescueDiagnostics` enables
+`renderer.inspectSecondaryFailures()`. Capture occurs before overflow retention,
+and explicit inspection reports finite in-domain records, primary occupancy and
+failure counters. Ordinary frames have no probe allocation or dispatch. The
+`RESCUE_DIAGNOSTICS=1` benchmark replays mixed-surface storage and 1.5×/2× eligible
+owner footprints without using unassigned slots. It also probes neighboring-cell
+discovery independently of storage. These strict-surface counterfactuals describe
+the earlier admission rule, not current mixed-surface owner eligibility. See the assignment-cause
+section of [profiling](profiling.md).
+
+### Count-based Keep-first migration
+
+Keep first now reserves observations that still fit their previous cells before
+placing movers. Each source selects a free overlapping primary or auxiliary cell
+using the existing geometric ranking. Available primary cells take precedence so
+ordinary movers do not consume rescue capacity needed by compressed surfaces.
+It offers its source index into that cell's
+bounded candidate slots during owner selection. Atomic insertion orders candidate
+indices deterministically; the cell then copies the selected immutable payloads.
+Unaccepted sources retry the remaining vacancies in subsequent rounds (two rounds
+per configured layer, bounded to 4–16 when the camera/maps change). Stationary
+frames use one round. This is forward assignment followed by a cell gather, not
+the earlier geometry-anchor backward discovery for Keep first. It needs no
+active-cell list, prefix scan, linked list, or fallback payload to assign records.
+Candidate indices are frame-local addresses, not persistent sample identities.
+Other retention policies and the development independent-owner comparison retain
+their backward query path.
+
+Both frame banks keep a count per cell. Assigned records occupy a packed prefix;
+queries read only that prefix, and capacity checks are constant-time. Compatible
+grace increases rebuild counts once from the GPU-copied payloads. Counts exclude
+unassigned records. Candidate indices/counts are scratch, cleared each placement
+round. Auxiliary payloads use ordinary reads/writes because each cell has one
+writer; only shared candidate IDs, flags and counters use atomics. The 40-byte
+auxiliary record format is unchanged.
+The count-bank selector is uniform data, so swapping frame banks reuses compiled
+pipelines; the warmed-frame regression checks that no compute pipeline is rebuilt.
+
+`inspectSecondaryMetrics().unmatched` separates in-domain failures, exits from
+the forward angular/depth domain, and deliberate retirement by the selected
+policy. Finite and background in-domain failures are counted separately.
+Replacing an observation no longer resurrects it through fallback. Counters are
+reduced per workgroup; inspection is explicitly requested, with no normal-frame
+CPU readback. The development flag `rescueRetentionDiagnostics` additionally
+classifies in-domain failures as no free candidate, backward discovery failure,
+or remaining competition after the placement round limit. The no-free-candidate
+counter is a local occupancy result, not a proof that global rearrangement could
+not fit more observations.
+
+### Primary raster geometry and disocclusion
+
+The ordinary pinhole perspective renderer now rasterizes primary depth peels,
+independently of the rescue-plane toggle. The same module owns the primary and
+four auxiliary maps, records their draw lists in render bundles, and reuses the
+maps while camera/geometry/configuration stay unchanged. Primary passes use
+reversed-Z depth testing and store linear view depth, geometric normals, triangle
+IDs and instance IDs. Primary/auxiliary textures keep their own dimensions to
+avoid padding every slice to the largest grid. Alpha cutouts are applied before
+depth is committed; both triangle orientations participate in geometric peeling.
+An empty preceding layer stops subsequent peels.
+
+The primary maps directly provide ownership, gather and reconstruction anchors.
+The former BVH anchor pass and its persistent 32-byte-per-primary-cell table are
+removed. Lighting still traces the actual jittered camera ray and its continuation;
+primary geometric intersection queries include backfaces and use the same
+view-depth clipping range as rasterization. Opaque geometry blocks shadow rays
+from either side; cutouts still apply. Single-sided backs encountered by secondary
+paths absorb the path. Presentation still classifies each retained
+observation against the current ray's ordered intersections. For a closed cube,
+layer 0 is the entry and layer 1 normally its exit; layers are intersection order,
+not a global front/back partition. Lens/custom projection, GI and the separate
+six-view/transport backends retain their existing fallback.
+
+Keep first previously treated storage occupancy as visible coverage. After an
+occlusion change, hidden or neighboring observations could fill a primary bucket
+and permanently stop fresh camera observations, leaving a noise-density silhouette
+of the old view even with reconstruction and motion blur off. Before migration,
+pixels selected by the unchanged stochastic rendering gate now compare retained
+points with the current primary surface. If their current surface is missing,
+the cell reserves room within nominal N for a fresh observation. Previous points
+are offered to other admissible cells; after tracing, one additional grace refill
+can use the now-released reservations. Capacity and Keep-first retention limits
+remain bounded. The reservation is transient metadata in the existing count word
+and is cleared at commit, without a new per-pixel buffer.
+
+Zero rendering probability makes no fresh reservation and launches no new lighting
+paths. At low probabilities, newly exposed surfaces still refill gradually. The
+regression moves behind a foreground wall and back out: the old implementation
+left 100 of 1,024 displayed pixels permanently empty despite p=1. The corrected
+path fills every pixel with foreground radiance, with fallback/reconstruction off,
+at grace 1 and 2. Other tests check entry/exit IDs and normals for single-sided
+meshes, thin parallel surfaces, textured cutouts, and static-map reuse.
+
+### Outward radiance and sideways coverage
+
+Geometric peeling does not reverse a single-sided material's shading hemisphere.
+Its cached diffuse radiance belongs to the outward normal, even when an exit peel
+observes it from inside the object. Only explicitly double-sided materials flip
+their shading and offset normals toward the incoming ray. Previously both normals
+were flipped unconditionally, and shadow queries ignored opaque backs. This made
+an unlit rear face as bright as the front. A closed-cube regression checks lights
+on either side, an opaque back-facing blocker, and the same blocker with a cutout.
+Diffuse BRDF/PDF evaluation also avoids view-dependent half-vector calculations.
+
+The displayed Image view culls single-sided backs using the current primary raster
+normal and material sidedness, including when reconstruction or hole filling is
+enabled. Raw linear captures and geometry diagnostics retain the two-sided peels;
+display culling does not delete their cached samples or reverse their lighting.
+
+This is separate from Keep-first fresh admission and from coverage after movement.
+The sideways cube/wall regression uses three peels, no new observations, no
+fallback, and no reconstruction. It checks retained identities, unchanged radiance,
+and presentation of every visibility-classified observation. The disoccluded wall
+interior remains covered. A one-pixel silhouette strip can still be empty: a wall
+point can remain occluded while the old foreground point moves into a neighboring
+pixel. Neither point is lost. Exact point projection deliberately does not fill
+that gap with a neighboring color or force new lighting work.
+
+With `?rescueDiagnostics`, counter 16 counts presentation visibility queries,
+17 accepted observations, 18 gathered observations, and 19 accepted observations
+missed by presentation lookup, summed across display peels. These counters compile
+out of ordinary frames. Coverage holes and rejected/evicted samples must be
+measured separately; finding all accepted observations does not guarantee that
+each display pixel contains a retained point.

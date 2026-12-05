@@ -45,10 +45,10 @@ export default (
       ${gi ? 'giTraceLocal=vec3f(0);' : ''}
       var hit:BVHIntersectionResult;
       ${gi ? 'if bounce==0u&&overrideRoot{hit=root.hit;}else{' : ''}
-      hit=scene(ray,Interval(select(min_dist,${store.camera.near},bounce==0u),select(f32max,${store.camera.far},bounce==0u)));
+      if bounce==0u{hit=primaryScene(ray,primaryCameraInterval(ray));}else{hit=scene(ray,Interval(min_dist,f32max));}
       ${gi ? '}' : ''}
       if bounce==0u ${gi ? '&&!overrideRoot' : ''} {
-        for(var peel=0u;peel<layer;peel++){if !hit.hit{break;}hit=scene(ray,Interval(hit.barycentric.x+0.00001,${store.camera.far}));}
+        for(var peel=0u;peel<layer;peel++){if !hit.hit{break;}hit=primaryScene(ray,Interval(hit.barycentric.x+0.00001,primaryCameraInterval(ray).max));}
       }
       if bounce==0u{*firstHit=hit;}
       ${
@@ -89,7 +89,11 @@ export default (
       surfaceLod=textureLOD(hit,ray);surface=surfaceAt(hit,ray);
       let inverse=models[hit.objectIdx].inverseWorld;
       geometric=normalize(transpose(mat3x3f(inverse[0].xyz,inverse[1].xyz,inverse[2].xyz))*face.plane.xyz);
-      if dot(geometric,ray.dir)>0.0{geometric=-geometric;}
+      let material=materials[face.materialIdx];
+      // Opaque backs block transport. Geometric primary peels still evaluate
+      // a single-sided surface’s outward diffuse field without flipping it.
+      if material.doubleSided==0u&&bounce>0u&&dot(geometric,ray.dir)>0.0{break;}
+      if material.doubleSided!=0u&&dot(geometric,ray.dir)>0.0{geometric=-geometric;}
       ${gi ? '}' : ''}
       ${store.shadingModel === ShadingModel.Diffuse ? 'surface.metallic=-1.0;' : ''}
       let normal=surface.normal;

@@ -1,4 +1,9 @@
 import {
+  createGeometryMaps,
+  primaryGeometryActive,
+  validateGeometryMaps,
+} from './geometryMaps';
+import {
   diffuseTypes,
   diffusePrepareShader,
   diffuseComposeShader,
@@ -244,6 +249,13 @@ function validateFrameSize(
     settings.gBuffer.policy === SampleRetention.UniformReservoir
   );
   validateSecondaryAllocation(settings, width, height, gpu.device.limits);
+  validateGeometryMaps(
+    settings,
+    width,
+    height,
+    gpu.device.limits,
+    secondaryCacheActive(settings)
+  );
   if (
     settings.reconstruction !== ReconstructionFilter.None ||
     settings.reconstructionOptions.fillHoles ||
@@ -465,7 +477,8 @@ function createFramePipeline(
           gpu.tagResource(
             createStorageBuffer(
               width * height * depthOrArrayLayers * 64,
-              'Reconstruction history ' + i
+              'Reconstruction history ' + i,
+              GPUBufferUsage.COPY_SRC
             ),
             'frameImages'
           )
@@ -650,12 +663,14 @@ function createFramePipeline(
     normalsBuffer,
     uvsBuffer,
   } = sceneGPU;
-  const secondaryCache = createSecondaryCache(
+  const geometryMaps = createGeometryMaps(
     gpu,
     state,
     sceneGPU,
-    viewInvBuffer
+    viewInvBuffer,
+    () => secondaryCacheActive(store)
   );
+  const secondaryCache = createSecondaryCache(gpu, state);
   const secondaryEnabled = () => secondaryCacheActive(store);
   const postprocessInput = () => {
     const reconstruction = reconstructionData();
@@ -893,6 +908,7 @@ function createFramePipeline(
       ${x.bindVarBuffer('read-only-storage', 'faces: array<Face>', facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models: array<Model>', modelsBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'normals: array<vec3f>', normalsBuffer)}
+      ${primaryGeometryActive(store) ? x.bindVarBuffer('read-only-storage', 'displayMaterials:array<Material>', materialsBuffer) + geometryMaps.shader(x) : ''}
       fn depthColor(g:Geometry)->vec3f {
         if g.depth>=1e8 {return vec3f(0);}
         return vec3f(1.0/(1.0+max(0.0,g.depth)));
@@ -946,6 +962,15 @@ function createFramePipeline(
         }
 
         if ${store.blitView == BlitView.Image} {
+          ${
+            primaryGeometryActive(store)
+              ? `// Cache peels retain both orientations, but image presentation does
+          // not show a single-sided back. Use current geometry, including empty
+          // pixels, so reconstruction cannot fill a culled face back in.
+          let surface=primaryRasterSurface(upos,layer);
+          if surface.object!=MISS_OBJECT&&displayMaterials[faces[surface.face].materialIdx].doubleSided==0u&&dot(surface.normal,surface.position-viewMatrix[3].xyz)>=0.0{return vec3f(0);}`
+              : ''
+          }
           let value = ${store.motionBlur.enabled ? 'textureLoad(motionBlurImage, upos, layer)' : store.reconstruction === ReconstructionFilter.None && !store.reconstructionOptions.fillHoles && !store.reconstructionOptions.emaEnabled ? 'textureLoad(imageTexture, upos, layer)' : 'vec4f(textureLoad(reconstructedImage, upos, layer).rgb, 1)'};
           let color = (value.rgb / max(value.w, 1.0) ${store.bloom.enabled ? `+ textureLoad(bloomImage, upos, layer).rgb * ${Number(store.bloom.strength).toExponential()}` : ''}) * exposure;
           if is_nan3(color) {
@@ -1034,8 +1059,13 @@ function createFramePipeline(
 
   fn scene(ray: Ray, i: Interval) -> BVHIntersectionResult {
     ${usesSampleField(store) ? 'transportQueries.x++;' : ''}
-    return rayIntersectBVH(ray, i);
+    return ${primaryGeometryActive(store) ? 'rayGeometryIntersectBVH' : 'rayIntersectBVH'}(ray, i);
   }
+
+  fn primaryCameraInterval(ray:Ray)->Interval{
+    ${primaryGeometryActive(store) ? `let forward=-(viewInvMatrix*vec4f(ray.dir,0)).z;return Interval(${store.camera.near}/max(forward,1e-20),${store.camera.far}/max(forward,1e-20));` : `return Interval(${store.camera.near},${store.camera.far});`}
+  }
+  fn primaryScene(ray:Ray,i:Interval)->BVHIntersectionResult{return ${primaryGeometryActive(store) ? 'rayGeometryIntersectBVH' : 'rayIntersectBVH'}(ray,i);}
 
   fn sceneBackface(ray: Ray, i: Interval) -> BVHIntersectionResult {
     ${usesSampleField(store) ? 'transportQueries.x++;' : ''}
@@ -1306,6 +1336,7 @@ function createFramePipeline(
           ].join('\n')
         : ''
     }
+    ${geometryMaps.shader(x)}
     ${secondaryCache.shader(x)}
     ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
     ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', previousViewInvBuffer)}
@@ -1346,7 +1377,7 @@ function createFramePipeline(
     ${reproject(store)}
     ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
     ${utils}
-    ${!usesTransportHistory(store) ? sampleResolve(store, cacheEnabled(), secondaryEnabled()) : transportResolve(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
+    ${!usesTransportHistory(store) ? sampleResolve(store, cacheEnabled(), secondaryEnabled(), geometryMaps.active()) : transportResolve(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
     ${usesLegacyGI(store) ? giAccumulation(store, cacheEnabled()) : ''}
   `;
   const computePipeline = reactiveComputePipeline({
@@ -1357,10 +1388,18 @@ function createFramePipeline(
     string,
     ReturnType<GPUContext['computePipeline']>
   >();
+  let cacheIndirectArguments: GPUBuffer | undefined;
+  onCleanup(() => cacheIndirectArguments?.destroy());
+  createEffect(() => {
+    if (!cacheEnabled() && !secondaryEnabled()) {
+      cacheIndirectArguments?.destroy();
+      cacheIndirectArguments = undefined;
+    }
+  });
   const dispatchMultiview = (
     entryPoint: string,
     encoder: GPUCommandEncoder,
-    groups: number
+    groups: number | { buffer: GPUBuffer; offset: number }
   ) => {
     if (!groups) return;
     const endBindings = gpu.profiling.scope('cache.pipelineBindings');
@@ -1371,15 +1410,34 @@ function createFramePipeline(
     );
     multiviewPipelines.set(entryPoint, next);
     endBindings();
+    if (typeof groups !== 'number') {
+      cacheIndirectArguments ??= gpu.tagResource(
+        device.createBuffer({
+          label: 'Cache indirect dispatch arguments',
+          size: 16,
+          usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+        }),
+        'multiview'
+      );
+      encoder.copyBufferToBuffer(
+        groups.buffer,
+        groups.offset,
+        cacheIndirectArguments,
+        0,
+        12
+      );
+    }
     computePass(encoder, {}, (pass) => {
       pass.setPipeline(next.pipeline);
       pass.setBindGroup(0, next.bindGroups[0]);
       pass.setBindGroup(1, next.bindGroups[1], [0]);
-      const x = Math.min(
-        groups,
-        device.limits.maxComputeWorkgroupsPerDimension
-      );
-      pass.dispatchWorkgroups(x, Math.ceil(groups / x));
+      if (typeof groups === 'number') {
+        const x = Math.min(
+          groups,
+          device.limits.maxComputeWorkgroupsPerDimension
+        );
+        pass.dispatchWorkgroups(x, Math.ceil(groups / x));
+      } else pass.dispatchWorkgroupsIndirect(cacheIndirectArguments!, 0);
     });
   };
   type TransportPipeline = {
@@ -1423,12 +1481,16 @@ function createFramePipeline(
   }
 
   // Geometry/reference reconstruction needs no sample-history writes, sampling
-  // tables or aperture CDF. Keep this layout within 10-storage-buffer adapters.
+  // tables or aperture CDF. The base layout fits 10-storage-buffer adapters;
+  // rescue presentation adds two read-only bindings on its 16-binding adapters.
   const reconstructionReferenceShader = (x: PipelineBuilder) => `
     ${structs}
     ${historyTypes(true)}
     ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
     ${sampleHistoryAccessors(usesTransportHistory(store), usesLegacyGI(store), store.camera.circleOfConfusion > 0, false, store.gBuffer.policy === SampleRetention.UniformReservoir).replaceAll('previousHistory', 'currentHistory')}
+      ${secondaryEnabled() ? secondaryCache.presentationGeometry(x) : ''}
+    ${geometryMaps.shader(x)}
+    ${x.bindVarBuffer('uniform', 'viewInvMatrix:mat4x4f', viewInvBuffer)}
     ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
     ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
     ${x.bindVarBuffer('read-only-storage', 'normals:array<vec3f>', normalsBuffer)}
@@ -1474,7 +1536,7 @@ function createFramePipeline(
       ${reconstructionTypes}
       ${x.bindVarBuffer('storage', 'anchorRecords:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()])}
       const anchorNear=f32(${store.camera.near});const anchorFar=f32(${store.camera.far});
-      ${anchorShader(usesTransportHistory(store), store.reconstructionOptions, usesLegacyGI(store))}
+      ${anchorShader(usesTransportHistory(store), store.reconstructionOptions, usesLegacyGI(store), secondaryEnabled(), geometryMaps.active())}
     `,
           entryPoint: 'reconstructionAnchors',
         },
@@ -1528,6 +1590,7 @@ function createFramePipeline(
       ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
       ${x.bindVarBuffer('read-only-storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
       ${sampleHistoryAccessors(usesTransportHistory(store), usesLegacyGI(store), store.camera.circleOfConfusion > 0, false, store.gBuffer.policy === SampleRetention.UniformReservoir)}
+      ${secondaryEnabled() ? secondaryCache.presentationGeometry(x) : ''}
       ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', modelsBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'previousReconstruction:array<ReconstructionPixel>', low ? reconstructionData().indirectBuffers[prevHistoryIndex()] : reconstructionData().buffers[prevHistoryIndex()])}
@@ -1545,7 +1608,7 @@ function createFramePipeline(
       ${reproject(store)}
       ${low ? x.bindVarBuffer('read-only-storage', 'geometryAnchors:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()]) : ''}
       ${diffuseActive() && !low ? x.bindVarBuffer('read-only-storage', 'diffuseGuides:array<DiffuseGuide>', reconstructionData().diffuseGuides[historyIndex()]) + '\n' + diffuseTypes : ''}
-      ${temporalShader(low ? ReconstructionFilter.SVGF : store.reconstruction, usesTransportHistory(store), !usesSampleField(store) && !diffuseActive(), store.reconstructionOptions.fillHoles || emaNeedsGeometry(store.reconstructionOptions), store.reconstructionOptions, usesLegacyGI(store) ? (diffuseActive() && !low ? 'directGI' : 'gi') : 'mc', low ? 'geometryAnchors' : 'currentReconstruction', diffuseActive() && !low)}
+      ${temporalShader(low ? ReconstructionFilter.SVGF : store.reconstruction, usesTransportHistory(store), !usesSampleField(store) && !diffuseActive() && !secondaryEnabled(), store.reconstructionOptions.fillHoles || emaNeedsGeometry(store.reconstructionOptions), store.reconstructionOptions, usesLegacyGI(store) ? (diffuseActive() && !low ? 'directGI' : 'gi') : 'mc', low ? 'geometryAnchors' : 'currentReconstruction', diffuseActive() && !low, secondaryEnabled())}
     `;
   const reconstructionPipeline = createMemo<TransportPipeline | undefined>(
     (previous) => {
@@ -1928,11 +1991,13 @@ function createFramePipeline(
       await submitIntermediate();
       console.log('[capture] Completed ' + label);
     };
-    // Only experimental transport uses forward lists. The ordinary path gathers
-    // directly from the previous pixel arrays, including when GI is enabled.
+    // Transport uses forward lists; rescue indexes only its unassigned fallback.
+    // Assigned ordinary/rescue records gather from the previous cache arrays.
     const layout = historyLayout();
     if (sharedCache) multiview.encodeBegin(encoder, dispatchMultiview);
-    if (secondaryEnabled()) secondaryCache.begin(encoder, dispatchMultiview);
+    const geometryChanged = geometryMaps.encode(encoder);
+    if (secondaryEnabled())
+      secondaryCache.begin(encoder, dispatchMultiview, geometryChanged);
     if (usesLegacyGI(store)) {
       encoder.clearBuffer(
         geometryBuffer(),
@@ -2386,6 +2451,7 @@ function createFramePipeline(
     cacheSnapshot: () => multiview.snapshot,
     inspectSecondary: () => secondaryCache.inspect(),
     inspectSecondaryMetrics: () => secondaryCache.metrics(),
+    inspectSecondaryFailures: () => secondaryCache.failures(),
     invalidateCache: () => {
       bloomInvalid = true;
       multiview.invalidate();
@@ -2888,6 +2954,9 @@ export async function createRenderer(
         inspectSecondaryMetrics: ReturnType<
           typeof createSecondaryCache
         >['metrics'];
+        inspectSecondaryFailures: ReturnType<
+          typeof createSecondaryCache
+        >['failures'];
         invalidateCache: () => void;
         inspectSamples: (
           x: number,
@@ -3078,6 +3147,10 @@ export async function createRenderer(
           | GPUBuffer
           | undefined;
         if (!buffer) throw new Error('No buffer: ' + label);
+        if (!(buffer.usage & GPUBufferUsage.COPY_SRC))
+          throw new Error(
+            'Buffer does not support diagnostic readback: ' + label
+          );
         const readback = gpu.device.createBuffer({
           size: buffer.size,
           usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
@@ -3100,6 +3173,8 @@ export async function createRenderer(
       schedule(async () => active?.inspectSecondary() ?? []),
     inspectSecondaryMetrics: () =>
       schedule(async () => active?.inspectSecondaryMetrics() ?? null),
+    inspectSecondaryFailures: () =>
+      schedule(async () => active?.inspectSecondaryFailures() ?? null),
     inspectSamples: (x: number, y: number, layer = 0) =>
       schedule(async () => {
         if (!active) throw new Error('Load a scene before inspecting samples.');

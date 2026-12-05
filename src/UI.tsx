@@ -1401,6 +1401,23 @@ export default function UI(props: { actions: UIActions }) {
                     'reprojection.secondaryPlanes'
                   )}
                   <Show when={store.reprojection.secondaryPlanes}>
+                    {check(
+                      'Preserve unassigned samples (fallback)',
+                      'reprojection.preserveUnassigned'
+                    )}
+                    <p class="hint">
+                      Keeps samples that cannot find a cell in spare cache
+                      slots. Turning this off skips preservation and fallback
+                      indexing; unmatched samples are discarded. Reserved
+                      storage capacity stays unchanged.
+                    </p>
+                    {number(
+                      'Cell footprint (pixels)',
+                      'reprojection.cellFootprint',
+                      1,
+                      2,
+                      0.1
+                    )}
                     {number(
                       'Secondary depth resolution',
                       'reprojection.secondaryDepthResolution',
@@ -1411,6 +1428,8 @@ export default function UI(props: { actions: UIActions }) {
                     <p class="hint">
                       Four auxiliary planes preserve samples crowded out during
                       movement. Uses the camera peel count and samples per cell.
+                      Overlapping cells can store different surfaces; display
+                      reuse still checks the exact pixel and visibility.
                     </p>
                     <Show when={!secondaryCacheActive(store)}>
                       <p class="hint">
@@ -1422,13 +1441,13 @@ export default function UI(props: { actions: UIActions }) {
                   </Show>
                 </fieldset>
                 <p class="hint">
-                  Movement gathers nearby cached samples using the current
-                  surface depth. The radius searches previous-frame pixels;
-                  samples stay inside their projected pixel and match the
-                  current layer's surface. Empty buckets retry exact visibility
-                  to recover missed subpixel surfaces. Enable the check to
-                  validate every candidate. Experimental sample transport
-                  retains its separate reprojection path.
+                  Movement searches neighboring cells around current surface
+                  anchors. With rescue planes enabled, all planes and layers
+                  participate, and cell footprint controls storage overlap.
+                  Exact projected pixels determine display ownership. Without
+                  rescue planes, the optional visibility check validates every
+                  candidate; empty buckets also retry exact visibility.
+                  Experimental sample transport uses its separate path.
                 </p>
               </>,
               false,
@@ -1439,6 +1458,8 @@ export default function UI(props: { actions: UIActions }) {
                 'reprojection.pointAccuracy',
                 'reprojection.secondaryPlanes',
                 'reprojection.secondaryDepthResolution',
+                'reprojection.cellFootprint',
+                'reprojection.preserveUnassigned',
               ]
             )}
           </section>

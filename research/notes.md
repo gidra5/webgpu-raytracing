@@ -88,5 +88,17 @@ TLAS and BLAS?
 We can also importance sample different scene times by picking corresponding time and object and tracing the ray to it at that time. Or rather NEE it 
 Rasterize geometry and use that as primary hits and stuff
 
-Visibility probes. Generate small depth cubemaps at predefined points and use them as visibility hints
+Visibility probes. Generate small depth cubemaps at predefined points and use them as visibility hints. For individual objects generate inwards depth cubemaps with ortho projection, or radial projection. they should be conservative.
 Cache visible objects, triangles, points and sample them
+
+russian roulette for visibility checks
+
+use cheaper simple depth tests. if the sample within span of the primary view first layer depth map, then it is probably visible
+
+lets only use first layer in primary view. for secondary views we still should consider all layers
+
+implement presentation gather as rasterization pass
+migrate primary view layers into rasterization passes
+how does depth peeling work currently?
+
+Describe current pipeline in stages, one per pass

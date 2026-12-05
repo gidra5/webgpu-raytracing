@@ -74,7 +74,7 @@ const materialBody = (
     let model=models[hit.objectIdx];
     let normalMatrix=transpose(mat3x3f(model.inverseWorld[0].xyz,model.inverseWorld[1].xyz,model.inverseWorld[2].xyz));
     var n=normalize(normalMatrix*faceNormal(face,hit.barycentric.yz));
-    if dot(n,ray.dir)>0.0 {n=-n;}
+    if m.doubleSided!=0u&&dot(n,ray.dir)>0.0 {n=-n;}
     if m.textureLayers.y>=0 {
       let duv1=faceVertexTexture(face,1u)-faceVertexTexture(face,0u);let duv2=faceVertexTexture(face,2u)-faceVertexTexture(face,0u);
       let det=duv1.x*duv2.y-duv1.y*duv2.x;
@@ -95,15 +95,19 @@ const materialBody = (
   fn ggxD(nh:f32,roughness:f32)->f32 {let a=roughness*roughness;let a2=a*a;let d=nh*nh*(a2-1.0)+1.0;return a2/(PI*d*d);}
   fn smithG(nv:f32,roughness:f32)->f32 {let a=roughness*roughness;return 2.0*nv/max(1e-8,nv+sqrt(a*a+(1.0-a*a)*nv*nv));}
   fn brdf(s:Surface,v:vec3f,l:vec3f)->vec3f {
-    let nl=max(0.0,dot(s.normal,l));let nv=max(0.0,dot(s.normal,v));if nl<=0.0||nv<=0.0{return vec3f(0);}
+    let nl=max(0.0,dot(s.normal,l));if nl<=0.0{return vec3f(0);}
+    // Cached diffuse radiance belongs to the surface hemisphere, independent
+    // of which camera peel observes the point. Only explicit two-sided
+    // materials orient that hemisphere toward the incident camera ray.
     if s.metallic<0.0{return s.base*INV_PI;}
+    let nv=max(0.0,dot(s.normal,v));if nv<=0.0{return vec3f(0);}
     let h=normalize(v+l);let nh=max(0.0,dot(s.normal,h));let vh=max(0.0,dot(v,h));
     let f=fresnel(mix(vec3f(0.04),s.base,s.metallic),vh);
     let spec=f*ggxD(nh,s.roughness)*smithG(nl,s.roughness)*smithG(nv,s.roughness)/max(1e-8,4.0*nl*nv);
     return (vec3f(1)-f)*(1.0-s.metallic)*s.base*INV_PI+spec;
   }
   fn bsdfPDF(s:Surface,v:vec3f,direction:vec3f)->f32 {
-    let nl=max(0.0,dot(s.normal,direction));if nl<=0.0{return 0.0;}
+    let nl=max(0.0,dot(s.normal,direction));if nl<=0.0{return 0.0;}if s.metallic<0.0{return nl*INV_PI;}
     let probability=select(0.5,0.0,s.metallic<0.0);let h=normalize(v+direction);
     let specPdf=ggxD(max(0.0,dot(s.normal,h)),s.roughness)*max(0.0,dot(s.normal,h))/max(1e-8,4.0*abs(dot(v,h)));
     return (1.0-probability)*nl*INV_PI+probability*specPdf;

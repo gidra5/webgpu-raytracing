@@ -35,6 +35,7 @@ it('detects lost, duplicated, unknown and changed-radiance orbit records', async
     state.setCamera([0, 0, 5], [0, 0, 0, 1]);
     await renderer.renderFrame(performance.now());
     expect(state.runtime.error).toBe('');
+    expect(await renderer.inspectSecondaryFailures()).toBeNull();
     const layout = sampleHistoryLayout(
       8 * 8 * 2,
       viewportSampleCapacity(state.store)

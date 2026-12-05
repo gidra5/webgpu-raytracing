@@ -62,7 +62,9 @@ export const reconstructionTypes = /* wgsl */ `
 export const anchorShader = (
   transport: boolean,
   o: ReconstructionOptions = defaultReconstructionOptions,
-  gi = false
+  gi = false,
+  presented = false,
+  raster = false
 ) => /* wgsl */ `
   @compute @workgroup_size(8,8)
   fn reconstructionAnchors(@builtin(global_invocation_id) id:vec3u) {
@@ -70,13 +72,17 @@ export const anchorShader = (
     let idx=id.x+id.y*viewport.x+id.z*viewport.x*viewport.y;
     var empty:ReconstructionPixel;
     anchorRecords[idx]=empty;
-    for(var i=0u;i<SAMPLE_CAPACITY;i++){
+    ${
+      presented
+        ? 'if loadPresentedGeometry(idx).birth!=0u{return;}'
+        : `for(var i=0u;i<SAMPLE_CAPACITY;i++){
       ${gi ? `let primary=loadCurrentSample(idx*SAMPLE_CAPACITY+i);if primary.birth!=0u&&(primary.gi.flags&1u)==0u{return;}` : `if ${transport ? 'loadCurrentSample' : 'loadCurrentGeometry'}(idx*SAMPLE_CAPACITY+i).birth!=0u{return;}`}
+    }`
     }
     layer=id.z;counter=frame.counter;rng_state=seed+idx;
     let ray=cameraRay(vec2f(id.xy)+0.5,viewMatrix);
     ${
-      o.neighborAnchors
+      o.neighborAnchors && !raster
         ? /* wgsl */ `
     {
     var neighbors:array<HistorySample,8>;var normals:array<vec3f,8>;var count=0u;
@@ -84,8 +90,8 @@ export const anchorShader = (
       if x==0&&y==0{continue;}let p=vec2i(id.xy)+vec2i(x,y);
       if any(p<vec2i(0))||any(p>=vec2i(viewport)){continue;}
       let bucket=u32(p.x)+u32(p.y)*viewport.x+id.z*viewport.x*viewport.y;
-      for(var slot=0u;slot<SAMPLE_CAPACITY;slot++){
-        let s=${transport || gi ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+slot);
+      for(var slot=0u;slot<${presented ? '1u' : 'SAMPLE_CAPACITY'};slot++){
+        let s=${presented ? 'loadPresentedGeometry(bucket)' : `${transport || gi ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+slot)`};
         if s.birth==0u${gi ? '||(s.gi.flags&1u)!=0u' : ''}{continue;}neighbors[count]=s;
         if s.objectIdx!=MISS_OBJECT{
           let m=models[s.objectIdx].inverseWorld;
@@ -127,6 +133,11 @@ export const anchorShader = (
     `
         : ''
     }
+    ${
+      raster
+        ? `let surface=primaryRasterSurface(id.xy,layer);var normal=surface.normal;if dot(normal,ray.dir)>0.0{normal=-normal;}
+    anchorRecords[idx]=ReconstructionPixel(vec4f(0,0,0,-1),vec4f(0,0,0,1),vec4f(surface.position,bitcast<f32>(surface.object)),vec4f(normal,0));`
+        : `
     var hit=scene(ray,Interval(anchorNear,anchorFar));
     for(var peel=0u;peel<layer;peel++){
       if !hit.hit{break;}
@@ -142,6 +153,8 @@ export const anchorShader = (
     }
     // Negative variance means no radiance; geometry validity stays independent.
     anchorRecords[idx]=ReconstructionPixel(vec4f(0,0,0,-1),vec4f(0,0,0,1),vec4f(position,bitcast<f32>(object)),vec4f(normal,0));
+`
+    }
   }
 `;
 
@@ -209,17 +222,22 @@ export const temporalShader = (
   o: ReconstructionOptions = defaultReconstructionOptions,
   confidence: 'mc' | 'gi' | 'directGI' = 'mc',
   anchorSource = 'currentReconstruction',
-  directEvidence = false
+  directEvidence = false,
+  presented = false
 ) => /* wgsl */ `
   ${reconstructionTypes}
-  ${populationConfidenceWGSL(confidence === 'gi', confidence !== 'mc')}
+  ${populationConfidenceWGSL(confidence === 'gi', confidence !== 'mc', presented)}
   fn index(p:vec2u,l:u32)->u32{return p.x+p.y*viewport.x+l*viewport.x*viewport.y;}
   fn representative(bucket:u32)->HistorySample {
-    for(var i=0u;i<SAMPLE_CAPACITY;i++) {
+    ${
+      presented
+        ? 'return loadPresentedGeometry(bucket);'
+        : `for(var i=0u;i<SAMPLE_CAPACITY;i++) {
       let s=${transport || confidence === 'gi' || confidence === 'directGI' ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+i);
       if s.birth!=0u${confidence === 'gi' || confidence === 'directGI' ? '&&(s.gi.flags&1u)==0u' : ''}{return s;}
     }
-    var empty:HistorySample;return empty;
+    var empty:HistorySample;return empty;`
+    }
   }
   ${
     independentSamples

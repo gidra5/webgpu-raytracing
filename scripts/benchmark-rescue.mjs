@@ -11,6 +11,21 @@ const depth = Number(process.env.RESCUE_DEPTH ?? 1024);
 const samples = Number(process.env.RESCUE_SAMPLES ?? 2);
 const grace = Number(process.env.RESCUE_GRACE ?? 2);
 const linearRange = Number(process.env.RESCUE_LINEAR ?? 1);
+const cellFootprint = Number(process.env.RESCUE_FOOTPRINT ?? 1.5);
+if (!Number.isFinite(cellFootprint) || cellFootprint < 1 || cellFootprint > 2)
+  throw Error('Cell footprint must be between 1 and 2');
+const diagnostics = process.env.RESCUE_DIAGNOSTICS === '1';
+const retentionDiagnostics = process.env.RESCUE_RETENTION_DIAGNOSTICS === '1';
+const owners = process.env.RESCUE_OWNERS ?? 'precomputed';
+const fallback = process.env.RESCUE_FALLBACK !== '0';
+const presentation = process.env.RESCUE_PRESENTATION ?? 'cached';
+if (!['cached', 'inline'].includes(presentation))
+  throw Error('RESCUE_PRESENTATION must be cached or inline');
+const profileFrames = Number(process.env.RESCUE_PROFILE_FRAMES ?? 0);
+if (!['precomputed', 'independent'].includes(owners))
+  throw Error('RESCUE_OWNERS must be precomputed or independent');
+if (!Number.isInteger(profileFrames) || profileFrames < 0)
+  throw Error('RESCUE_PROFILE_FRAMES must be a nonnegative integer');
 const directory = process.env.RESCUE_OUTPUT ?? '.cache/rescue-resolution';
 for (const n of [...sizes, steps, stationary, depth, samples, grace])
   if (!Number.isInteger(n) || n < 1)
@@ -60,8 +75,14 @@ try {
       if (m.type() === 'log') console.log(m.text());
     });
     page.on('pageerror', (e) => console.error(e.message));
+    const query = new URLSearchParams({
+      rescueOwners: owners,
+      rescuePresentation: presentation,
+    });
+    if (diagnostics) query.set('rescueDiagnostics', '');
+    if (retentionDiagnostics) query.set('rescueRetentionDiagnostics', '');
     await page.goto(
-      'http://127.0.0.1:3112/webgpu-raytracing/__rescue-benchmark'
+      'http://127.0.0.1:3112/webgpu-raytracing/__rescue-benchmark' + '?' + query
     );
     const run = await page.evaluate(
       async ({
@@ -72,8 +93,19 @@ try {
         samples,
         grace,
         linearRange,
+        cellFootprint,
+        diagnostics,
+        retentionDiagnostics,
+        owners,
+        fallback,
+        presentation,
+        profileFrames,
       }) => {
         const root = '/webgpu-raytracing/';
+        const analysePlacement = diagnostics
+          ? (await import(root + 'tests/support/rescuePlacement.ts'))
+              .analyseRescuePlacement
+          : undefined;
         const [
           { createRenderer },
           { createTestState },
@@ -113,6 +145,8 @@ try {
           reprojection: {
             secondaryPlanes: true,
             secondaryDepthResolution: depth,
+            cellFootprint,
+            preserveUnassigned: fallback,
           },
           camera: {
             projectionType: ProjectionType.Perspective,
@@ -129,7 +163,7 @@ try {
           motionBlur: { enabled: false },
           debugCacheStatistics: false,
         });
-        let renderer, validator;
+        let renderer, validator, profiler;
         const validationErrors = [];
         let frames = 0;
         const pose = (angle, initial = false) => {
@@ -173,11 +207,13 @@ try {
             meanMs: values.reduce((a, b) => a + b, 0) / values.length,
           };
         };
-        const visible = async () => {
+        let initialPixelCounts;
+        const visible = async (baseline = false) => {
           let count = 0,
             holes = 0,
             pixels = 0;
-          const layers = [];
+          const layers = [],
+            pixelCounts = [];
           for (let layer = 0; layer < 4; layer++) {
             const image = await renderer.captureLinear(layer);
             let observations = 0,
@@ -185,6 +221,7 @@ try {
               underfilled = 0,
               overfilled = 0;
             for (let i = 3; i < image.pixels.length; i += 4) {
+              pixelCounts.push(image.pixels[i]);
               count += image.pixels[i];
               holes += image.pixels[i] === 0 ? 1 : 0;
               pixels++;
@@ -201,15 +238,26 @@ try {
               overfilled,
             });
           }
+          if (baseline) initialPixelCounts = pixelCounts;
           return {
             observations: count,
             emptyLayerPixels: holes,
             layerPixels: pixels,
             layers,
+            changedLayerPixels: pixelCounts.reduce(
+              (n, v, i) => n + (v !== initialPixelCounts[i] ? 1 : 0),
+              0
+            ),
           };
         };
         try {
           renderer = await createRenderer(canvas, state);
+          if (profileFrames) {
+            const { createGpuPassProfiler } = await import(
+              root + 'scripts/support/gpu-pass-profiler.mjs'
+            );
+            profiler = createGpuPassProfiler(renderer.debugGPU.device);
+          }
           renderer.debugGPU.device.addEventListener('uncapturederror', (e) =>
             validationErrors.push(e.error.message)
           );
@@ -259,7 +307,7 @@ try {
             `${size}x${size}: populated N=${samples}, grace=${grace}, D=${depth}, b=${linearRange}`
           );
           const memory = renderer.memoryReport;
-          const initialVisible = await visible();
+          const initialVisible = await visible(true);
           state.setSettings({ pixelRenderProbability: 0 });
           validator = await createRescueValidator(
             renderer,
@@ -275,20 +323,66 @@ try {
           const still = [];
           for (let i = 0; i < stationary; i++) still.push(await frame());
           const moving = [];
+          const retentionEvents = {
+            inDomain: 0,
+            outOfDomain: 0,
+            retiredByPolicy: 0,
+            inDomainFinite: 0,
+            inDomainBackground: 0,
+            noCapacity: 0,
+            unreachable: 0,
+            competition: 0,
+          };
           for (let i = 0; i < steps; i++) {
             pose(i === steps - 1 ? 0.5 : 0.5 + ((i + 1) * 2 * Math.PI) / steps);
             moving.push(await frame());
+            if (retentionDiagnostics) {
+              const metrics = await renderer.inspectSecondaryMetrics();
+              for (const key of Object.keys(retentionEvents))
+                retentionEvents[key] +=
+                  metrics.unmatched[key] ?? metrics.placement[key];
+            }
             if ((i + 1) % 30 === 0 || i === steps - 1) {
+              const failures = diagnostics
+                ? await renderer.inspectSecondaryFailures()
+                : null;
+              const placement = failures
+                ? analysePlacement(
+                    failures,
+                    await renderer.readBuffer(
+                      'Sample history ' + ((frames - 1) % 2)
+                    )
+                  )
+                : undefined;
               checkpoints.push({
                 step: i + 1,
                 ...(await validator.check(frames)),
                 pool: await renderer.inspectSecondaryMetrics(),
+                placement,
               });
+              if (placement)
+                console.log(
+                  'Placement ' +
+                    size +
+                    ' at ' +
+                    (i + 1) +
+                    ' ' +
+                    JSON.stringify(placement.counts)
+                );
             }
             if ((i + 1) % 90 === 0)
               console.log(`${size}x${size}: ${i + 1}/${steps} orbit moves`);
           }
           const recoveredVisible = await visible();
+          const profiles = [];
+          for (const moving of [false, true]) {
+            for (let i = 0; i < profileFrames; i++) {
+              if (moving) pose(0.5 + ((i + 1) * 2 * Math.PI) / steps);
+              profiler.begin();
+              const wallMs = await frame();
+              profiles.push({ moving, wallMs, stages: await profiler.end() });
+            }
+          }
           const coveragePass = recoveredVisible.layers.every(
             (l) => l.underfilled === 0 && l.overfilled === 0
           );
@@ -307,6 +401,10 @@ try {
             samples,
             grace,
             linearRange,
+            cellFootprint,
+            owners,
+            fallback,
+            presentation,
             steps,
             degreesPerStep: 360 / steps,
             gpu: renderer.debugGPU.info,
@@ -320,12 +418,21 @@ try {
             stationary: summarize(still),
             moving: summarize(moving),
             timings: { stationary: still, moving },
+            profiles,
             validationErrors,
+            timingIncludesDiagnostics: diagnostics || retentionDiagnostics,
+            retentionEvents: retentionDiagnostics ? retentionEvents : undefined,
             retentionPass: checkpoints.every(
               (c) => !c.missing && !c.unknown && !c.changedRadiance
             ),
             ownershipPass: checkpoints.every((c) => !c.duplicates),
             coveragePass,
+            // Keep the strict N-per-pixel gate separate from recovery of the
+            // actual initial distribution (which may have f32 boundary holes).
+            roundTripPass:
+              failed.length === 0 &&
+              validationErrors.length === 0 &&
+              recoveredVisible.changedLayerPixels === 0,
             pass:
               failed.length === 0 &&
               coveragePass &&
@@ -346,25 +453,50 @@ try {
           };
         } finally {
           validator?.dispose();
+          profiler?.dispose();
           await renderer?.dispose();
           state.disposeState();
           canvas.remove();
         }
       },
-      { size, steps, stationary, depth, samples, grace, linearRange }
+      {
+        size,
+        steps,
+        stationary,
+        depth,
+        samples,
+        grace,
+        linearRange,
+        cellFootprint,
+        diagnostics,
+        retentionDiagnostics,
+        owners,
+        fallback,
+        presentation,
+        profileFrames,
+      }
     );
     results.push(run);
     await writeFile(
       `${directory}/results.json`,
       JSON.stringify(
         {
-          protocol: 'rescue-resolution-v2',
+          protocol: diagnostics
+            ? 'rescue-placement-v1'
+            : 'rescue-resolution-v2',
           browser: browser.version(),
           steps,
           depth,
           samples,
           grace,
           linearRange,
+          cellFootprint,
+          diagnostics,
+          retentionDiagnostics,
+          owners,
+          fallback,
+          presentation,
+          profileFrames,
           results,
         },
         null,

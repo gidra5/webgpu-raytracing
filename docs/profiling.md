@@ -502,3 +502,440 @@ in `.cache/rescue-n1`, `rescue-d128`, `rescue-b01`, `rescue-tight`, and
 `rescue-g1` and `rescue-coverage`. v2 additionally reports per-layer coverage and separate
 retention/ownership/coverage gates. A failed quality gate exits nonzero, even
 when the performance samples completed successfully.
+
+### Assignment causes, mixed surfaces and overlapping cells (2026-12-05)
+
+Run the rescue benchmark with `RESCUE_DIAGNOSTICS=1` to enable explicit GPU
+capture before unassigned preservation. Ordinary frames allocate no probe
+storage and execute no probe kernels. `inspectSecondaryFailures()` returns null
+unless the development URL includes `rescueDiagnostics`. Capture overflow is
+reported and rejects the experiment instead of silently truncating its cohort.
+
+These are **placement experiments, not a shipped change to runtime admission**.
+Geometry maps, the current gather, current per-cell capacities and existing
+primary assignments are captured on the GPU. The CPU replay keeps current
+primary history pinned, including background occupying primary slots. It then
+jointly places the remaining in-domain finite points into genuine primary and
+auxiliary cells using maximum-cardinality matching. No overflow slots are
+eligible. One record has one owner. Matching is checked against exhaustive small
+assignments, so the reported remaining count is a capacity bound for this graph,
+not merely the result of a greedy placement order. It is still conditional on
+the pinned primary population and current uniform layer resolutions.
+
+Other views, background directions and finite points outside the forward domain
+are counted separately and excluded from the placement cohort. Hidden points
+inside the forward domain remain part of storage demand; currently visible and
+hidden residuals are reported separately. Explicit GPU readbacks, replay CPU
+work and probe GPU work make these runs unsuitable for frame-time comparisons.
+Visible/hidden labels use the current BVH/side/peel classifier, not an independent
+ground-truth visibility oracle. The matching bound is conditional on that
+classifier as well as the pinned primary population.
+
+Three full 360-step / 1° cube-in-corner orbits were measured: 128² and 512² with
+N=1, grace=1, D=128, b=.1; and 128² with N=1, grace=2, D=32, b=.1. Four peels,
+Keep-first, FAST seed 42, p=0 after population, no reconstruction or filling.
+Across these runs all initial original records survived; this does not classify
+unassigned overflow retention as successful cell assignment.
+
+At the checked **30° pose at 512²**, all 377,537 in-domain finite points were
+currently visible within the configured peels:
+
+| Current GPU outcome                                    | Unique points |
+| ------------------------------------------------------ | ------------: |
+| Stored in primary cells                                |       254,563 |
+| Primary destination full                               |       122,678 |
+| Missing from primary despite free destination capacity |           296 |
+| Stored in auxiliary cells                              |        18,487 |
+| Unassigned, needing overflow preservation              |       104,487 |
+
+The last two rows partition the 122,974 points outside primary storage. All
+104,487 unassigned points had at least one **individually legal free auxiliary
+candidate** after current admission. That does not mean their alternatives have
+enough joint capacity. The replay below accounts for competition between them.
+All 296 free-primary misses had their old primary cell outside the bounded
+anchor-based gather window; none was an in-window omission or a miss from the
+secondary forward-projection worklist in this capture.
+
+The dominant avoidable limitation is confirmed in `rescueAssignment`: it returns
+the first matching layer, and retries a different plane after failure. It does
+not retry later matching layers on the same plane. Thus even existing strict
+admission rules can leave usable cells idle. Across the twelve checked poses at
+512², 2,120,155 of 2,132,711 unassigned sample–pose observations had a legal free
+candidate; 12,556 found all their strict candidates full. These are repeated
+sample–pose observations, not distinct samples lost over the orbit.
+
+Raster identity matching was not the dominant exclusive blocker in this fixture:
+no in-domain pending point lacked all matching raster layers. At 128²/N1/G2/D32,
+only five sample–pose observations had free candidates blocked solely by the
+stored-surface rule; 78,603 had a legal free candidate that was not reached and
+155 had all strict candidates full. This does not establish material/geometry
+generality; thin surfaces, cutouts and larger scenes need separate fixtures.
+
+The mixed replay permits different surfaces in a cell and searches all enabled
+cache layers. Therefore its improvement combines relaxed surface admission with
+complete layer/capacity placement; it must not be attributed solely to dropping
+triangle checks. It retains the auxiliary normal eligibility rule. A separate
+position-only variant measures removal of that rule.
+
+At 30°, remaining points with **no assigned cell**, excluding overflow storage:
+
+| Placement replay                                         | 128² / N1 G1 D128 | 512² / N1 G1 D128 | 128² / N1 G2 D32 |
+| -------------------------------------------------------- | ----------------: | ----------------: | ---------------: |
+| Current GPU                                              |             4,208 |           104,487 |              551 |
+| Mixed admission, complete placement, original footprints |               394 |            71,469 |                3 |
+| Primary footprint 1.5×, auxiliary 1×                     |               212 |            45,693 |                0 |
+| Primary 1×, auxiliary footprint 1.5×                     |                45 |            66,046 |                0 |
+| Both footprints 1.5×                                     |                22 |            40,961 |                0 |
+| Both footprints 2×                                       |                 0 |            31,075 |                0 |
+
+A 1.5× footprint has half-width .75 cells, extending .25 cell beyond each side
+of the original cell. A 2× footprint extends .5 cell beyond each side. Cells are
+additional eligible owners; observations are neither duplicated nor splatted.
+These promising first-turn results do not mean every pose fits. At the checked
+210° pose at 512², both-1.5× still left 220,863 points without an owner: 13,952
+currently visible and 206,911 hidden within the forward domain.
+
+**Neighborhood discovery is measured separately.** Primary queries search the
+neighboring owner cells around the destination pixel; all new primary owners
+were within that query. Auxiliary queries use the actual GPU-traced jittered
+camera anchor for the target pixel/peel, search the relevant cell neighborhood
+in both signed half-planes and every cache layer, then require sample position
+and visibility validation. This is not an oracle query using the retained
+sample's exact world position.
+
+At 512²/30°, the mixed-center assignment had 1,382 auxiliary anchor discovery
+misses among its assigned visible points. Both-1.5× reduced this to 100, and
+both-2× to 81, but did not eliminate it. At 128²/30° the corresponding values
+were 636 / 51 / 44. Placement success therefore remains insufficient evidence
+for successful end-to-end reuse. The current runtime still forward-projects its
+auxiliary records; these counts evaluate a proposed spatial neighborhood query,
+not a claim that the existing forward-projection pass missed those records.
+
+Results: `.cache/rescue-failure-causes/results.json` and
+`.cache/rescue-failure-surfaces/results.json`. Reproduce with `RESCUE_SIZES=128,512`,
+`RESCUE_SAMPLES=1`, `RESCUE_GRACE=1`, `RESCUE_DEPTH=128`, `RESCUE_LINEAR=.1`,
+`RESCUE_DIAGNOSTICS=1`, then `npm run benchmark:rescue`. The second configuration
+uses size 128, grace 2 and depth 32. JSON exposes the actual counts, excluded
+domains, layer-search failures, replay residuals and neighborhood discovery
+misses. No new view pipeline, layer scaling or runtime overlap policy was added.
+
+## Shared backward gather (2026-12-05)
+
+The focused primary-plus-four-rescue-plane path now uses a common backward
+spatial query over every previous plane/layer. Storage admits mixed surfaces and
+overlapping half-open owner footprints; display reuse independently requires
+exact pixel ownership and current visibility. A fixed distance/normal score and
+cell-index tie break select one owner per source from frozen round capacities.
+This section supersedes the earlier forward-assignment runtime description;
+the strict-surface captures above remain historical counterfactuals.
+
+Ownership strategies are compared with `RESCUE_OWNERS=precomputed` and
+`RESCUE_OWNERS=independent`. The former stores winners only for the current retry
+round, never across moving frames. The latter evaluates the same rule inside
+each gather after a capacity snapshot. Both avoid atomic winner arbitration.
+The measured default is precomputed; the independent mode remains available
+only as a development comparison.
+
+`RESCUE_PROFILE_FRAMES=8` adds separate stationary/moving GPU timestamp captures
+after the measured orbit. These explicit diagnostic frames add timestamp
+queries and readbacks; ordinary timing frames and renderer use neither.
+Per-pass data separates gathering, presentation, owner selection and fallback
+maintenance. The fallback's population is indexed compactly; assigned samples
+do not enter its forward pixel index. Its remaining unmatched/free-slot index
+has only two buckets, not one bucket for every auxiliary cell.
+
+The benchmark pins `RESCUE_FOOTPRINT` (default 1.5) alongside resolution, N, grace,
+depth resolution, linear range, seed and orbit step count. Interactive defaults
+can therefore change without changing the fixture. `coveragePass` still means
+exactly N observations at every pixel/layer. `roundTripPass` separately requires
+the exact initial per-pixel count distribution, original keys/radiance, unique
+ownership and zero pool drops. Equal totals alone do not pass that check.
+
+Exploratory 64-step full orbits through 512² retained every original record,
+with no duplicate references or changed radiance. At 512² this is 1,048,576
+observations. Initial/final distributions were identical, including 41 already
+empty layer/pixel locations (8 in the visible layer). Their strict coverage gate
+therefore remains failed despite successful round-trip recovery. These initial
+projection holes are a separate issue from samples being lost during movement.
+Artifacts: `.cache/backward-large/results.json`. These exploratory runs inherited
+the interactive owner footprint; use the explicitly pinned comparison for
+ownership performance conclusions.
+
+### Idle-GPU ownership comparison
+
+RTX 3070, 64², four peels, N=1, grace=1, D=128, b=.1, footprint=1.5,
+Keep-first, FAST seed 42. Populate once, then p=0 with no reconstruction, filling
+or new lighting. Each mode uses a fresh browser context, 12 warm-up frames,
+32 stationary frames and a 64-step full orbit (5.625° per move). The other
+renderer was paused. Earlier runs interrupted by external GPU activity are
+excluded from this comparison.
+
+| Mode                              | Stationary median | Moving median | Moving owner selection + gather GPU | Allocated |
+| --------------------------------- | ----------------: | ------------: | ----------------------------------: | --------: |
+| Winners precomputed per round     |          14.45 ms |      13.65 ms |                             1.08 ms | 26.26 MiB |
+| Same rule independently evaluated |          13.85 ms |      24.60 ms |                             7.89 ms | 26.82 MiB |
+
+Both modes preserve all 16,384 original records, their radiance and exact final
+per-pixel counts, with no duplicate ownership or pool drops. They finish with
+the same 1,688 auxiliary records, of which 675 are unassigned fallback records.
+Precomputation is therefore retained for reuse within a round, not as a cache
+across camera changes. There is no atomic min/claim owner arbitration in either
+mode. Independent evaluation needs frozen capacity snapshots to preserve the
+same deterministic rule while neighboring cells commit their choices.
+
+Separate GPU captures average eight poses following the full orbit, covering
+the first 45° again; these are not whole-orbit GPU means. Precomputed selection
+costs .34 ms and gathering .75 ms, versus .07 ms snapshots and 7.82 ms gathering
+for independent evaluation. Presentation costs 2.49 / 2.39 ms respectively.
+Ordinary wall-time medians above exclude the explicit profiler readbacks.
+Summed pass times do not include buffer copies, clears or inter-pass barriers.
+
+Artifacts: `.cache/backward-idle-precomputed/results.json` and
+`.cache/backward-idle-independent/results.json`. Reproduce with `RESCUE_SIZES=64`,
+`RESCUE_SAMPLES=1`, `RESCUE_GRACE=1`, `RESCUE_DEPTH=128`, `RESCUE_LINEAR=.1`,
+`RESCUE_FOOTPRINT=1.5`, `RESCUE_STEPS=64`, `RESCUE_STATIONARY=32`,
+`RESCUE_PROFILE_FRAMES=8`, changing only `RESCUE_OWNERS` between runs.
+
+### Pinned 512² follow-up and remaining bottlenecks
+
+The same explicitly pinned N1/G1/D128/b.1/footprint1.5 fixture at 512² retains
+all 1,048,576 originals with no duplicates, changed radiance or capacity drops.
+All initial per-pixel counts are recovered exactly. Its strict coverage gate
+still fails: 41 initial holes (8 on layer zero) persist, with matching overfilled
+locations; no additional holes are introduced by the orbit. The benchmark exits
+unsuccessfully for that strict gate while reporting `roundTripPass: true`.
+
+Stationary/moving medians are 23.10 / 91.70 ms, with 288.66 MiB allocated. Eight
+separate moving GPU captures average 47.52 ms presentation, 12.45 ms gather and
+6.48 ms owner selection. Fallback-related passes total 10.62 ms (6.26 ms for the
+stationary captures), excluding copies/clears/barriers. Conservative retention
+is therefore measurable overhead, not free. At the returned pose, 81,109 records
+occupy auxiliary storage; 70,527 of them are unassigned. Keeping them alive is
+not evidence that every sample found an assigned cell.
+
+This implementation is slower than the earlier forward-indexed D128 fixture;
+it must not be reported as a renderer speedup. Presentation's expanded spatial
+search and repeated exact visibility work are now the largest optimization
+target. The pass timings do not separate those two costs internally. Additional
+targets are dense empty-cell traversal and fallback maintenance. R08/R12 remain
+open. Artifact: `.cache/backward-idle-large/results.json`.
+
+Validation: 44 focused checks cover existing sample-history rendering, rescue
+orbits (including 360 one-degree steps), grace growth, GPU worklists with direct
+and indirect dispatch, diagnostics/validation fault injection, placement,
+settings, UI, reprojection and preflight. One grace-copy shader identifier was
+rejected by WGSL; after correction its targeted rerun passes. Type checking,
+production build and repository formatting pass. This is not a full-suite run.
+
+## Presentation classification and optional fallback (2026-12-05)
+
+The earlier 92 ms moving result included a presentation implementation that
+repeatedly projected candidates and evaluated the same sample's visibility for
+different output peels. Neighboring pixels rejected it by exact projected pixel
+before tracing visibility, but still paid candidate loads/projection costs.
+Auxiliary queries can cover long log-depth spans, and underfilled pixels also
+tried neighboring geometric hints even when no further samples existed.
+
+The new pass classifies each current retained observation once into an exact
+display pixel/visible peel, using the unchanged visibility/cutout rules. It
+reuses the dead owner-key scratch column. Output occupancy/counts reuse the dead
+primary-to-old-source mapping column. Integer counts are atomic; colors are not.
+Gathers reject unrelated IDs before fetching RGB or projecting, skip known-empty
+outputs, and stop once all observations for that output have been found. No
+persistent per-sample storage or CPU readback is added.
+
+Fallback is controlled by **Render → Reprojection → Preserve unassigned samples
+(fallback)** (`reprojection.preserveUnassigned`, default true). Enabled: pair
+unmatched inherited sources with vacant auxiliary slots, flag them unassigned,
+and maintain their compact pixel index for subsequent gather/presentation.
+Disabled: skip those maintenance/query passes and discard unmatched sources.
+The toggle preserves assigned history and the sampling clock. Pool/worklist
+reservations stay allocated to permit switching without recreating history.
+Enabling it again cannot recover discarded records.
+
+### Matched 512² comparison
+
+Same RTX 3070 fixture as above: four peels, N1/G1/D128/b.1, footprint1.5,
+Keep-first, FAST seed42, no reconstruction/filling, populate once and then p=0.
+Each variant uses a fresh context, 12 warm-up frames, 32 stationary frames and
+64 full-orbit moves of 5.625°. No other GPU workload ran during measurement.
+
+| Variant                                            | Stationary median | Moving median | Final original records |
+| -------------------------------------------------- | ----------------: | ------------: | ---------------------: |
+| Inline visibility, fallback on                     |          22.95 ms |      85.75 ms |              1,048,576 |
+| Classification + count-based stopping, fallback on |          14.40 ms |      42.25 ms |              1,048,576 |
+| Classification + stopping, fallback off            |           8.40 ms |      14.45 ms |                  **0** |
+
+Both fallback-on variants recover identical initial per-pixel counts, with no
+duplicate references, changed radiance or missing originals. The 41 initial
+projection holes remain, so the strict coverage gate/benchmark exit status still
+fails while `roundTripPass` succeeds. The small GPU comparison fixture additionally
+checks exact linear pixel/color equality between inline and classified modes.
+
+The fallback-off full orbit is **not an equal-quality speedup**: all observations,
+including finite surface records, eventually disappear. Its static measurement
+before movement still contains the full initial population, making 14.40 versus
+8.40 ms the cleaner stationary maintenance comparison. Its later GPU captures
+have an empty sample population. Forward-domain exits and assignment/discovery
+failures both discard records without fallback; this run alone does not separate
+their contributions. Standalone assigned-cell retention remains an open issue.
+
+Separate GPU timestamp captures average eight poses following each orbit:
+
+| GPU stage               | Inline + fallback | Classified + fallback |
+| ----------------------- | ----------------: | --------------------: |
+| Classification          |                 — |                .90 ms |
+| Presentation gather     |          40.14 ms |                .98 ms |
+| Cache gather            |          11.65 ms |              11.58 ms |
+| Owner selection         |           5.73 ms |               5.70 ms |
+| Fallback-related passes |          10.96 ms |              10.90 ms |
+
+Classification plus presentation drops from 40.14 to 1.88 ms in these sampled
+poses. Cache gathering/ownership and fallback maintenance now dominate. Summed
+pass times exclude copies, clears and barriers and sample only the first 45°
+following the completed orbit; they are not whole-orbit GPU averages. With
+fallback off, the profiler records zero fallback passes; its .07 ms presentation
+and .31 ms classification reflect an empty cache and must be labeled accordingly.
+Allocated capacity remains about 288.66 MiB in every variant.
+
+Artifacts: `.cache/presentation-final-512-{inline,cached,off}/results.json`.
+Reproduce with the preceding pinned benchmark settings, plus
+`RESCUE_PRESENTATION=inline|cached` and `RESCUE_FALLBACK=1|0`.
+`rescuePresentation=inline` is development-only; production uses classification.
+`tests/presentation.spec.ts` verifies visibility-call bounds, matching linear
+images while moving, and fallback off/on behavior without history reset or
+resurrection. Settings/UI tests cover validation and the new toggle.
+
+Validation after count-based skipping: the presentation regression passes with
+exact inline/classified image equality, bounded visibility calls, and fallback
+off/on checks. The 360-step, one-degree cube orbit also passes, preserving all
+8,192 originals/radiance and recovering all initial visible observations.
+The 21 focused presentation/settings/UI checks, type checking, production build
+and repository formatting pass. An interrupted browser connection was rerun;
+the completed orbit took longer under another GPU workload. Performance numbers
+above come from the earlier isolated runs, not that loaded validation rerun.
+
+## Translation loss and hole-filling bands (2026-12-05)
+
+Two defects were isolated rather than hiding the symptoms through fallback or
+more hole filling:
+
+- Owner ranking could pick a cell whose backward queries never visit the old
+  source. Such a source was rejected by every other gather because its canonical
+  owner was elsewhere. Owner selection now tests the same old-plane neighborhood
+  bounds, retained-fragment hint and optional fallback lookup as destination
+  gathering before accepting the preferred cell.
+- Reconstruction still treated primary storage buckets as display pixels and
+  visibility layers. With overlap/mixed-surface storage, a pixel displaying the
+  green cube could receive geometry belonging to the red wall. Hole filling then
+  rejected valid neighbors along storage/triangle boundaries. Presentation now
+  exports its actual representative source ID through the already allocated
+  scratch column, and reconstruction loads that primary/auxiliary observation.
+  Missing displayed observations get anchors regardless of primary-cell occupancy.
+  Confidence uses the raw displayed population and conservatively treats temporal
+  cache observations as overlapping, rather than reading unrelated storage lists.
+
+`tests/rescueTranslation.spec.ts` covers a flat wall and a layered, offset cube,
+with no fallback, no new lighting after population, and 64 forward/backward moves
+between camera z=5 and z=5.2. All original 1,024 / 4,096 observations survive with
+unchanged radiance and unique ownership. Disabling only the reachability predicate
+reproduces loss on the cube at the second move, z=5.0292893: 4,095/4,096 remain.
+Restoring the fix retains all 4,096 through four complete cycles. Keeping the
+old reconstruction lookup while retaining the other fixes reproduces a cube
+pixel tagged as wall geometry; the corrected presented-surface regression passes.
+
+Paired 384×288 reference-room captures use identical settings, stored samples,
+camera trajectory and raw coverage. At the away pose both have 110,824 visible
+observations and 25,470 empty primary display pixels. Only the reconstruction
+lookup differs; the corrected capture removes the dark wall/box bands without
+adding observations. Compare `.cache/line-artifacts-before/away.png` and
+`.cache/line-artifacts-fixed/away.png`. JSON in those directories records settings
+and counts; return-pose captures are included too. These are visual checks,
+not isolated performance measurements.
+
+Ten focused GPU checks covering translation, presented geometry, presentation,
+spatial/temporal reconstruction, EMA and anchor consensus pass. The existing
+32-step full orbit also retains/re-presents all 8,192 records. Type checking,
+production build and formatting are checked separately. Reconstruction metadata
+now supports explicit diagnostic copies; the generic readback API rejects buffers
+without COPY_SRC instead of returning misleading zeros after a validation error.
+
+This fixes unreachable-owner selection, not global matching under unlimited
+motion: finite capacity, range/domain exits and bounded discovery still apply.
+The earlier fallback-off full-orbit figures remain historical measurements.
+
+### Count-based retention without fallback (2026-12-05)
+
+Keep first now reserves fitting prior occupants and uses bounded per-cell offers
+for moving records. Primary vacancies are tried before auxiliary rescue cells.
+Owner selection inserts source indices into deterministic
+atomic candidate slots; cell gathering copies their payloads once. This removes
+geometry-anchor discovery from Keep-first assignment. Per-cell counts replace
+capacity scans and bound retained-payload queries. There is no active-cell list
+or new payload archive. Other policies retain backward gathering. Auxiliary
+payload loads/stores no longer use atomics; shared flags/IDs/counts still do.
+
+A count-based backward-only trial at 128², N1/G2/D128/b.1 lost
+16,364 in-domain observations during the 64-step corner orbit: 14,591 could not
+be discovered by their candidate cells, 1,728 still competed for free cells
+after three rounds, and 45 had no free candidate. Increasing only the backward
+footprint coverage reduced the losses slightly while increasing cost, so that
+experiment was not retained. Direct cell offers remove discovery losses; more
+placement rounds resolve most remaining contention.
+
+`RESCUE_RETENTION_DIAGNOSTICS=1` enables aggregate placement diagnosis and an
+explicit small metrics readback after each measured frame. These readbacks are
+outside the frame timer but perturb scheduling; use a separate run without this
+flag for performance. All cases below use 64 moves of 5.625°, four peels, N1,
+grace 2, D128, b=.1, a 1.5-cell footprint, strict p=0 after initial population,
+no GI/reconstruction, and **fallback off**. Initial sample positions/radiance are
+validated independently on the GPU. No unknown, duplicated or changed-radiance
+records were found at the checkpoints.
+
+| Render size | Initial records | Outside-domain losses | In-domain: no free candidate | In-domain: round limit | Discovery losses | Final records |
+| ----------- | --------------: | --------------------: | ---------------------------: | ---------------------: | ---------------: | ------------: |
+| 128²        |          65,536 |                48,403 |                          657 |                    465 |                0 |        16,011 |
+| 512²        |       1,048,576 |               753,607 |                       51,291 |                 62,131 |                0 |       181,547 |
+
+Domain exits account for 97.7% / 86.9% of losses respectively. They include
+background directions and finite points leaving the forward angular/depth range;
+only the forward cache volume is enabled in this path. A locally full candidate
+set does not prove that a global rearrangement could not retain more samples.
+The round limit is bounded work, not a maximum matching algorithm. At 512²,
+101,979 in-domain finite records and 11,443 background records still fail
+assignment over the orbit. These are remaining defects/representation pressure,
+not reclassified as offscreen losses.
+
+A separate 512² run with the same settings and no retention-diagnostic reads
+matches the 181,547 final records and measures **8.70 ms stationary / 14.95 ms
+moving** (moving p95 18.3 ms). It allocates 516.91 MiB excluding validation
+resources. Eight post-orbit moving GPU profiles average 3.24 ms in owner selection,
+.79 ms in gathering, .84 ms in classification, .27 ms in presentation and .61 ms
+in geometry maps/anchors. These profiles use the depleted population after the
+orbit; they are not an equal-population speedup comparison. The warmed-frame GPU
+regression checks that bank swaps do not recreate compute pipelines: the bank
+selector is uniform data, not a changing shader source constant.
+
+For a population-controlled historical comparison, fallback is enabled only for
+this separate run: 512²/N1/G1/D128/b.1 with all 1,048,576 original records retained
+at every checkpoint. Moving median changes from 39.60 to **28.95 ms** (27% lower),
+while stationary changes from 13.45 to **15.60 ms** (slower). New per-cell count
+banks and bounded candidate scratch add 32 MiB: 288.66 → 320.66 MiB. Final visible
+counts match the baseline, including its 41 pre-existing empty layer pixels;
+there are no new missing/duplicate records or radiance changes. Stationary fallback
+maintenance and owner selection remain work to optimize. This is a same-protocol,
+same-GPU comparison to the historical run, not a concurrent A/B measurement.
+
+Artifacts: `.cache/retention-complete-off/results.json` (aggregate causes at both
+sizes), `.cache/retention-perf-off/results.json` (normal fallback-off performance),
+and `.cache/retention-complete-on/results.json` (equal original population with
+fallback). The previous comparison is `.cache/bottlenecks-current-512/results.json`.
+
+The new no-fallback cube-only test keeps all 126 finite observations through a
+64-step full orbit; its remaining losses are background directions, including
+172 in-domain capacity/contention losses. It also checks packed payload/count
+agreement. Stationary replacement tests ensure that Replace-oldest/Reservoir
+retirement does not create unassigned history. Existing exact-pixel coverage
+and all-original retention benchmark gates remain unchanged: the corner runs
+above intentionally fail those stricter gates because domain exits are allowed
+and lost observations are not silently refilled.

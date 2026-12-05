@@ -36,6 +36,21 @@ describe('settings changes', () => {
         state.setSettings({ reprojection: { secondaryPlanes: 1 as any } })
       ).toThrow('secondary');
       expect(state.store.reprojection.secondaryPlanes).toBe(true);
+      state.setRuntime('counter', 12);
+      state.setSettings({ reprojection: { cellFootprint: 1.5 } });
+      expect(state.store.reprojection.cellFootprint).toBe(1.5);
+      expect(state.runtime.counter).toBe(12);
+      state.setSettings({ reprojection: { preserveUnassigned: false } });
+      expect(state.store.reprojection.preserveUnassigned).toBe(false);
+      expect(state.runtime.counter).toBe(12);
+      expect(() =>
+        state.setSettings({ reprojection: { preserveUnassigned: 1 as any } })
+      ).toThrow('secondary');
+      state.setSettings({ reprojection: { cellFootprint: 2.1 } });
+      expect(state.store.reprojection.cellFootprint).toBe(2);
+      expect(() =>
+        state.setSettings({ reprojection: { cellFootprint: NaN } })
+      ).toThrow('reprojection.cellFootprint');
     } finally {
       state.disposeState();
     }

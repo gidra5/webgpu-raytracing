@@ -1,6 +1,6 @@
 export default /* wgsl */ `
   struct FaceIntersectonResult {barycentric:vec3f,hit:bool}
-  fn intersectTriangle(ray:Ray,face:Face,interval:Interval,backface:bool)->FaceIntersectonResult {
+  fn intersectTriangleWithGeometry(ray:Ray,face:Face,interval:Interval,backface:bool,geometryOnly:bool)->FaceIntersectonResult {
     let p0=faceVertex(face,0u);let e1=face.e1;let e2=face.e2;
     let h=cross(ray.dir,e2);let det=dot(e1,h);
     if abs(det)<1e-10 || (backface && det>=0.0) {return FaceIntersectonResult(vec3f(interval.max,0,0),false);}
@@ -14,11 +14,13 @@ export default /* wgsl */ `
     if v< -edgeTolerance||u+v>1.0+edgeTolerance{return FaceIntersectonResult(vec3f(interval.max,0,0),false);}
     let t=dot(e2,q)*inverseDet;
     var uv=max(vec2f(u,v),vec2f(0));if uv.x+uv.y>1.0{uv/=uv.x+uv.y;}
-    let accepted=intervalSurrounds(interval,t)&&visibleMaterial(face,uv,det>0.0);
+    let accepted=intervalSurrounds(interval,t)&&visibleMaterial(face,uv,geometryOnly||det>0.0);
     return FaceIntersectonResult(vec3f(t,uv),accepted);
   }
-  fn rayIntersectFace(ray:Ray,face:Face,interval:Interval)->FaceIntersectonResult{return intersectTriangle(ray,face,interval,false);}
-  fn rayIntersectBackface(ray:Ray,face:Face,interval:Interval)->FaceIntersectonResult{return intersectTriangle(ray,face,interval,true);}
+  fn intersectTriangle(ray:Ray,face:Face,interval:Interval,backface:bool)->FaceIntersectonResult{return intersectTriangleWithGeometry(ray,face,interval,backface,false);}
+  fn rayIntersectFace(ray:Ray,face:Face,interval:Interval)->FaceIntersectonResult{return intersectTriangleWithGeometry(ray,face,interval,false,false);}
+  fn rayIntersectBackface(ray:Ray,face:Face,interval:Interval)->FaceIntersectonResult{return intersectTriangleWithGeometry(ray,face,interval,true,false);}
+  fn rayIntersectGeometry(ray:Ray,face:Face,interval:Interval)->FaceIntersectonResult{return intersectTriangleWithGeometry(ray,face,interval,false,true);}
   struct BVIntersectionResult {hit:bool,t:f32}
   // One reciprocal per ray axis, shared by every box in a traversal. Parallel
   // slabs use finite sentinels so rays on box faces never evaluate 0 * infinity.

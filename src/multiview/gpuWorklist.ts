@@ -15,6 +15,7 @@ export function createGpuBucketWorklist(
     pageLimit?: number;
     label?: string;
     tag?: (buffer: GPUBuffer) => GPUBuffer;
+    indirect?: boolean;
   } = {}
 ) {
   if (
@@ -50,7 +51,8 @@ export function createGpuBucketWorklist(
       label,
       GPUBufferUsage.STORAGE |
         GPUBufferUsage.COPY_SRC |
-        GPUBufferUsage.COPY_DST,
+        GPUBufferUsage.COPY_DST |
+        (options.indirect ? GPUBufferUsage.INDIRECT : 0),
       (words, name, usage) => {
         const buffer = device.createBuffer({
           label: name,
@@ -66,6 +68,7 @@ export function createGpuBucketWorklist(
     throw error;
   }
   const width = device.limits.maxComputeWorkgroupsPerDimension;
+  let indirect: GPUBuffer | undefined;
   const code = /*wgsl*/ `
     struct Words{v:array<atomic<u32>>} struct Input{v:array<u32>}
     @group(0) @binding(0) var<storage,read_write> a:Words;
@@ -75,6 +78,7 @@ export function createGpuBucketWorklist(
     fn store(i:u32,x:u32){if i<${pages.pageWords}u{atomicStore(&a.v[i],x);}else{atomicStore(&b.v[i-${pages.pageWords}u],x);}}
     fn add(i:u32,x:u32)->u32{if i<${pages.pageWords}u{return atomicAdd(&a.v[i],x);}return atomicAdd(&b.v[i-${pages.pageWords}u],x);}
     fn item(id:vec3u)->u32{return id.x+id.y*${width}u*64u;}
+    @compute @workgroup_size(1) fn prepareDispatch(){let groups=(min(input.v[0],${capacity}u)+63u)/64u;store(2u,min(groups,${width}u));store(3u,max(1u,(groups+${width - 1}u)/${width}u));store(4u,1u);}
     @compute @workgroup_size(64) fn count(@builtin(global_invocation_id) id:vec3u){
       let i=item(id);if i==0u&&input.v[0]>${capacity}u{atomicOr(&a.v[0],1u);}
       if i>=min(input.v[0],${capacity}u){return;}let key=input.v[4u+i];if key==0xffffffffu{return;}
@@ -94,9 +98,17 @@ export function createGpuBucketWorklist(
   let pipelines: Record<
       'count' | 'scan' | 'blockScan' | 'addBlocks' | 'scatter',
       GPUComputePipeline
-    >,
+    > & { prepareDispatch: GPUComputePipeline },
     binding: GPUBindGroupLayout;
   try {
+    if (options.indirect) {
+      indirect = device.createBuffer({
+        label: label + ' indirect arguments',
+        size: 16,
+        usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+      });
+      options.tag?.(indirect);
+    }
     binding = device.createBindGroupLayout({
       entries: [0, 1, 2].map((binding) => ({
         binding,
@@ -109,7 +121,14 @@ export function createGpuBucketWorklist(
     });
     const module = device.createShaderModule({ label, code });
     pipelines = Object.fromEntries(
-      ['count', 'scan', 'blockScan', 'addBlocks', 'scatter'].map((entry) => [
+      [
+        'count',
+        'scan',
+        'blockScan',
+        'addBlocks',
+        'scatter',
+        'prepareDispatch',
+      ].map((entry) => [
         entry,
         device.createComputePipeline({
           label: label + ' ' + entry,
@@ -120,6 +139,7 @@ export function createGpuBucketWorklist(
     ) as typeof pipelines;
   } catch (error) {
     pages.buffers.forEach((b) => b.destroy());
+    indirect?.destroy();
     throw error;
   }
   const groups = new WeakMap<GPUBuffer, GPUBindGroup>();
@@ -148,6 +168,16 @@ export function createGpuBucketWorklist(
       clearPages(encoder, pages, 0, 32);
       clearPages(encoder, pages, layout.counts * 4, buckets * 4);
       clearPages(encoder, pages, layout.cursors * 4, buckets * 4);
+      if (options.indirect) {
+        const pass = encoder.beginComputePass({
+          label: label + ' prepare indirect',
+        });
+        pass.setPipeline(pipelines.prepareDispatch);
+        pass.setBindGroup(0, group);
+        pass.dispatchWorkgroups(1);
+        pass.end();
+        encoder.copyBufferToBuffer(pages.buffers[0], 8, indirect!, 0, 12);
+      }
       for (const [entry, count] of [
         ['count', Math.ceil(capacity / 64)],
         ['scan', blocks],
@@ -161,7 +191,9 @@ export function createGpuBucketWorklist(
         const pass = encoder.beginComputePass({ label: label + ' ' + entry });
         pass.setPipeline(pipelines[entry]);
         pass.setBindGroup(0, group);
-        pass.dispatchWorkgroups(Math.min(count, width), y);
+        if (options.indirect && (entry === 'count' || entry === 'scatter'))
+          pass.dispatchWorkgroupsIndirect(indirect!, 0);
+        else pass.dispatchWorkgroups(Math.min(count, width), y);
         pass.end();
       }
     },
@@ -169,6 +201,7 @@ export function createGpuBucketWorklist(
       if (disposed) return;
       disposed = true;
       pages.buffers.forEach((b) => b.destroy());
+      indirect?.destroy();
     },
   };
 }

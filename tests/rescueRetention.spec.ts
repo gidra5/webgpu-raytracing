@@ -1,0 +1,214 @@
+import { expect, it, vi } from 'vitest';
+import { mat4, quat, vec3 } from 'gl-matrix';
+import { createRenderer } from '../src/render';
+import { SampleRetention, viewportSampleCapacity } from '../src/store';
+import { sampleHistoryLayout } from '../src/shaders/sampleHistory';
+import { createTestState } from './support/appState';
+import { createRescueValidator } from './support/rescueValidation';
+import { cube } from './support/secondaryScene';
+
+it('retains in-frustum cube observations through an orbit without an unassigned pool', async () => {
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'width:32px;height:32px';
+  document.body.append(canvas);
+  const state = createTestState();
+  state.setSettings({
+    randomSeed: 42,
+    camera: { near: 0.01, far: 50 },
+    multiview: { enabled: false, reprojectionCapacityScale: 2, linearRange: 1 },
+    reprojection: {
+      secondaryPlanes: true,
+      secondaryDepthResolution: 128,
+      cellFootprint: 1.5,
+      preserveUnassigned: false,
+    },
+    gBuffer: { layers: 4, samples: 1, policy: SampleRetention.KeepFirst },
+    gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+    reconstructionOptions: { fillHoles: false, emaEnabled: false },
+    bloom: { enabled: false },
+    motionBlur: { enabled: false },
+  });
+  const renderer = await createRenderer(canvas, state);
+  let validator: Awaited<ReturnType<typeof createRescueValidator>> | undefined;
+  let frames = 0;
+  const pose = (angle: number, initial = false) => {
+    const position = vec3.fromValues(
+      5 * Math.sin(angle),
+      1.4,
+      5 * Math.cos(angle)
+    );
+    const world = mat4.targetTo(mat4.create(), position, [0, 0, 0], [0, 1, 0]);
+    const orientation = mat4.getRotation(quat.create(), world);
+    if (initial) state.setCamera(Array.from(position), Array.from(orientation));
+    else {
+      state.setRuntime('position', position);
+      state.setRuntime('orientation', orientation);
+      state.cameraMoved();
+    }
+  };
+  try {
+    await renderer.loadScene({
+      name: 'Retained cube',
+      models: [cube()],
+      materials: [
+        {
+          name: 'Cube',
+          color: vec3.create(),
+          emission: vec3.fromValues(0, 1, 0),
+          doubleSided: true,
+        },
+      ],
+    });
+    pose(0.5, true);
+    await renderer.renderFrame(frames++);
+    validator = await createRescueValidator(
+      renderer,
+      sampleHistoryLayout(4096, viewportSampleCapacity(state.store)),
+      frames
+    );
+    const initial = await validator.check(frames);
+    expect(initial.finite).toBeGreaterThan(100);
+    state.setSettings({ pixelRenderProbability: 0 });
+    const losses = {
+      inDomain: 0,
+      outOfDomain: 0,
+      retiredByPolicy: 0,
+      inDomainFinite: 0,
+      inDomainBackground: 0,
+    };
+    for (let step = 1; step <= 64; step++) {
+      pose(step === 64 ? 0.5 : 0.5 + (step * Math.PI) / 32);
+      await renderer.renderFrame(frames++);
+      expect(state.runtime.error).toBe('');
+      const metrics = (await renderer.inspectSecondaryMetrics())!;
+      expect(metrics.unassigned).toBe(0);
+      expect(metrics.dropped).toBe(
+        metrics.unmatched.inDomain + metrics.unmatched.outOfDomain
+      );
+      for (const key of Object.keys(losses) as (keyof typeof losses)[])
+        losses[key] += metrics.unmatched[key];
+      const check = await validator.check(frames);
+      expect(check.duplicates).toBe(0);
+      expect(check.changedRadiance).toBe(0);
+      expect(check.unknown).toBe(0);
+    }
+    const final = await validator.check(frames);
+    console.log('No-fallback cube orbit', { initial, final, losses });
+    expect(final.finite).toBe(initial.finite);
+    expect(losses.inDomainFinite).toBe(0);
+    expect(losses.inDomain).toBe(
+      losses.inDomainFinite + losses.inDomainBackground
+    );
+    expect(losses.outOfDomain).toBeGreaterThan(losses.inDomain);
+    expect(losses.retiredByPolicy).toBe(0);
+    expect(final.missing).toBe(losses.inDomain + losses.outOfDomain);
+    const compile = vi.spyOn(
+      renderer.debugGPU!.device,
+      'createComputePipeline'
+    );
+    try {
+      await renderer.renderFrame(frames++);
+      await renderer.renderFrame(frames++);
+      expect(compile).not.toHaveBeenCalled();
+    } finally {
+      compile.mockRestore();
+    }
+
+    // Counts must describe packed assigned prefixes, not unassigned payloads or
+    // old display counts. Check both physical banks against the completed frame.
+    const capacity = viewportSampleCapacity(state.store);
+    const primaryCells = 4096;
+    const secondaryCells = 4 * 32 * 128 * 4;
+    const slots = primaryCells * capacity;
+    const secondarySlots = secondaryCells * capacity;
+    const anchorWord = Math.ceil((4 + 2 * (slots + secondarySlots)) / 4) * 4;
+    const countWord = anchorWord + slots;
+    const input = new Uint32Array(
+      await renderer.readBuffer('Secondary gather and fallback scratch')
+    );
+    const primary = new Uint32Array(
+      await renderer.readBuffer('Sample history ' + ((frames - 1) % 2))
+    );
+    const secondary = new Uint32Array(
+      await renderer.readBuffer('Secondary samples ' + (frames % 2))
+    );
+    const layout = sampleHistoryLayout(primaryCells, capacity);
+    const births =
+      layout.sampleArrays.find((a) => a.name === 'births')!.offset / 4;
+    for (let cell = 0; cell < primaryCells + secondaryCells; cell++) {
+      const count =
+        input[
+          countWord + (frames % 2) * (primaryCells + secondaryCells) + cell
+        ];
+      expect(count).toBeLessThanOrEqual(capacity);
+      for (let k = 0; k < capacity; k++) {
+        const birth =
+          cell < primaryCells
+            ? primary[births + cell * capacity + k]
+            : secondary[((cell - primaryCells) * capacity + k) * 10 + 8];
+        expect(birth !== 0, `cell ${cell}, slot ${k}`).toBe(k < count);
+      }
+    }
+  } finally {
+    validator?.dispose();
+    await renderer.dispose();
+    state.disposeState();
+    canvas.remove();
+  }
+}, 180000);
+
+it.each([SampleRetention.ReplaceOldest, SampleRetention.UniformReservoir])(
+  'retires deliberate replacements instead of adding them to fallback (policy %s)',
+  async (policy) => {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'width:16px;height:16px';
+    document.body.append(canvas);
+    const state = createTestState();
+    state.setSettings({
+      randomSeed: 42,
+      multiview: { enabled: false, reprojectionCapacityScale: 1 },
+      reprojection: {
+        secondaryPlanes: true,
+        secondaryDepthResolution: 16,
+        preserveUnassigned: true,
+      },
+      gBuffer: { layers: 2, samples: 1, policy },
+      gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+      bloom: { enabled: false },
+      motionBlur: { enabled: false },
+    });
+    const renderer = await createRenderer(canvas, state);
+    try {
+      await renderer.loadScene({
+        name: 'Refreshing cube',
+        models: [cube()],
+        materials: [
+          {
+            name: 'Cube',
+            color: vec3.create(),
+            emission: vec3.fromValues(0, 1, 0),
+            doubleSided: true,
+          },
+        ],
+      });
+      state.setCamera([0, 0, 5], [0, 0, 0, 1]);
+      let retired = 0;
+      for (let frame = 0; frame < 4; frame++) {
+        await renderer.renderFrame(frame);
+        expect(state.runtime.error).toBe('');
+        const metrics = (await renderer.inspectSecondaryMetrics())!;
+        retired += metrics.unmatched.retiredByPolicy;
+        expect(metrics.unassigned).toBe(0);
+        expect(metrics.dropped).toBe(0);
+        expect(metrics.retained).toBe(0);
+      }
+      expect(retired).toBeGreaterThan(0);
+      expect(await renderer.inspectSecondary()).toEqual([]);
+    } finally {
+      await renderer.dispose();
+      state.disposeState();
+      canvas.remove();
+    }
+  },
+  90000
+);

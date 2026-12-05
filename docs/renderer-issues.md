@@ -90,6 +90,45 @@ research/features. Existing assessments and experiments are preserved.
 
 ## Work log
 
+- Reprojection/reconstruction band follow-up: reject canonical owners whose
+  backward queries cannot discover the source. A no-fallback layered-cube
+  translation previously lost an observation after a .029-unit backward move;
+  the fixed path retains all 4,096 records through 64 moves/four cycles. Mixed
+  storage geometry is also decoupled from display geometry: reconstruction reads
+  the actual presented primary/auxiliary source and generates anchors for true
+  display holes. Paired reference captures remove dark fill bands at identical
+  raw coverage. Ten focused GPU checks and the 8,192-record full orbit pass.
+  Capacity/domain limits and general placement completeness remain separate.
+
+- Presentation follow-up: classify each retained current sample's exact display
+  pixel and camera peel once, reuse scratch for integer occupancy/counts, and
+  skip empty/exhausted output queries. The matched 512² moving benchmark improves
+  from 85.75 to 42.25 ms with identical original records/radiance/final counts.
+  Sampled classification + presentation GPU time drops from 40.14 to 1.88 ms.
+  Gathering, owner selection and fallback maintenance now dominate. Fallback
+  can be disabled under Reprojection; its full orbit takes 14.45 ms moving but
+  eventually loses every observation at N1/G1/D128/b.1. This exposes incomplete
+  assigned-cell retention, including finite surfaces, and is not a quality-
+  equivalent speedup. Preserve the optional conservative mode while diagnosing
+  domain exits and candidate discovery/assignment failures separately. See the
+  presentation-classification section of `docs/profiling.md`.
+
+- Shared backward gather follow-up: the focused rescue path now queries previous
+  primary/XZ±/YZ± cells through one adapter, across all layers. Mixed surfaces and
+  configurable overlapping footprints are allowed in storage. A deterministic
+  distance/normal owner rule avoids atomic claim arbitration; current-frame
+  visibility is checked during presentation. Unassigned observations remain in
+  the bounded resident pool and alone receive a compact forward pixel index.
+  This does not port the separate six-view backend or add deep-layer scaling.
+  Current measurements and remaining coverage/performance limits are recorded
+  in the shared-backward-gather section of `docs/profiling.md`.
+  Pinned idle-GPU runs favor precomputed per-round winners over independent
+  evaluation (13.65 vs 24.60 ms moving at 64²). At 512², all original records and
+  initial per-pixel counts survive, but 41 initial holes remain and movement
+  costs 91.70 ms. Presentation dominates; fallback-related GPU passes add about
+  10.62 ms in the sampled moving poses. R08/R12 remain open; complete retention
+  is not complete cell assignment or acceptable performance.
+
 - Implementation started from the existing uncommitted renderer/profiling work;
   unrelated `research/notes.md` edits are preserved.
 - R01/R02: triangle geometry now comes from the uploaded mesh/instance data.
@@ -205,3 +244,54 @@ research/features. Existing assessments and experiments are preserved.
   finite surface records. These cases remain open; the earlier low-resolution
   success does not close R08/R12. Reproduce with `npm run benchmark:rescue`;
   protocol, memory formulas and results are in `docs/profiling.md`.
+- R02/R05/R12 assignment-cause follow-up: opt-in GPU captures now separate
+  forward-domain finite points from background/out-of-domain exclusions, primary
+  free-space gather misses, auxiliary missed legal candidates, surface-only
+  blockers and full candidate sets. The current first-matching-layer search
+  fails to try later matching layers on the same plane. At 512²/N1/G1/D128/b.1,
+  all 104,487 pending points at the checked 30° pose individually had a legal
+  free auxiliary candidate. A mixed-surface, all-layer capacity replay leaves
+  71,469 without a cell; 1.5× footprints in both primary/auxiliary grids reduce
+  that to 40,961. These are frozen-frame placement bounds with existing primary
+  owners pinned, not an implemented runtime fix. The corresponding neighborhood
+  query still misses 100 assigned visible records, so reuse needs its own gate.
+  Restore complete candidate search before claiming cell-assignment success;
+  measure overlap, joint capacity and neighborhood reuse separately. Detailed
+  protocol and exclusions are in the assignment-cause section of profiling.
+- R02/R05/R08/R12 Keep-first follow-up: fitting old occupants are reserved first;
+  movers use primary vacancies before auxiliary cells and bounded per-cell
+  candidate offers. No active-cell list or unassigned payload is required for
+  assignment. Count banks bound payload scans, and auxiliary payload access is
+  non-atomic. Bank selection is uniform data; warmed frames do not recreate
+  pipelines. Replacement policies retire rejected records instead of putting
+  them into fallback. Aggregate counters distinguish domain exits, finite versus
+  background assignment failures, local capacity and placement-round exhaustion.
+  With fallback off, the 512²/N1/G2/D128/b.1 orbit attributes 86.9% of losses to
+  domain exits, zero to discovery, and the rest to local capacity/round limits.
+  At 128², domain exits account for 97.7%. The cube-only no-fallback test keeps
+  every finite observation; the larger corner still has in-domain losses and
+  remains open. Ordinary fallback-off timings are 8.7 ms stationary / 14.95 ms
+  moving. The equal-population fallback comparison improves moving 39.6 →
+  28.95 ms but slows stationary 13.45 → 15.6 ms and adds 32 MiB of metadata.
+  See the count-based retention section of profiling for settings, artifacts,
+  limits and separate coverage gates.
+- R02/R05/R12 primary raster/disocclusion follow-up: primary geometry maps now
+  share the native raster pipeline with auxiliary planes, include both triangle
+  orientations and cutouts, and are reused while static. Primary anchors read
+  these maps directly; the BVH anchor pass and 32-byte-per-cell copy are removed.
+  Recorded render bundles avoid per-instance JavaScript draw submission during
+  camera updates. Keep-first admission now distinguishes current-surface coverage
+  from mixed storage occupancy. A selected pixel reserves fresh space when hidden
+  records would otherwise block it, then surviving records may refill grace slots.
+  The filter-free newly visible wall test improves from 100/1,024 persistent holes
+  to zero at p=1; p=0 still traces no new observations. These fixes do not remove
+  the previously recorded capacity/domain/finite-round limitations. See the primary
+  raster/disocclusion section of sample history for supported paths and fallback.
+- Peeled-lighting follow-up: single-sided diffuse peels now retain their outward
+  shading/offset normals. Opaque backs occlude shadows, and a secondary path hitting
+  a single-sided back terminates. A cube regression separates this lighting defect
+  from fresh admission and sideways point coverage. Presentation diagnostics now
+  distinguish accepted observations from accepted-but-undiscovered observations;
+  the three-peel sideways cube/wall test finds no missing accepted observations or
+  interior wall trail, while allowing true subpixel silhouette gaps. This does not
+  establish that every reported reference-room trail has been eliminated.

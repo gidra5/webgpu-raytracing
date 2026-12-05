@@ -24,14 +24,14 @@ export function diffusePrepareShader(
     let xx=dot(face.e1,face.e1);let xy=dot(face.e1,face.e2);let yy=dot(face.e2,face.e2);
     let denominator=max(xx*yy-xy*xy,1e-30);
     let uv=vec2f((yy*dot(p,face.e1)-xy*dot(p,face.e2))/denominator,(xx*dot(p,face.e2)-xy*dot(p,face.e1))/denominator);
-    var normal=normalize(transpose(mat3x3f(m.inverseWorld[0].xyz,m.inverseWorld[1].xyz,m.inverseWorld[2].xyz))*face.plane.xyz)*select(-1.0,1.0,s.frontFace!=0u);
+    var normal=normalize(transpose(mat3x3f(m.inverseWorld[0].xyz,m.inverseWorld[1].xyz,m.inverseWorld[2].xyz))*face.plane.xyz)*select(1.0,-1.0,materials[faces[s.faceIdx].materialIdx].doubleSided!=0u&&s.frontFace==0u);
     let ray=Ray(viewMatrix[3].xyz,normalize(s.position-viewMatrix[3].xyz));
     let hit=BVHIntersectionResult(true,vec3f(distance(s.position,viewMatrix[3].xyz),uv),s.faceIdx,s.objectIdx);
     surfaceLod=textureLOD(hit,ray);
     var surface=surfaceAt(hit,Ray(s.position+normal,-normal));surface.metallic=-1.0;return surface;
   }
   fn diffuseDirect(s:HistorySample,surface:Surface)->vec3f {
-    let normal=worldNormalForGeometry(Geometry(s.position,1,s.faceIdx,s.objectIdx))*select(-1.0,1.0,s.frontFace!=0u);
+    let normal=worldNormalForGeometry(Geometry(s.position,1,s.faceIdx,s.objectIdx))*select(1.0,-1.0,materials[faces[s.faceIdx].materialIdx].doubleSided!=0u&&s.frontFace==0u);
     let point=offsetRay(s.position,normal);let view=normalize(viewMatrix[3].xyz-s.position);
     var value=directRadiance(surface,point,view);
     ${

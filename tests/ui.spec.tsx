@@ -338,6 +338,16 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.runtime.historyRevision).toBe(visibilityRevision);
     input('Check cached sample visibility').click();
     expect(host.textContent).not.toContain('Split-float projection');
+    const rescueEnabled = input('Secondary rescue planes').checked;
+    if (!rescueEnabled) input('Secondary rescue planes').click();
+    const fallback = input('Preserve unassigned samples (fallback)');
+    expect(fallback.checked).toBe(true);
+    const fallbackRevision = appState.runtime.historyRevision;
+    fallback.click();
+    expect(appState.store.reprojection.preserveUnassigned).toBe(false);
+    expect(appState.runtime.historyRevision).toBe(fallbackRevision);
+    fallback.click();
+    if (!rescueEnabled) input('Secondary rescue planes').click();
     expect(host.querySelector('#panel-Debug')?.textContent).not.toContain(
       'Depth bins'
     );

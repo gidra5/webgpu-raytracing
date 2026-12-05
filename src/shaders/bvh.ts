@@ -12,7 +12,7 @@ export default (
   fn validRay(ray:Ray)->bool {
     return all(abs(ray.pos)<vec3f(3.402823e38)) && all(abs(ray.dir)<vec3f(3.402823e38)) && dot(ray.dir,ray.dir)>1e-30;
   }
-  fn traceObject(worldRay:Ray,objectIdx:u32,interval:Interval,anyHit:bool,backface:bool)->BVHIntersectionResult {
+  fn traceObject(worldRay:Ray,objectIdx:u32,interval:Interval,anyHit:bool,mode:u32)->BVHIntersectionResult {
     if !validRay(worldRay){return miss(interval.max);}
     let model=models[objectIdx];
     let ray=Ray((model.inverseWorld*vec4f(worldRay.pos,1)).xyz,(model.inverseWorld*vec4f(worldRay.dir,0)).xyz);
@@ -27,7 +27,8 @@ export default (
         for(var i=0u;i<node.facesCount;i++) {
           let faceIdx=model.faces.offset+bvhFaces[u32(~node.rightIdx)+i];let face=faces[faceIdx];
           var hit:FaceIntersectonResult;
-          if backface {hit=rayIntersectBackface(ray,face,Interval(interval.min,result.barycentric.x));}
+          if mode==1u {hit=rayIntersectBackface(ray,face,Interval(interval.min,result.barycentric.x));}
+          else if mode==2u{hit=rayIntersectGeometry(ray,face,Interval(interval.min,result.barycentric.x));}
           else {hit=rayIntersectFace(ray,face,Interval(interval.min,result.barycentric.x));}
           if hit.hit {result=BVHIntersectionResult(true,hit.barycentric,faceIdx,objectIdx);if anyHit{return result;}}
         }
@@ -43,7 +44,7 @@ export default (
     }
     return result;
   }
-  fn traceScene(ray:Ray,interval:Interval,anyHit:bool,backface:bool)->BVHIntersectionResult {
+  fn traceScene(ray:Ray,interval:Interval,anyHit:bool,mode:u32)->BVHIntersectionResult {
     if !validRay(ray){return miss(interval.max);}
     let boxRay=prepareBoxRay(ray);
     let root=intersectBox(boxRay,bvh[${tlasOffset}u],interval);
@@ -54,7 +55,7 @@ export default (
       let idx=entry.node;let node=bvh[${tlasOffset}u+idx];
       if node.rightIdx<0 {
         for(var i=0u;i<node.facesCount;i++) {
-          let hit=traceObject(ray,bvhFaces[u32(~node.rightIdx)+i],Interval(interval.min,result.barycentric.x),anyHit,backface);
+          let hit=traceObject(ray,bvhFaces[u32(~node.rightIdx)+i],Interval(interval.min,result.barycentric.x),anyHit,mode);
           if hit.hit {result=hit;if anyHit{return result;}}
         }
        } else {
@@ -69,8 +70,9 @@ export default (
     }
     return result;
   }
-  fn rayIntersectBVH(ray:Ray,interval:Interval)->BVHIntersectionResult{return traceScene(ray,interval,false,false);}
-  fn rayBackfaceIntersectBVH(ray:Ray,interval:Interval)->BVHIntersectionResult{return traceScene(ray,interval,false,true);}
-  fn rayIntersectBVHAnyHit(ray:Ray,maxDist:f32)->bool{return traceScene(ray,Interval(0.00001,maxDist),true,false).hit;}
-  fn rayIntersectObjectBVH(ray:Ray,idx:u32,interval:Interval)->BVHIntersectionResult{return traceObject(ray,idx,interval,false,false);}
+  fn rayIntersectBVH(ray:Ray,interval:Interval)->BVHIntersectionResult{return traceScene(ray,interval,false,0u);}
+  fn rayGeometryIntersectBVH(ray:Ray,interval:Interval)->BVHIntersectionResult{return traceScene(ray,interval,false,2u);}
+  fn rayBackfaceIntersectBVH(ray:Ray,interval:Interval)->BVHIntersectionResult{return traceScene(ray,interval,false,1u);}
+  fn rayIntersectBVHAnyHit(ray:Ray,maxDist:f32)->bool{return traceScene(ray,Interval(0.00001,maxDist),true,2u).hit;}
+  fn rayIntersectObjectBVH(ray:Ray,idx:u32,interval:Interval)->BVHIntersectionResult{return traceObject(ray,idx,interval,false,0u);}
 `;

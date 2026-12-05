@@ -12,7 +12,8 @@ import { SamplingPass, SampleDimension } from '../sampling/types';
 export default (
   settings: RendererSettings,
   multiview = false,
-  secondary = false
+  secondary = false,
+  raster = false
 ) => /* wgsl */ `
   ${sampleRetentionWGSL(viewportSampleCapacity(settings), settings.gBuffer.policy, settings.gBuffer.samples)}
 
@@ -36,12 +37,12 @@ export default (
     let ray = Ray(origin, direction);
     if !background {
       let normal = worldNormalForGeometry(Geometry(s.position, 1.0, s.faceIdx, s.objectIdx));
-      if u32(dot(normal, ray.dir) < 0.0) != s.frontFace { return 0xffffffffu; }
+      if materials[faces[s.faceIdx].materialIdx].doubleSided!=0u&&u32(dot(normal, ray.dir) < 0.0) != s.frontFace { return 0xffffffffu; }
     }
 
-    var interval = Interval(${settings.camera.near}, ${settings.camera.far});
+    var interval = primaryCameraInterval(ray);
     for (var l = 0u; l < ${settings.gBuffer.layers}u; l++) {
-      let hit = scene(ray, interval);
+      let hit = primaryScene(ray, interval);
       if !hit.hit {
         ${multiview ? 'if background && l <= oldLayer { return oldLayer; }' : 'if background && l <= s.faceIdx { return s.faceIdx; }'}
         return 0xffffffffu;
@@ -60,6 +61,14 @@ export default (
   // for backward projection. Cached candidates need no rays unless requested.
   struct ReprojectionAnchor {sample:HistorySample,normal:vec3f}
   fn historyAnchor(pixel:vec2u)->ReprojectionAnchor {
+    ${
+      raster
+        ? `let surface=primaryRasterSurface(pixel,layer);var anchor:HistorySample;
+    anchor.position=surface.position;anchor.faceIdx=surface.face;anchor.objectIdx=surface.object;
+    var normal=surface.normal;
+    if surface.object!=MISS_OBJECT{let ray=cameraRay(vec2f(pixel)+.5,viewMatrix);anchor.frontFace=u32(dot(normal,ray.dir)<0.0);if materials[faces[surface.face].materialIdx].doubleSided!=0u{normal*=select(-1.,1.,anchor.frontFace!=0u);}}
+    return ReprojectionAnchor(anchor,normal);`
+        : `
     beginSampling(pixel,layer,${SamplingPass.Reprojection}u,0u);
     let film=vec2f(pixel)+vec2f(0.5)+(sample2D(${SampleDimension.Film}u)-0.5)*${settings.camera.jitterStrength};
     let ray=cameraRay(film,viewMatrix);
@@ -80,6 +89,9 @@ export default (
     }
     ${settings.camera.circleOfConfusion > 0 ? 'anchor.lens=cameraLens;' : ''}
     return ReprojectionAnchor(anchor,normal);
+`
+    }
+
   }
 
   // Pixel ownership alone cannot assign a depth layer. Reject a different
@@ -92,8 +104,9 @@ export default (
     // A direction has no finite depth. Keep its originating camera peel as
     // the owner instead of cloning one observation into every empty layer.
     if anchor.objectIdx==MISS_OBJECT{return s.faceIdx==anchor.faceIdx;}
-    if s.faceIdx==anchor.faceIdx{return s.frontFace==anchor.frontFace;}
-    let normal=worldNormalForGeometry(Geometry(s.position,1.0,s.faceIdx,s.objectIdx))*select(-1.0,1.0,s.frontFace!=0u);
+    let twoSided=materials[faces[s.faceIdx].materialIdx].doubleSided!=0u;
+    if s.faceIdx==anchor.faceIdx{return !twoSided||s.frontFace==anchor.frontFace;}
+    let normal=worldNormalForGeometry(Geometry(s.position,1.0,s.faceIdx,s.objectIdx))*select(1.0,-1.0,twoSided&&s.frontFace==0u);
     let agreement=dot(normal,layerAnchor.normal);
     if agreement<0.5{return false;}
     let delta=s.position-anchor.position;
@@ -125,9 +138,11 @@ export default (
     ${usesLegacyGI(settings) ? 'var visibleHistory=0u;' : ''}
 
     ${
-      multiview
-        ? `cacheFull=mvGatherPrimary(pixel,layer,&selected,&count);${usesLegacyGI(settings) ? 'visibleHistory=count;' : ''}`
-        : `    // Static buckets retain their own records without projection or visibility work.
+      secondary
+        ? 'rescueLoadPrimary(idx,&selected,&count);'
+        : multiview
+          ? `cacheFull=mvGatherPrimary(pixel,layer,&selected,&count);${usesLegacyGI(settings) ? 'visibleHistory=count;' : ''}`
+          : `    // Static buckets retain their own records without projection or visibility work.
     if counter > 0u {
       if frame.motion==0u {
         for(var i=0u;i<SAMPLE_CAPACITY;i++) {
@@ -148,7 +163,7 @@ export default (
           let searchMin=vec2i(floor(previous.xy-vec2f(radius)));
           let searchMax=vec2i(floor(previous.xy+vec2f(radius)));
           ${
-            !settings.reprojection.visibilityCheck && !secondary
+            !settings.reprojection.visibilityCheck
               ? `
           // A pixel can contain several visible surfaces. The stochastic anchor
           // is only a cheap guide, not proof that another subpixel hit is hidden.
@@ -186,17 +201,15 @@ export default (
                     // Most neighboring records belong to another output pixel.
                     // Reject them before fetching triangle normals or testing a
                     // tangent-plane match; keep the same surface/visibility rules.
-                    ${secondary ? 'if !rescuePrimaryMatches(slot,layer){continue;}' : settings.reprojection.visibilityCheck ? '' : 'if gatherAttempt==0u&&!matchesLayerSurface(s,layerAnchor){continue;}'}
+                    ${settings.reprojection.visibilityCheck ? '' : 'if gatherAttempt==0u&&!matchesLayerSurface(s,layerAnchor){continue;}'}
                     ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[19],1u);' : ''}
                     ${
-                      secondary
-                        ? ''
-                        : settings.reprojection.visibilityCheck
-                          ? `if visibleSampleLayer(s,oldLayer)!=layer {
+                      settings.reprojection.visibilityCheck
+                        ? `if visibleSampleLayer(s,oldLayer)!=layer {
                       ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[21],1u);' : ''}
                       continue;
                     }`
-                          : `if gatherAttempt==1u&&visibleSampleLayer(s,oldLayer)!=layer {
+                        : `if gatherAttempt==1u&&visibleSampleLayer(s,oldLayer)!=layer {
                       ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[21],1u);' : ''}
                       continue;
                     }`
@@ -210,7 +223,7 @@ export default (
               }
             }
           }
-          ${!settings.reprojection.visibilityCheck && !secondary ? '}' : ''}
+          ${!settings.reprojection.visibilityCheck ? '}' : ''}
         }
       }
     }
@@ -218,7 +231,6 @@ export default (
     }
 
     rng_state = seed + idx;
-    ${secondary ? 'if counter>0u{rescueGather(pixel,layer,&selected,&count);}' : ''}
     if pixelRenders(pixel)&&!${settings.reprojection.debug} ${usesLegacyGI(settings) ? '&& (giParameters.paused==0u||counter==0u||frame.motion!=0u)' : ''} {
       for (var i = 0u; i < ${settings.gi.samplesPerBounce}u; i++) {
         ${usesLegacyGI(settings) && settings.camera.jitterStrength === 0 && settings.camera.circleOfConfusion === 0 ? 'if counter>0u&&frame.motion==0u&&giHasPrimary(&selected,count){break;}' : ''}
@@ -245,6 +257,7 @@ export default (
       }
     }
 
+    ${secondary ? 'rescueReleasePrimary(idx,&selected,count);' : ''}
     ${usesLegacyGI(settings) ? '// GI commit owns reconstruction after its frozen-field update.' : 'var sum=vec3f(0);var weight=0.0;'}
     ${usesLegacyGI(settings) ? 'var retainedHistory=0u;var freshPrimary=0u;' : ''}
     for (var i = 0u; i < SAMPLE_CAPACITY; i++) {

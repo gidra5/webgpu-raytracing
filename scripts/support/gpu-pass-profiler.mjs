@@ -1,0 +1,111 @@
+// Opt-in timestamp instrumentation. Ordinary frames contain none of these
+// queries or readbacks. Install before loading a scene so pipelines are named.
+export function createGpuPassProfiler(device) {
+  if (!device.features.has('timestamp-query'))
+    throw Error('GPU pass profiling requires timestamp-query support');
+  const count = 4096;
+  const queries = device.createQuerySet({ type: 'timestamp', count });
+  const resolved = device.createBuffer({
+    size: count * 8,
+    usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+  });
+  const readback = device.createBuffer({
+    size: resolved.size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const names = new WeakMap();
+  const originalCompute = device.createComputePipeline;
+  const originalRender = device.createRenderPipeline;
+  const originalEncoder = device.createCommandEncoder;
+  let recording = false,
+    records = [];
+  device.createComputePipeline = function (descriptor) {
+    const pipeline = originalCompute.call(this, descriptor);
+    names.set(pipeline, descriptor.compute.entryPoint ?? 'main');
+    return pipeline;
+  };
+  device.createRenderPipeline = function (descriptor) {
+    const pipeline = originalRender.call(this, descriptor);
+    names.set(pipeline, descriptor.label ?? 'presentation');
+    return pipeline;
+  };
+  device.createCommandEncoder = function (descriptor) {
+    const encoder = originalEncoder.call(this, descriptor);
+    for (const [method, kind] of [
+      ['beginComputePass', 'compute'],
+      ['beginRenderPass', 'render'],
+    ]) {
+      const begin = encoder[method].bind(encoder);
+      encoder[method] = (descriptor = {}) => {
+        let record;
+        if (recording) {
+          const index = records.length * 2;
+          if (index + 2 > count)
+            throw Error('GPU profile query capacity exceeded');
+          record = {
+            index,
+            name: kind + ':' + (descriptor.label ?? 'unlabelled'),
+          };
+          records.push(record);
+          descriptor = {
+            ...descriptor,
+            timestampWrites: {
+              querySet: queries,
+              beginningOfPassWriteIndex: index,
+              endOfPassWriteIndex: index + 1,
+            },
+          };
+        }
+        const pass = begin(descriptor),
+          setPipeline = pass.setPipeline.bind(pass);
+        pass.setPipeline = (pipeline) => {
+          if (record && !descriptor.label)
+            record.name =
+              kind + ':' + (names.get(pipeline) ?? 'cached-pipeline');
+          setPipeline(pipeline);
+        };
+        return pass;
+      };
+    }
+    return encoder;
+  };
+  return {
+    begin() {
+      records = [];
+      recording = true;
+    },
+    async end() {
+      recording = false;
+      if (!records.length) return {};
+      const encoder = originalEncoder.call(device);
+      encoder.resolveQuerySet(queries, 0, records.length * 2, resolved, 0);
+      encoder.copyBufferToBuffer(resolved, 0, readback, 0, records.length * 16);
+      device.queue.submit([encoder.finish()]);
+      await readback.mapAsync(GPUMapMode.READ);
+      try {
+        const times = new BigUint64Array(readback.getMappedRange()),
+          stages = {};
+        for (const record of records) {
+          const begin = times[record.index],
+            end = times[record.index + 1];
+          if (!begin || end < begin)
+            throw Error('Invalid timestamp: ' + record.name);
+          const stage = (stages[record.name] ??= { passes: 0, gpuMs: 0 });
+          stage.passes++;
+          stage.gpuMs += Number(end - begin) / 1e6;
+        }
+        return stages;
+      } finally {
+        readback.unmap();
+      }
+    },
+    dispose() {
+      device.createComputePipeline = originalCompute;
+      device.createRenderPipeline = originalRender;
+      device.createCommandEncoder = originalEncoder;
+      readback.destroy();
+      resolved.destroy();
+      queries.destroy();
+    },
+  };
+}

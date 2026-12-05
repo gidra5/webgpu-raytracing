@@ -59,7 +59,8 @@ it('demodulates diffuse signals, preserves signed residuals and emission, and re
       const viewport=vec2u(4,1);const SAMPLE_CAPACITY=1u;const MISS_OBJECT=0xffffffffu;
       const viewMatrix=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
       struct Model{inverseWorld:mat4x4f} const models=array<Model,3>(Model(viewMatrix),Model(viewMatrix),Model(viewMatrix));
-      struct Face{p0:vec3f,e1:vec3f,e2:vec3f,plane:vec3f} const faces=array<Face,1>(Face(vec3f(0),vec3f(1,0,0),vec3f(0,1,0),vec3f(0,0,1)));
+      struct Face{p0:vec3f,e1:vec3f,e2:vec3f,plane:vec3f,materialIdx:u32} const faces=array<Face,1>(Face(vec3f(0),vec3f(1,0,0),vec3f(0,1,0),vec3f(0,0,1),0u));
+      struct Material{doubleSided:u32} const materials=array<Material,1>(Material(0u));
       struct Ray{pos:vec3f,dir:vec3f} struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}
       struct Geometry{position:vec3f,depth:f32,faceIdx:u32,objectIdx:u32}
       struct Surface{base:vec3f,emission:vec3f,normal:vec3f,metallic:f32}

@@ -17,6 +17,8 @@ stochactic filtering/AA https://www.shadertoy.com/view/mtXcDN
 
 Non-Euclidean rendering. Since in such geometries the light does not follow straight lines, usual techniques can't be applied. But since all medium are scattering to some degree, we can "keep lines straight" by continuously scattering in the direction of straight lines. That basically just scales light contribution along the path stronger than predicted by Beer's law, but other than that it allows us to reuse all knowledge from a standard Euclidean raytracing.
 
+When rendering scenes, we gather samples at specific surface points and then average them to get final color
+
 _specular manifold methods_, rendering as optimization, neural rendering, RL, differential rendering
 https://chatgpt.com/c/6b084168-4800-83ed-96c7-c89ea9972300
 # Virtualization

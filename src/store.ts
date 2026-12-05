@@ -63,7 +63,7 @@ export const defaultReconstructionOptions = {
   luminanceSigma: 4,
   luminanceFloor: 0.01,
   separateObjects: true,
-  fillHoles: true,
+  fillHoles: false,
   neighborAnchors: false,
   neighborMinimum: 5,
   neighborNormal: 0.95,
@@ -72,7 +72,7 @@ export const defaultReconstructionOptions = {
   holeFirstStep: 1,
   holeStepScale: 2,
   holeRadius: 2,
-  emaEnabled: true,
+  emaEnabled: false,
   emaReprojection: true,
   emaRate: 0.05,
   emaMotionMode: EMAMotionMode['Scale rate'],
@@ -391,17 +391,19 @@ export const defaultSettings = {
   sunDirection: [1, 1, 1] as number[],
   reprojection: {
     enabled: true,
-    secondaryPlanes: false,
-    secondaryDepthResolution: 128,
+    secondaryPlanes: true,
+    secondaryDepthResolution: 512,
+    cellFootprint: 2,
+    preserveUnassigned: false,
     visibilityCheck: false,
     searchRadius: 1,
     pointAccuracy: 1e-4,
     debug: false,
   },
-  gBuffer: { layers: 2, samples: 1, policy: SampleRetention.ReplaceOldest },
+  gBuffer: { layers: 3, samples: 1, policy: SampleRetention.KeepFirst },
   depthLayer: 0,
-  resolutionScale: 0.3,
-  pixelRenderProbability: 0.25,
+  resolutionScale: 1,
+  pixelRenderProbability: 1,
   gi: {
     enabled: false,
     progressive: true,
@@ -600,6 +602,7 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'reprojection.pointAccuracy': [1e-8, 1],
   'reprojection.searchRadius': [0, 4],
   'reprojection.secondaryDepthResolution': [4, 4096, true],
+  'reprojection.cellFootprint': [1, 2],
   'gBuffer.layers': [1, 16, true],
   'gBuffer.samples': [1, 64, true],
   'gi.layerProbability': [0, 1],
@@ -653,7 +656,9 @@ export function normalizeSettings(
   validateMultiview(next.multiview);
   if (
     typeof next.reprojection.secondaryPlanes !== 'boolean' ||
-    typeof next.reprojection.secondaryDepthResolution !== 'number'
+    typeof next.reprojection.secondaryDepthResolution !== 'number' ||
+    typeof next.reprojection.cellFootprint !== 'number' ||
+    typeof next.reprojection.preserveUnassigned !== 'boolean'
   )
     throw Error('Invalid secondary rescue plane setting');
   if (typeof next.debugCacheStatistics !== 'boolean')
@@ -786,6 +791,8 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
       'reprojection.debug',
       'reprojection.visibilityCheck',
       'reprojection.searchRadius',
+      'reprojection.cellFootprint',
+      'reprojection.preserveUnassigned',
       'gi.paused',
       'gi.coherentSampling',
       'gi.layerProbability',

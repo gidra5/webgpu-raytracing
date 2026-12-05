@@ -2,6 +2,7 @@ import { createMemo, createSignal, onCleanup } from 'solid-js';
 import type { GPUContext, PipelineBuilder } from './gpu';
 import {
   ProjectionType,
+  SampleRetention,
   ShadingModel,
   usesLegacyGI,
   usesTransportHistory,
@@ -9,8 +10,6 @@ import {
   type AppState,
 } from './store';
 import { createGpuBucketWorklist } from './multiview/gpuWorklist';
-import structs from './shaders/structs';
-import { textureSamplingModule } from './shaders/materials';
 import secondaryShader from './shaders/secondaryCache';
 
 export function secondaryCacheActive(s: AppState['store']) {
@@ -58,10 +57,16 @@ export function validateSecondaryAllocation(
     primary + slots >= 0xffffffff ||
     Math.max(
       slots * 40 + Math.ceil(slots / 32) * 4,
-      (4 + 2 * (primary + slots)) * 4
+      (20 +
+        2 * (primary + slots) +
+        primary +
+        3 * (pixels * layers + cells) +
+        primary +
+        slots) *
+        4
     ) > limit ||
     Math.max(
-      9 + 3 * cells + primary + slots * 2 + 2 * Math.ceil(cells / 256),
+      17 + primary + slots * 2,
       9 + 3 * pixels + slots + 2 * Math.ceil(pixels / 256)
     ) *
       4 >
@@ -74,29 +79,30 @@ export function validateSecondaryAllocation(
 type Dispatch = (
   entry: string,
   encoder: GPUCommandEncoder,
-  groups: number
+  groups: number | { buffer: GPUBuffer; offset: number }
 ) => void;
-type Scene = {
-  facesBuffer: GPUBuffer;
-  modelsBuffer: GPUBuffer;
-  uvsBuffer: GPUBuffer;
-  materialsBuffer: GPUBuffer;
-  materialTextures: GPUTexture[];
-  rasterDraws: { object: number; triangles: number }[];
-};
 
 /** Four auxiliary stores supplement ordinary viewport history. Only geometry is
  * rasterized here; lighting still comes exclusively from the existing tracer.
- * Payloads are immutable during gather, then compact worklists select the next
- * population. No cache payload or counters are read back in ordinary frames.
+ * Placement reads immutable previous payloads across all planes and layers.
+ * Compact worklists preserve/index only unassigned fallback observations. No cache
+ * payload or counters are read back in ordinary frames.
  */
-export function createSecondaryCache(
-  gpu: GPUContext,
-  state: AppState,
-  scene: Scene,
-  inverse: GPUBuffer
-) {
+export function createSecondaryCache(gpu: GPUContext, state: AppState) {
   const { device } = gpu;
+  // Explicit development capture; no counters or snapshot storage in ordinary frames.
+  const diagnostics =
+    import.meta.env.DEV &&
+    new URLSearchParams(location.search).has('rescueDiagnostics');
+  const independentOwners =
+    import.meta.env.DEV &&
+    new URLSearchParams(location.search).get('rescueOwners') === 'independent';
+  const inlineVisibility =
+    import.meta.env.DEV &&
+    new URLSearchParams(location.search).get('rescuePresentation') === 'inline';
+  const retentionDiagnostics =
+    import.meta.env.DEV &&
+    new URLSearchParams(location.search).has('rescueRetentionDiagnostics');
   const owned = new Set<GPUBuffer | GPUTexture>();
   const tag = <T extends GPUBuffer | GPUTexture>(r: T): T => {
     owned.add(r);
@@ -121,6 +127,12 @@ export function createSecondaryCache(
   let committed = false;
   let retainedHistories: GPUBuffer[] | undefined;
   let retainedSlots = 0;
+  let retainedCapacity = 0;
+  let retainedGrid: number[] = [];
+  let previousConfig: Uint32Array | undefined;
+  let previousFootprint: number | undefined;
+  let frameFallback = true;
+  let committedFallback = true;
   const data = createMemo(() => {
     if (!secondaryCacheActive(state.store)) return;
     if (device.limits.maxStorageBuffersPerShaderStage < 16)
@@ -159,6 +171,26 @@ export function createSecondaryCache(
     const slots = cells * capacity,
       primarySlots =
         width * height * layers * viewportSampleCapacity(state.store);
+    // Scratch phases reuse the same key/flag columns: fallback projection,
+    // frozen owner IDs + accepted flags, then unmatched/free-slot compaction.
+    // Geometry stays in raster maps; inverse maps primary slots back to
+    // their immutable sources so tracing can release records it replaces. After
+    // tracing that column holds display counts, then the displayed source IDs
+    // consumed by reconstruction; storage-cell geometry is not display geometry.
+    const ownerWords = 4 + (primarySlots + slots) * 2;
+    const inverseWord = Math.ceil(ownerWords / 4) * 4;
+    const countCells = width * height * layers + cells;
+    const countWord = inverseWord + primarySlots;
+    const offerWord = countWord + countCells * 2;
+    const offerCountWord = offerWord + primarySlots + slots;
+    const metadataWords =
+      offerCountWord + countCells + (independentOwners ? countCells : 0);
+    const statsWord = Math.ceil(metadataWords / 4) * 4;
+    const inputWords = statsWord + 12;
+    const diagnosticCapacity = diagnostics ? primarySlots : 0;
+    const diagnosticCounters = inputWords;
+    const diagnosticRecords = inputWords + 32;
+    const diagnosticOccupancy = diagnosticRecords + diagnosticCapacity * 32;
     const allocation = new Set<GPUBuffer | GPUTexture>();
     const before = new Set(owned);
     let migration: ReturnType<typeof createGpuBucketWorklist> | undefined,
@@ -174,8 +206,10 @@ export function createSecondaryCache(
         )
       );
       const input = buffer(
-        4 + (primarySlots + slots) * 2,
-        'Secondary candidate destinations and visibility',
+        diagnostics
+          ? diagnosticOccupancy + width * height * layers
+          : inputWords,
+        'Secondary gather and fallback scratch',
         GPUBufferUsage.STORAGE |
           GPUBufferUsage.COPY_DST |
           GPUBufferUsage.COPY_SRC
@@ -205,60 +239,27 @@ export function createSecondaryCache(
       );
       migration = createGpuBucketWorklist(
         device,
-        cells,
+        // Only two classes remain: unmatched sources and vacant fallback slots.
+        // Assigned cells use backward gather, not this count/scan/scatter index.
+        2,
         primarySlots + slots * 2,
         {
           tag: (r) => gpu.tagResource(r, 'multiview'),
+          indirect: true,
         }
       );
       projection = createGpuBucketWorklist(device, width * height, slots, {
         tag: (r) => gpu.tagResource(r, 'multiview'),
+        indirect: true,
       });
-      const maxWidth = Math.max(width, height);
-      if (
-        Math.max(maxWidth, depth) > device.limits.maxTextureDimension2D ||
-        layers * 4 > device.limits.maxTextureArrayLayers
-      )
-        throw Error(
-          'Secondary geometry maps exceed this GPU’s texture limits.'
-        );
-      const geometry = tag(
-        device.createTexture({
-          label: 'Secondary normals and depth',
-          size: [maxWidth, depth, layers * 4],
-          format: 'rgba32float',
-          usage:
-            GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-        })
-      );
-      const identities = tag(
-        device.createTexture({
-          label: 'Secondary triangle and instance IDs',
-          size: [maxWidth, depth, layers * 4],
-          format: 'rg32uint',
-          usage:
-            GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-        })
-      );
-      const depthTest = tag(
-        device.createTexture({
-          label: 'Secondary raster depth test',
-          size: [maxWidth, depth],
-          format: 'depth32float',
-          usage: GPUTextureUsage.RENDER_ATTACHMENT,
-        })
-      );
-      const empty = tag(
-        device.createTexture({
-          label: 'Empty preceding secondary layer',
-          size: [maxWidth, depth],
-          format: 'rgba32float',
-          usage: GPUTextureUsage.TEXTURE_BINDING,
-        })
-      );
       const parameters = buffer(
         32,
         'Secondary plane descriptors',
+        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+      );
+      const previousParameters = buffer(
+        32,
+        'Previous secondary plane descriptors',
         GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
       );
       const parametersData = new Uint32Array(32),
@@ -278,186 +279,61 @@ export function createSecondaryCache(
         parametersData.set([w, starts[i], 0, 0], 16 + i * 4)
       );
       device.queue.writeBuffer(parameters, 0, parametersData);
-      const passParameters = buffer(
-        layers * 4 * 64,
-        'Secondary raster passes',
-        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-      );
-      const passData = new Uint32Array(layers * 4 * 64);
-      for (let plane = 0; plane < 4; plane++)
-        for (let layer = 0; layer < layers; layer++)
-          passData.set([plane, layer, 0, 0], (plane * layers + layer) * 64);
-      device.queue.writeBuffer(passParameters, 0, passData);
-      const sampler = device.createSampler({
-        minFilter: 'linear',
-        magFilter: 'linear',
-        mipmapFilter: 'linear',
-      });
-      const rasterCode = /*wgsl*/ `
-        ${structs}
-        struct Config{bounds:vec4f,map:vec4f,dims:vec4u,pad:vec4u,planes:array<vec4u,4>}
-        struct PassConfig{plane:u32,layer:u32,pad:vec2u}
-        @group(0) @binding(0) var<storage,read> faces:array<Face>;
-        @group(0) @binding(1) var<storage,read> models:array<Model>;
-        @group(0) @binding(2) var<storage,read> uvs:array<vec2f>;
-        @group(0) @binding(3) var<storage,read> materials:array<Material>;
-        @group(0) @binding(4) var<uniform> config:Config;
-        @group(0) @binding(5) var<uniform> cameraInverse:mat4x4f;
-        @group(0) @binding(6) var previousLayer:texture_2d<f32>;
-        @group(0) @binding(7) var materialSampler:sampler;
-        @group(0) @binding(8) var<uniform> raster:PassConfig;
-        ${scene.materialTextures.map((_, i) => `@group(0) @binding(${9 + i}) var materialTextures${i || ''}:texture_2d_array<f32>;`).join('\n')}
-        ${textureSamplingModule(scene.materialTextures.length)}
-        struct Vertex { @builtin(position) clip:vec4f,@location(0) world:vec3f,@location(1) uv:vec2f,@location(2) @interpolate(flat) face:u32,@location(3) @interpolate(flat) object:u32 }
-        fn local(p:vec3f)->vec3f{let q=(cameraInverse*vec4f(p,1)).xyz;return vec3f(q.xy,-q.z);}
-        fn logDepth(z:f32)->f32{return log((config.map.x+z)/(config.map.x+config.bounds.z))/config.map.y;}
-        fn span(p:vec3f,n:vec3f)->f32{
-          let z=max(p.z,config.bounds.z);let m=vec3f(z*n.xy,dot(n,vec3f(p.xy/z,1))*(config.map.x+z)*config.map.y);
-          if raster.plane<2u{return (abs(m.x)*2.0*config.bounds.x/f32(config.dims.x)+abs(m.z)/f32(config.dims.z))/(2.0*max(abs(m.y),1e-12));}
-          return (abs(m.y)*2.0*config.bounds.y/f32(config.dims.y)+abs(m.z)/f32(config.dims.z))/(2.0*max(abs(m.x),1e-12));
-        }
-        @vertex fn vertex(@builtin(vertex_index) i:u32,@builtin(instance_index) object:u32)->Vertex {
-          let face=models[object].faces.offset+i/3u;let f=faces[face];let k=i%3u;
-          let point=f.p0+select(vec3f(0),select(f.e1,f.e2,k==2u),k!=0u);
-          let world=(models[object].world*vec4f(point,1)).xyz;let p=local(world);let z=max(p.z,config.bounds.z);
-          let sign=select(-1.0,1.0,raster.plane%2u==0u);let horizontal=select(p.y/config.bounds.y,p.x/config.bounds.x,raster.plane<2u);
-          let depth=sign*select(p.x/config.bounds.x,p.y/config.bounds.y,raster.plane<2u);
-          return Vertex(vec4f(horizontal,(1.0-2.0*logDepth(z))*z,depth,z),world,uvs[f.points[k].texture],face,object);
-        }
-        struct Fragment{@location(0) geometry:vec4f,@location(1) identity:vec2u}
-        @fragment fn fragment(v:Vertex)->Fragment {
-          let p=local(v.world);if p.z<config.bounds.z||p.z>config.bounds.w||any(abs(p.xy/p.z)>config.bounds.xy){discard;}
-          let sign=select(-1.0,1.0,raster.plane%2u==0u);let depth=sign*select(p.x,p.y,raster.plane<2u)/p.z;
-          if depth<0.0{discard;}
-          let face=faces[v.face];let material=materials[face.materialIdx];
-          if material.alphaCutoff>=0.0&&material.opacity*materialTexture(material,0u,v.uv).a<material.alphaCutoff{discard;}
-          let m=models[v.object].inverseWorld;let normal=normalize(transpose(mat3x3f(m[0].xyz,m[1].xyz,m[2].xyz))*face.plane.xyz);
-          if raster.layer>0u{let previous=textureLoad(previousLayer,vec2i(v.clip.xy),0);if dot(previous.xyz,previous.xyz)>0.0{
-            let localNormal=(cameraInverse*vec4f(previous.xyz,0)).xyz;let n=vec3f(localNormal.xy,-localNormal.z);
-            let uv=vec2f((2.0*v.clip.x/f32(config.planes[raster.plane].x)-1.0)*select(config.bounds.y,config.bounds.x,raster.plane<2u),v.clip.y/f32(config.dims.z));
-            let z=(config.map.x+config.bounds.z)*exp(uv.y*config.map.y)-config.map.x;
-            let anchor=select(vec3f(sign*previous.w*z,uv.x*z,z),vec3f(uv.x*z,sign*previous.w*z,z),raster.plane<2u);
-            if depth<=previous.w+max(2.0*span(anchor,n),config.map.z/z){discard;}
-          }}
-          return Fragment(vec4f(normal,depth),vec2u(v.face,v.object));
-        }
-      `;
-      const entries: GPUBindGroupLayoutEntry[] = Array.from(
-        { length: 9 + scene.materialTextures.length },
-        (_, binding) => ({
-          binding,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-          ...(binding < 4
-            ? { buffer: { type: 'read-only-storage' as const } }
-            : binding === 4 || binding === 5 || binding === 8
-              ? {
-                  buffer: {
-                    type: 'uniform' as const,
-                    ...(binding === 8
-                      ? { hasDynamicOffset: true, minBindingSize: 16 }
-                      : {}),
-                  },
-                }
-              : binding === 7
-                ? { sampler: { type: 'filtering' as const } }
-                : {
-                    texture: {
-                      sampleType:
-                        binding === 6
-                          ? ('unfilterable-float' as const)
-                          : ('float' as const),
-                      viewDimension:
-                        binding === 6 ? ('2d' as const) : ('2d-array' as const),
-                    },
-                  }),
-        })
-      );
-      const bindings = device.createBindGroupLayout({ entries });
-      const module = device.createShaderModule({
-        label: 'Secondary geometry rasterization',
-        code: rasterCode,
-      });
-      const pipeline = device.createRenderPipeline({
-        label: 'Secondary geometry rasterization',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [bindings] }),
-        vertex: { module, entryPoint: 'vertex' },
-        fragment: {
-          module,
-          entryPoint: 'fragment',
-          targets: [{ format: 'rgba32float' }, { format: 'rg32uint' }],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: 'depth32float',
-          depthWriteEnabled: true,
-          depthCompare: 'less',
-        },
-      });
-      const groups = Array.from({ length: layers * 4 }, (_, index) =>
-        device.createBindGroup({
-          layout: bindings,
-          entries: [
-            ...[
-              scene.facesBuffer,
-              scene.modelsBuffer,
-              scene.uvsBuffer,
-              scene.materialsBuffer,
-              parameters,
-              inverse,
-            ].map((buffer, binding) => ({ binding, resource: { buffer } })),
-            {
-              binding: 6,
-              resource:
-                index % layers
-                  ? geometry.createView({
-                      dimension: '2d',
-                      baseArrayLayer: index - 1,
-                      arrayLayerCount: 1,
-                    })
-                  : empty.createView(),
-            },
-            { binding: 7, resource: sampler },
-            { binding: 8, resource: { buffer: passParameters, size: 16 } },
-            ...scene.materialTextures.map((t, i) => ({
-              binding: 9 + i,
-              resource: t.createView({ dimension: '2d-array' }),
-            })),
-          ],
-        })
-      );
-      // A larger grace reservation keeps the previous immutable populations.
-      // Linear copies are sufficient: the next GPU migration reassigns each
-      // exact position to its new bucket/stride before publishing the bank.
-      if (retainedHistories && retainedHistories[0].size <= histories[0].size) {
+      // Keep per-cell addressing valid when grace changes. Backward lookup
+      // cannot recover a population copied linearly with the old cell stride.
+      const preserved =
+        !!retainedHistories &&
+        retainedGrid.every((v, i) => v === [width, height, depth, layers][i]) &&
+        retainedCapacity <= capacity;
+      if (preserved) {
         const encoder = device.createCommandEncoder();
-        retainedHistories.forEach((source, i) => {
-          encoder.copyBufferToBuffer(
-            source,
-            0,
-            histories[i],
-            0,
-            retainedSlots * 40
+        const maxGroups = device.limits.maxComputeWorkgroupsPerDimension;
+        const module = device.createShaderModule({
+          code: `
+          @group(0) @binding(0) var<storage,read> old:array<u32>;
+          struct Payload{values:array<u32,${slots * 10}>,flags:array<atomic<u32>,${Math.ceil(slots / 32)}>}
+          @group(0) @binding(1) var<storage,read_write> next:Payload;
+          @compute @workgroup_size(64) fn copy(@builtin(global_invocation_id) id:vec3u){
+            let i=id.x+id.y*${maxGroups}u*64u;if i>=${retainedSlots}u{return;}
+            let destination=(i/${retainedCapacity}u)*${capacity}u+i%${retainedCapacity}u;
+            for(var k=0u;k<10u;k++){next.values[destination*10u+k]=old[i*10u+k];}
+            if (old[${retainedSlots * 10}u+i/32u]&(1u<<(i%32u)))!=0u{atomicOr(&next.flags[destination/32u],1u<<(destination%32u));}
+          }`,
+        });
+        const pipeline = device.createComputePipeline({
+          layout: 'auto',
+          compute: { module, entryPoint: 'copy' },
+        });
+        retainedHistories!.forEach((source, i) => {
+          const bind = device.createBindGroup({
+            layout: pipeline.getBindGroupLayout(0),
+            entries: [source, histories[i]].map((buffer, binding) => ({
+              binding,
+              resource: { buffer },
+            })),
+          });
+          const pass = encoder.beginComputePass({
+            label: 'Resize auxiliary cell capacity',
+          });
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, bind);
+          const n = Math.ceil(retainedSlots / 64);
+          pass.dispatchWorkgroups(
+            Math.min(n, maxGroups),
+            Math.ceil(n / maxGroups)
           );
-          encoder.copyBufferToBuffer(
-            source,
-            retainedSlots * 40,
-            histories[i],
-            slots * 40,
-            Math.ceil(retainedSlots / 32) * 4
-          );
+          pass.end();
         });
         device.queue.submit([encoder.finish()]);
       }
       for (const r of owned) if (!before.has(r)) allocation.add(r);
-      let pose: number[] = [];
-      let lastRevision = -1;
       return {
         histories,
         input,
         commands,
         parameters,
-        geometry,
-        identities,
+        previousParameters,
+        parametersData,
         migration,
         projection,
         width,
@@ -470,66 +346,24 @@ export function createSecondaryCache(
         cells,
         slots,
         primarySlots,
-        flags: 4 + primarySlots + slots,
-        visibility: 4 + primarySlots * 2 + slots,
-        renderGeometry(encoder: GPUCommandEncoder) {
-          const next = state.viewInvMatrix(),
-            revision = state.runtime.historyRevision;
-          if (
-            revision === lastRevision &&
-            pose.length &&
-            pose.every((v, i) => v === next[i])
-          )
-            return;
-          for (let index = 0; index < layers * 4; index++) {
-            const pass = encoder.beginRenderPass({
-              label: `Secondary plane ${Math.floor(index / layers)} layer ${index % layers}`,
-              colorAttachments: [
-                {
-                  view: geometry.createView({
-                    dimension: '2d',
-                    baseArrayLayer: index,
-                    arrayLayerCount: 1,
-                  }),
-                  loadOp: 'clear',
-                  storeOp: 'store',
-                  clearValue: [0, 0, 0, 0],
-                },
-                {
-                  view: identities.createView({
-                    dimension: '2d',
-                    baseArrayLayer: index,
-                    arrayLayerCount: 1,
-                  }),
-                  loadOp: 'clear',
-                  storeOp: 'store',
-                  clearValue: [0xffffffff, 0xffffffff, 0, 0],
-                },
-              ],
-              depthStencilAttachment: {
-                view: depthTest.createView(),
-                depthClearValue: 1,
-                depthLoadOp: 'clear',
-                depthStoreOp: 'discard',
-              },
-            });
-            pass.setPipeline(pipeline);
-            pass.setBindGroup(0, groups[index], [index * 256]);
-            pass.setViewport(
-              0,
-              0,
-              planeWidths[Math.floor(index / layers)],
-              depth,
-              0,
-              1
-            );
-            for (const draw of scene.rasterDraws)
-              pass.draw(draw.triangles * 3, 1, 0, draw.object);
-            pass.end();
-          }
-          pose = Array.from(next);
-          lastRevision = revision;
-        },
+        inputWords,
+        ownerWords,
+        inverseWord,
+        countWord,
+        countCells,
+        offerWord,
+        offerCountWord,
+        metadataWords,
+        statsWord,
+        independentOwners,
+        inlineVisibility,
+        retentionDiagnostics,
+        rebuildFallback: true,
+        rebuildCounts: preserved,
+        diagnosticCapacity,
+        diagnosticCounters,
+        diagnosticRecords,
+        diagnosticOccupancy,
         dispose() {
           migration!.dispose();
           projection!.dispose();
@@ -559,6 +393,10 @@ export function createSecondaryCache(
     previous = next;
     retainedHistories = next?.histories;
     retainedSlots = next?.slots ?? 0;
+    retainedCapacity = next?.capacity ?? 0;
+    retainedGrid = next
+      ? [next.width, next.height, next.depth, next.layers]
+      : [];
     return next;
   });
   onCleanup(() => {
@@ -568,105 +406,317 @@ export function createSecondaryCache(
   });
   return {
     active: () => !!resources(),
+    presentationGeometry(x: PipelineBuilder) {
+      const r = resources();
+      if (!r) return '';
+      return /*wgsl*/ `
+        ${x.bindVarBuffer('read-only-storage', 'presentedCacheWords:array<u32>', r.input)}
+        ${x.bindVarBuffer('read-only-storage', 'presentedAuxiliaryWords:array<u32>', r.histories[1 - bank()])}
+        fn loadPresentedGeometry(pixel:u32)->HistorySample {
+          let source=presentedCacheWords[${r.inverseWord}u+pixel];
+          var s:HistorySample;if source==0xffffffffu{return s;}
+          if source<${r.primarySlots}u{return loadCurrentGeometry(source);}
+          let at=(source-${r.primarySlots}u)*10u;
+          s.position=bitcast<vec3f>(vec3u(presentedAuxiliaryWords[at],presentedAuxiliaryWords[at+1u],presentedAuxiliaryWords[at+2u]));
+          s.faceIdx=presentedAuxiliaryWords[at+3u];let object=presentedAuxiliaryWords[at+7u];
+          s.objectIdx=select(object&0x7fffffffu,object,object==0xffffffffu);
+          s.frontFace=select(object>>31u,0u,object==0xffffffffu);s.birth=presentedAuxiliaryWords[at+8u];s.weight=1.;return s;
+        }
+      `;
+    },
     shader(x: PipelineBuilder) {
       const r = resources();
       if (!r) return '';
       return /*wgsl*/ `
         struct RescueWords{values:array<u32>}
         struct RescueAtomicWords{values:array<atomic<u32>>}
+        struct RescuePayload{values:array<u32,${r.slots * 10}>,flags:array<atomic<u32>,${Math.ceil(r.slots / 32)}>}
         struct RescueConfig{bounds:vec4f,map:vec4f,dims:vec4u,pad:vec4u,planes:array<vec4u,4>}
         ${x.bindVarBuffer('read-only-storage', 'rescuePrevious:RescueWords', r.histories[bank()])}
-        ${x.bindVarBuffer('storage', 'rescueCurrent:RescueAtomicWords', r.histories[1 - bank()])}
-        ${x.bindVarBuffer('storage', 'rescueInput:RescueWords', r.input)}
-        ${r.migration.pages.buffers.map((b, i) => x.bindVarBuffer('read-only-storage', `rescueMigration${i || ''}:RescueWords`, b)).join('\n')}
-        ${r.projection.pages.buffers.map((b, i) => x.bindVarBuffer('read-only-storage', `rescueProjection${i || ''}:RescueWords`, b)).join('\n')}
+        ${x.bindVarBuffer('storage', 'rescueCurrent:RescuePayload', r.histories[1 - bank()])}
+        struct CacheAnchor{point:vec4u,normal:vec4f}
+        struct RescueInput{values:array<u32,${4 + r.primarySlots + r.slots}>,owners:array<atomic<u32>,${r.primarySlots + r.slots}>,${r.inverseWord - r.ownerWords ? `padding:array<u32,${r.inverseWord - r.ownerWords}>,` : ''}inverse:array<atomic<u32>,${r.primarySlots}>,cellCounts:array<u32,${r.countCells * 2}>,offers:array<atomic<u32>,${r.primarySlots + r.slots}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.width * r.height * r.layers + r.cells}>,` : ''}${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,12>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>` : ''}}
+        ${x.bindVarBuffer('storage', 'rescueInput:RescueInput', r.input)}
+        ${r.migration.pages.buffers.map((b, i) => x.bindVarBuffer('storage', `rescueMigration${i || ''}:RescueAtomicWords`, b)).join('\n')}
+        ${r.projection.pages.buffers.map((b, i) => x.bindVarBuffer('storage', `rescueProjection${i || ''}:RescueAtomicWords`, b)).join('\n')}
         ${x.bindVarBuffer('uniform', 'rescueConfig:RescueConfig', r.parameters)}
-        ${x.bindTexture('rescueGeometry', 'unfilterable-float', r.geometry, true)}
-        ${x.bindTexture('rescueIdentities', 'uint', r.identities, true)}
+        ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
         ${secondaryShader(state.store, r, device.limits.maxComputeWorkgroupsPerDimension)}
       `;
     },
-    begin(encoder: GPUCommandEncoder, dispatch: Dispatch) {
+    begin(encoder: GPUCommandEncoder, dispatch: Dispatch, changed: boolean) {
       const r = resources();
       if (!r) return;
+      frameFallback = state.store.reprojection.preserveUnassigned;
+      encoder.clearBuffer(r.input, r.statsWord * 4, 48);
+      if (r.diagnosticCapacity)
+        encoder.clearBuffer(r.input, r.diagnosticCounters * 4, 32 * 4);
       if (state.runtime.counter <= 1)
         r.histories.forEach((b) => encoder.clearBuffer(b));
-      r.renderGeometry(encoder);
-      dispatch(
-        'rescueClassifyPrimary',
-        encoder,
-        Math.ceil(r.primarySlots / 64)
+      device.queue.writeBuffer(
+        r.previousParameters,
+        0,
+        previousConfig ?? r.parametersData
       );
-      encoder.copyBufferToBuffer(r.commands, 0, r.input, 0, 4);
-      dispatch('rescueProjectPrevious', encoder, Math.ceil(r.slots / 64));
-      r.projection.encode(encoder, r.input);
+      r.parametersData[12] =
+        (previousConfig &&
+          previousConfig
+            .subarray(0, 12)
+            .some((v, i) => v !== r.parametersData[i])) ||
+        (previousFootprint !== undefined &&
+          previousFootprint !== state.store.reprojection.cellFootprint)
+          ? 1
+          : 0;
+      // Bank selection is uniform data: embedding it in WGSL would rebuild
+      // every compute pipeline each time the histories swap.
+      r.parametersData[13] = bank();
+      device.queue.writeBuffer(r.parameters, 0, r.parametersData);
+      if (frameFallback) {
+        if (r.rebuildFallback) {
+          encoder.clearBuffer(r.projection.pages.buffers[0], 0, 32);
+          dispatch(
+            'rescueRebuildFallbackList',
+            encoder,
+            Math.ceil(r.slots / 64)
+          );
+          r.rebuildFallback = false;
+        }
+        dispatch('rescuePrepareFallback', encoder, 1);
+        dispatch('rescueProjectPreviousFallback', encoder, {
+          buffer: r.projection.pages.buffers[0],
+          offset: 8,
+        });
+        r.projection.encode(encoder, r.input);
+        dispatch('rescueFreezeFallback', encoder, {
+          buffer: r.projection.pages.buffers[0],
+          offset: 8,
+        });
+      } else r.rebuildFallback = true;
+      if (r.rebuildCounts) {
+        dispatch('rescueRebuildCounts', encoder, Math.ceil(r.countCells / 64));
+        r.rebuildCounts = false;
+      }
+      dispatch(
+        'rescueInitialize',
+        encoder,
+        Math.ceil((r.primarySlots + r.slots) / 64)
+      );
+      encoder.clearBuffer(
+        r.histories[1 - bank()],
+        r.slots * 40,
+        Math.ceil(r.slots / 32) * 4
+      );
+      dispatch('rescueCopyStatic', encoder, Math.ceil(r.countCells / 64));
+      const offers =
+        state.store.gBuffer.policy === SampleRetention.KeepFirst &&
+        !r.independentOwners;
+      for (
+        let round = 0;
+        round <
+        (changed || r.parametersData[12]
+          ? offers
+            ? Math.min(16, Math.max(4, r.layers * 2))
+            : 3
+          : 1);
+        round++
+      ) {
+        if (offers)
+          encoder.clearBuffer(
+            r.input,
+            r.offerWord * 4,
+            (r.primarySlots + r.slots + r.countCells) * 4
+          );
+        if (r.independentOwners)
+          dispatch(
+            'rescueSnapshotCounts',
+            encoder,
+            Math.ceil((r.width * r.height * r.layers + r.cells) / 64)
+          );
+        else
+          dispatch(
+            'rescueSelectOwners',
+            encoder,
+            Math.ceil((r.primarySlots + r.slots) / 64)
+          );
+        dispatch(
+          offers ? 'rescueGatherOffers' : 'rescueGatherCells',
+          encoder,
+          Math.ceil(r.countCells / 64)
+        );
+      }
     },
     end(encoder: GPUCommandEncoder, dispatch: Dispatch) {
       const r = resources();
       if (!r) return;
-      encoder.copyBufferToBuffer(r.commands, 16, r.input, 0, 4);
-      dispatch(
-        'rescueAssign',
-        encoder,
-        Math.ceil((r.primarySlots + r.slots) / 64)
-      );
-      r.migration.encode(encoder, r.input);
-      dispatch('rescueRetain', encoder, Math.ceil(r.cells / 64));
-      dispatch(
-        'rescueRetry',
-        encoder,
-        Math.ceil((r.primarySlots + r.slots) / 64)
-      );
-      r.migration.encode(encoder, r.input);
-      dispatch('rescueRetainAlternatives', encoder, Math.ceil(r.cells / 64));
+      // Tracing has consumed fresh-space reservations. Old observations may
+      // now inherit the remaining grace slots without increasing fresh growth.
+      if (
+        state.store.gBuffer.policy === SampleRetention.KeepFirst &&
+        !r.independentOwners &&
+        r.capacity > state.store.gBuffer.samples &&
+        state.store.pixelRenderProbability > 0 &&
+        !state.store.reprojection.debug
+      ) {
+        encoder.clearBuffer(
+          r.input,
+          r.offerWord * 4,
+          (r.primarySlots + r.slots + r.countCells) * 4
+        );
+        dispatch(
+          'rescueSelectOwners',
+          encoder,
+          Math.ceil((r.primarySlots + r.slots) / 64)
+        );
+        dispatch('rescueGatherOffers', encoder, Math.ceil(r.countCells / 64));
+      }
+      if (r.diagnosticCapacity) {
+        dispatch(
+          'rescueDiagnose',
+          encoder,
+          Math.ceil((r.primarySlots + r.slots) / 64)
+        );
+        dispatch(
+          'rescueDiagnoseOccupancy',
+          encoder,
+          Math.ceil((r.width * r.height * r.layers) / 64)
+        );
+      }
       // Cell assignment is an index, not permission to destroy an observation.
       // Reuse remaining slots for points temporarily outside/missing that index.
       // Accepted-source flags are read before their space becomes free-slot keys.
-      dispatch(
-        'rescueOverflowCandidates',
-        encoder,
-        Math.ceil((r.primarySlots + r.slots) / 64)
-      );
-      dispatch('rescueOverflowSlots', encoder, Math.ceil(r.slots / 64));
-      encoder.copyBufferToBuffer(r.commands, 32, r.input, 0, 4);
-      r.migration.encode(encoder, r.input);
-      dispatch('rescuePreserveUnassigned', encoder, Math.ceil(r.slots / 64));
-      encoder.copyBufferToBuffer(r.commands, 0, r.input, 0, 4);
-      dispatch('rescueProjectCurrent', encoder, Math.ceil(r.slots / 64));
-      r.projection.encode(encoder, r.input);
+      if (frameFallback) {
+        dispatch(
+          'rescueOverflowCandidates',
+          encoder,
+          Math.ceil((r.primarySlots + r.slots) / 64)
+        );
+        dispatch('rescueOverflowSlots', encoder, Math.ceil(r.slots / 64));
+        encoder.copyBufferToBuffer(r.commands, 32, r.input, 0, 4);
+        r.migration.encode(encoder, r.input);
+        dispatch('rescuePreserveUnassigned', encoder, Math.ceil(r.slots / 64));
+        dispatch('rescueProjectCurrentFallback', encoder, {
+          buffer: r.migration.pages.buffers[0],
+          offset: 8,
+        });
+        r.projection.encode(encoder, r.input);
+        dispatch('rescueFreezeFallback', encoder, {
+          buffer: r.projection.pages.buffers[0],
+          offset: 8,
+        });
+      }
+      if (!r.inlineVisibility)
+        encoder.clearBuffer(
+          r.input,
+          r.inverseWord * 4,
+          r.width * r.height * r.layers * 4
+        );
+      if (!r.inlineVisibility || !frameFallback)
+        dispatch(
+          'rescueClassifyPresentation',
+          encoder,
+          Math.ceil((r.primarySlots + r.slots) / 64)
+        );
       dispatch(
         'rescueCompose',
         encoder,
         Math.ceil((r.width * r.height * r.layers) / 64)
       );
+      if (frameFallback)
+        dispatch('rescueRestoreFallbackList', encoder, {
+          buffer: r.migration.pages.buffers[0],
+          offset: 8,
+        });
     },
     finish() {
       if (resources()) {
         setBank(1 - bank());
         committed = true;
+        previousConfig = resources()!.parametersData.slice();
+        previousFootprint = state.store.reprojection.cellFootprint;
+        committedFallback = frameFallback;
       }
     },
     async metrics() {
       const r = resources();
       if (!r || !committed) return null;
       const read = device.createBuffer({
-        size: 16,
+        size: 64,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
       });
       try {
         const encoder = device.createCommandEncoder();
-        encoder.copyBufferToBuffer(r.input, 0, read, 0, 16);
+        encoder.copyBufferToBuffer(
+          r.input,
+          committedFallback ? 0 : r.statsWord * 4,
+          read,
+          0,
+          16
+        );
+        encoder.copyBufferToBuffer(r.input, r.statsWord * 4, read, 16, 48);
         device.queue.submit([encoder.finish()]);
         await read.mapAsync(GPUMapMode.READ);
         const u = new Uint32Array(read.getMappedRange()),
           pending = u[1],
           free = u[2],
           dropped = u[3];
+        const result = committedFallback
+          ? {
+              capacity: r.slots,
+              retained: r.slots - Math.max(0, free - pending),
+              unassigned: pending - dropped,
+              dropped,
+            }
+          : { capacity: r.slots, retained: u[0], unassigned: 0, dropped: u[1] };
+        const unmatched = {
+          inDomain: u[6],
+          outOfDomain: u[7],
+          retiredByPolicy: u[8],
+          inDomainFinite: u[9],
+          inDomainBackground: u[10],
+        };
+        const placement = r.retentionDiagnostics
+          ? { noCapacity: u[11], unreachable: u[12], competition: u[13] }
+          : undefined;
+        read.unmap();
+        return { ...result, unmatched, placement };
+      } finally {
+        read.destroy();
+      }
+    },
+    async failures() {
+      const r = resources();
+      if (!r || !committed || !r.diagnosticCapacity) return null;
+      const read = device.createBuffer({
+        size:
+          (32 + r.diagnosticCapacity * 32 + r.width * r.height * r.layers) * 4,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      try {
+        const encoder = device.createCommandEncoder();
+        encoder.copyBufferToBuffer(
+          r.input,
+          r.diagnosticCounters * 4,
+          read,
+          0,
+          read.size
+        );
+        device.queue.submit([encoder.finish()]);
+        await read.mapAsync(GPUMapMode.READ);
+        const words = new Uint32Array(read.getMappedRange());
+        const count = Math.min(words[14], r.diagnosticCapacity);
         const result = {
-          capacity: r.slots,
-          retained: r.slots - Math.max(0, free - pending),
-          unassigned: pending - dropped,
-          dropped,
+          width: r.width,
+          height: r.height,
+          depth: r.depth,
+          layers: r.layers,
+          capacity: r.capacity,
+          planeWidths: r.planeWidths,
+          starts: r.starts,
+          counters: Array.from(words.subarray(0, 32)),
+          recordWords: 32,
+          searchRadius: state.store.reprojection.searchRadius,
+          records: words.slice(32, 32 + count * 32),
+          occupancy: words.slice(32 + r.diagnosticCapacity * 32),
         };
         read.unmap();
         return result;

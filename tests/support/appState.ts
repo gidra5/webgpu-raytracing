@@ -9,6 +9,12 @@ import {
 export const testSettings = {
   ...structuredClone(defaultSettings),
   resolutionScale: 1,
+  reprojection: {
+    ...defaultSettings.reprojection,
+    secondaryPlanes: false,
+    secondaryDepthResolution: 128,
+    cellFootprint: 1.5,
+  },
   reconstructionOptions: {
     ...defaultSettings.reconstructionOptions,
     emaEnabled: false,

@@ -48,6 +48,7 @@ it.each([
         reprojection: {
           secondaryPlanes: enabled,
           secondaryDepthResolution: fullTurn ? 1024 : 128,
+          cellFootprint: 1.5,
         },
         camera: {
           projectionType: ProjectionType.Perspective,
@@ -68,6 +69,10 @@ it.each([
         motionBlur: { enabled: false },
       });
       const renderer = await createRenderer(canvas, state);
+      const validationErrors: string[] = [];
+      renderer.debugGPU!.device.addEventListener('uncapturederror', (event) => {
+        validationErrors.push(event.error.message);
+      });
       const pose = (angle: number, initial = false) => {
         const position = vec3.fromValues(
             5 * Math.sin(angle),
@@ -99,6 +104,7 @@ it.each([
       const frame = async () => {
         await renderer.renderFrame(performance.now());
         frames++;
+        expect(validationErrors).toEqual([]);
         expect(state.runtime.error).toBe('');
       };
       const keys = async () => {
