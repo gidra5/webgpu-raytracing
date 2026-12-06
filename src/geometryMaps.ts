@@ -4,6 +4,7 @@ import {
   ProjectionType,
   usesLegacyGI,
   usesTransportHistory,
+  usesSixViewRescue,
   type AppState,
 } from './store';
 import {
@@ -23,7 +24,7 @@ export function primaryGeometryActive(s: AppState['store']) {
   return (
     s.camera.projectionType === ProjectionType.Perspective &&
     s.camera.circleOfConfusion === 0 &&
-    !s.multiview.enabled &&
+    (!s.multiview.enabled || usesSixViewRescue(s)) &&
     !usesLegacyGI(s) &&
     !usesTransportHistory(s)
   );

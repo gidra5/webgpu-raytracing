@@ -170,6 +170,7 @@ https://github.com/andrewlowndes/perfect-antialiasing/tree/main
 denoising/filtering
 https://jo.dreggn.org/home/2010_atrous.pdf
 https://alain.xyz/blog/ray-tracing-denoising
+good one https://diharaw.github.io/post/adventures_in_hybrid_rendering/
 https://www.reddit.com/r/GraphicsProgramming/s/Vm4LmWi3Dc
 https://www.reddit.com/r/GraphicsProgramming/s/enCyTAwmm0
 https://web.ece.ucsb.edu/~psen/Papers/Sen11_RandomParameterFiltering_LoRes.pdf

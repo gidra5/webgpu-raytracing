@@ -198,6 +198,20 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     edit('Aperture radius', '0.1');
     expect(input('Focus distance')).toBeTruthy();
     tab('Render').click();
+    const planes = input('Secondary rescue planes'),
+      views = input('Secondary views');
+    const planesBefore = appState.store.reprojection.secondaryPlanes;
+    views.checked = true;
+    views.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.reprojection.secondaryViews).toBe(true);
+    expect(appState.store.reprojection.secondaryPlanes).toBe(planesBefore);
+    planes.checked = !planesBefore;
+    planes.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.reprojection.secondaryViews).toBe(true);
+    views.checked = false;
+    views.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.reprojection.secondaryViews).toBe(false);
+    appState.setSettings({ reprojection: { secondaryPlanes: planesBefore } });
     const pattern = host.querySelector<HTMLSelectElement>(
       'select[aria-label="Sampling pattern"]'
     )!;

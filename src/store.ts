@@ -392,6 +392,7 @@ export const defaultSettings = {
   reprojection: {
     enabled: true,
     secondaryPlanes: true,
+    secondaryViews: true,
     secondaryDepthResolution: 512,
     cellFootprint: 2,
     visibilityCheck: false,
@@ -407,7 +408,7 @@ export const defaultSettings = {
     policy: SampleRetention.KeepFirst,
   },
   depthLayer: 0,
-  resolutionScale: 1,
+  resolutionScale: 0.5,
   pixelRenderProbability: 0.01,
   gi: {
     enabled: false,
@@ -517,10 +518,10 @@ export function usesLegacyGI(settings: RendererSettings) {
 export function viewportSampleCapacity(settings: RendererSettings) {
   return settings.reprojection.enabled &&
     settings.shadingModel === ShadingModel.Diffuse &&
-    !settings.multiview.enabled &&
+    (!settings.multiview.enabled || usesSixViewRescue(settings)) &&
     !usesLegacyGI(settings) &&
     !usesTransportHistory(settings)
-    ? settings.reprojection.secondaryPlanes &&
+    ? (settings.reprojection.secondaryPlanes || usesSixViewRescue(settings)) &&
       settings.camera.projectionType === ProjectionType.Perspective &&
       settings.camera.circleOfConfusion === 0
       ? settings.gBuffer.samples +
@@ -528,6 +529,25 @@ export function viewportSampleCapacity(settings: RendererSettings) {
         settings.gBuffer.graceSamples
       : settings.gBuffer.samples * settings.multiview.reprojectionCapacityScale
     : settings.gBuffer.samples;
+}
+
+/** Native layered cache support; GI/lens/custom projections retain their backends. */
+export function usesSixViewRescue(s: RendererSettings) {
+  return (
+    s.reprojection.secondaryViews &&
+    s.reprojection.enabled &&
+    supportsSixViewRescue(s) &&
+    s.multiview.views.slice(1).some((v) => v.enabled)
+  );
+}
+export function supportsSixViewRescue(s: RendererSettings) {
+  return (
+    s.shadingModel === ShadingModel.Diffuse &&
+    s.camera.projectionType === ProjectionType.Perspective &&
+    s.camera.circleOfConfusion === 0 &&
+    !usesLegacyGI(s) &&
+    !usesTransportHistory(s)
+  );
 }
 export type SettingsPatch = {
   [K in keyof RendererSettings]?: RendererSettings[K] extends object
@@ -681,6 +701,7 @@ export function normalizeSettings(
   }
   if (
     typeof next.reprojection.secondaryPlanes !== 'boolean' ||
+    typeof next.reprojection.secondaryViews !== 'boolean' ||
     typeof next.reprojection.secondaryDepthResolution !== 'number' ||
     typeof next.reprojection.cellFootprint !== 'number'
   )

@@ -1304,7 +1304,10 @@ export default function UI(props: { actions: UIActions }) {
                       SampleRetention
                     )}
                     <Show
-                      when={store.reprojection.secondaryPlanes}
+                      when={
+                        store.reprojection.secondaryPlanes ||
+                        store.reprojection.secondaryViews
+                      }
                       fallback={number(
                         'Reprojection capacity multiplier',
                         'multiview.reprojectionCapacityScale',
@@ -1418,7 +1421,21 @@ export default function UI(props: { actions: UIActions }) {
                     'Secondary rescue planes',
                     'reprojection.secondaryPlanes'
                   )}
-                  <Show when={store.reprojection.secondaryPlanes}>
+                  {check('Secondary views', 'reprojection.secondaryViews')}
+                  <Show when={store.reprojection.secondaryViews}>
+                    <p class="hint">
+                      Retain observations in the enabled Back, Right, Left, Up
+                      and Down views. Configure resolutions and layers under
+                      Multiview cache. Secondary rescue planes independently
+                      adds their auxiliary planes.
+                    </p>
+                  </Show>
+                  <Show
+                    when={
+                      store.reprojection.secondaryPlanes ||
+                      store.reprojection.secondaryViews
+                    }
+                  >
                     {number(
                       'Cell footprint (pixels)',
                       'reprojection.cellFootprint',
@@ -1465,6 +1482,7 @@ export default function UI(props: { actions: UIActions }) {
                 'reprojection.visibilityCheck',
                 'reprojection.pointAccuracy',
                 'reprojection.secondaryPlanes',
+                'reprojection.secondaryViews',
                 'reprojection.secondaryDepthResolution',
                 'reprojection.cellFootprint',
               ]

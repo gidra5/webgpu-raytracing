@@ -8,7 +8,12 @@ import {
 import type { GPUContext } from './gpu';
 import type { MemoryCategory } from './gpuMemory';
 
-export type SparseGrid = { width: number; height: number; layers: number };
+export type SparseGrid = {
+  width: number;
+  height: number;
+  layers: number;
+  key?: string;
+};
 
 /** Dense layer zero, tiled deep-layer directory, and a compact payload arena.
  * Directory entries are handles, not sample identities. Empty tiles need no
@@ -29,7 +34,12 @@ export function sparseHistoryLayout(grids: SparseGrid[], capacity: number) {
       (grid.layers - 1);
     return plane;
   });
-  const directory = 16,
+  const extended =
+    grids.length > 4 ||
+    grids.some(
+      (g) => g.height !== grids[0].height || g.layers !== grids[0].layers
+    );
+  const directory = extended ? 16 + grids.length * 4 : 16,
     masks = directory + cells - dense;
   const lookup = masks + tiles * 2;
   const payload = lookup + cells - dense;
@@ -88,6 +98,18 @@ export function validateSparseHistoryAllocation(
 export const SPARSE_HISTORY_MAGIC = 0x53505253;
 export function sparseHistoryLayoutFromHeader(words: Uint32Array) {
   if (words[3] !== SPARSE_HISTORY_MAGIC) return undefined;
+  if (words[12] === 1) {
+    if (words.length < 16 + words[5] * 4)
+      throw Error('Sparse history descriptor header is truncated');
+    return sparseHistoryLayout(
+      Array.from({ length: words[5] }, (_, i) => ({
+        width: words[16 + i * 4],
+        height: words[17 + i * 4],
+        layers: words[18 + i * 4],
+      })),
+      words[4]
+    );
+  }
   return sparseHistoryLayout(
     Array.from({ length: words[5] }, (_, i) => ({
       width: words[8 + i],
@@ -384,12 +406,16 @@ export function createSparseHistory(
       config.capacity,
       gpu.device.limits
     );
-    const compatible =
-      previous &&
-      JSON.stringify(
-        previous.layout.planes.map((p) => [p.width, p.height, p.layers])
-      ) ===
-        JSON.stringify(config.grids.map((p) => [p.width, p.height, p.layers]));
+    const matches = config.grids.map((g, i) =>
+      previous?.layout.planes.find(
+        (p, j) =>
+          (g.key !== undefined ? p.key === g.key : i === j) &&
+          p.width === g.width &&
+          p.height === g.height &&
+          p.layers === g.layers
+      )
+    );
+    const compatible = previous && matches.some(Boolean);
     let reserve = Math.min(
       Math.floor(maxRecords),
       Math.max(initialReserve, compatible ? previous.reservation : 0)
@@ -415,7 +441,7 @@ export function createSparseHistory(
         }),
         config.category ?? 'history',
         [
-          { name: 'Allocation header', offset: 0, bytes: 64 },
+          { name: 'Allocation header', offset: 0, bytes: layout.directory * 4 },
           {
             name: 'Atomic deep-cell directory',
             offset: layout.directory * 4,
@@ -447,7 +473,7 @@ export function createSparseHistory(
           },
         ]
       );
-      const header = new Uint32Array(16);
+      const header = new Uint32Array(layout.directory);
       header.set(
         [
           reserve,
@@ -459,10 +485,16 @@ export function createSparseHistory(
         ],
         2
       );
-      header.set(
-        config.grids.map((g) => g.width),
-        8
-      );
+      if (layout.directory > 16) {
+        header[12] = 1;
+        config.grids.forEach((g, i) =>
+          header.set([g.width, g.height, g.layers, 0], 16 + i * 4)
+        );
+      } else
+        header.set(
+          config.grids.map((g) => g.width),
+          8
+        );
       gpu.device.queue.writeBuffer(buffer, 0, header);
       capacities[index] = reserve;
       return buffer;
@@ -535,8 +567,11 @@ export function createSparseHistory(
         ${sparseHistoryWGSL('to', layout, 'next', 'next')}
         @compute @workgroup_size(64) fn copy(@builtin(global_invocation_id) id:vec3u){
           let cell=id.x+id.y*${maxGroups}u*64u;if cell>=${layout.cells}u{return;}
+          var sourceCell=0xffffffffu;
+          ${matches.map((p, i) => (p ? `if cell>=${layout.planes[i].first}u&&cell<${layout.planes[i].first + layout.planes[i].width * layout.planes[i].height * layout.planes[i].layers}u{sourceCell=cell-${layout.planes[i].first}u+${p.first}u;}` : '')).join('\n')}
+          if sourceCell==0xffffffffu{return;}
           for(var k=0u;k<${Math.min(from.capacity, layout.capacity)}u;k++){
-            let slot=cell*${from.capacity}u+k;let destination=cell*${layout.capacity}u+k;
+            let slot=sourceCell*${from.capacity}u+k;let destination=cell*${layout.capacity}u+k;
             if fromCurrentWord(slot,8u)==0u{continue;}
             var words:array<u32,10>;for(var i=0u;i<10u;i++){words[i]=fromCurrentWord(slot,i);}toStore(destination,words);
           }

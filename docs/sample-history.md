@@ -2,6 +2,10 @@
 
 Each pixel in each depth layer retains individual path samples instead of carrying an accumulated color estimate into the next frame. **N** limits fresh population growth; rescue cells retain up to **N + N_neighbors + N_grace** across their three groups. Configure N, depth layers, retention, grace and the shared linear depth range under **Render → Reprojection → Viewport observations and sample retention**. Startup preferences are defined in `src/store.ts`.
 
+**Secondary views** is a separate toggle under **Render → Reprojection**. It extends the GPU rescue cache to the enabled Back, Right, Left, Up and Down directions. **Secondary rescue planes** independently adds XZ±/YZ± planes to each enabled direction; with that toggle off, the additional directions use XY only. Secondary directions preserve viewport observations and launch no independent lighting paths.
+
+For this GPU path, **Multiview cache** configures enabled directions, base axis resolutions and a single layer count per additional view. Forward keeps the viewport resolution, camera peels and secondary depth resolution. All directions share the own/neighbor/grace quotas. Per-plane customization, deep resolution/capacity scaling and selection modes belong to the older multiview backend and are hidden for this path. The GPU view extension currently requires diffuse, perspective, pinhole rendering with GI and transport disabled.
+
 This document describes the default renderer with GI accumulation and sample movement disabled. Optional [GI accumulation](gi-accumulation.md) adds a separate 16-byte state column and separates primary reconstruction samples from secondary GI nodes. The separate [sample transport experiment](sample-transport.md) uses 320-byte records and integration measures. Insertion policy and refinement are separate in both modes.
 
 ## Records and reconstruction

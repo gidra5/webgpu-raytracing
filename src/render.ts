@@ -3,6 +3,7 @@ import {
   primaryGeometryActive,
   validateGeometryMaps,
 } from './geometryMaps';
+import { createAdditionalViewMaps } from './additionalViewMaps';
 import {
   diffuseTypes,
   diffusePrepareShader,
@@ -724,9 +725,20 @@ function createFramePipeline(
     state,
     sceneGPU,
     viewInvBuffer,
-    () => secondaryCacheActive(store)
+    () => secondaryCacheActive(store) && store.reprojection.secondaryPlanes
   );
-  const secondaryCache = createSecondaryCache(gpu, state);
+  const secondaryCache = createSecondaryCache(
+    gpu,
+    state,
+    () => lastHistory?.historyBuffer,
+    sceneGPU.surfaceTriangle
+  );
+  const additionalViewMaps = createAdditionalViewMaps(
+    gpu,
+    state,
+    sceneGPU,
+    viewInvBuffer
+  );
   const secondaryEnabled = () => secondaryCacheActive(store);
   const postprocessInput = () => {
     const reconstruction = reconstructionData();
@@ -1411,6 +1423,7 @@ function createFramePipeline(
         : ''
     }
     ${geometryMaps.shader(x)}
+    ${additionalViewMaps.shader(x)}
     ${secondaryCache.shader(x)}
     ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
     ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', previousViewInvBuffer)}
@@ -2073,7 +2086,10 @@ function createFramePipeline(
     // Assigned ordinary/rescue records gather from the previous cache arrays.
     const layout = historyLayout();
     if (sharedCache) multiview.encodeBegin(encoder, dispatchMultiview);
-    const geometryChanged = geometryMaps.encode(encoder) || retryGeometry;
+    const primaryGeometryChanged = geometryMaps.encode(encoder);
+    const otherGeometryChanged = additionalViewMaps.encode(encoder);
+    const geometryChanged =
+      primaryGeometryChanged || otherGeometryChanged || retryGeometry;
     if (secondaryEnabled())
       secondaryCache.begin(encoder, dispatchMultiview, geometryChanged);
     if (usesLegacyGI(store)) {
@@ -2535,9 +2551,24 @@ function createFramePipeline(
   return {
     renderFrame,
     resize,
-    inspectCache: (view = 0, plane = 0, layer = 0, x = 0, y = 0) =>
-      multiview.inspect(view, plane, layer, x, y),
-    cacheSnapshot: () => multiview.snapshot,
+    inspectCache: async (view = 0, plane = 0, layer = 0, x = 0, y = 0) => {
+      const s = await secondaryCache.snapshot();
+      if (!s) return multiview.inspect(view, plane, layer, x, y);
+      const d = s.layout.layers.find(
+        (d) => d.view === view && d.plane === plane && d.layer === layer
+      );
+      const f = s.fragments.find(
+        (f) => f.dataset === d?.index && f.x === x && f.y === y
+      );
+      return {
+        capacity: d?.capacity ?? 0,
+        reprojectionCapacity: d?.capacity ?? 0,
+        interval: f ? [f.min, f.max] : undefined,
+        samples: f?.samples.map((i) => s.records[i]) ?? [],
+      };
+    },
+    cacheSnapshot: async () =>
+      (await secondaryCache.snapshot()) ?? multiview.snapshot,
     inspectSecondary: () => secondaryCache.inspect(),
     inspectSecondaryMetrics: () => secondaryCache.metrics(),
     inspectSecondaryFailures: () => secondaryCache.failures(),
@@ -3067,8 +3098,10 @@ export async function createRenderer(
           layer?: number,
           x?: number,
           y?: number
-        ) => ReturnType<ReturnType<typeof createMultiviewResources>['inspect']>;
-        cacheSnapshot: () => CacheSnapshot | undefined;
+        ) => Promise<
+          ReturnType<ReturnType<typeof createMultiviewResources>['inspect']>
+        >;
+        cacheSnapshot: () => Promise<CacheSnapshot | undefined>;
         inspectSecondary: ReturnType<typeof createSecondaryCache>['inspect'];
         inspectSecondaryMetrics: ReturnType<
           typeof createSecondaryCache

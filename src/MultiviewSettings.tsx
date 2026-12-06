@@ -1,5 +1,5 @@
 import { createSignal, createEffect, For, Show, type JSX } from 'solid-js';
-import type { AppState } from './store';
+import { supportsSixViewRescue, type AppState } from './store';
 import {
   CacheResolution,
   PlaneSelection,
@@ -16,6 +16,7 @@ export function MultiviewSettingsPanel(props: {
   state: AppState;
   defaults: () => MultiviewSettings;
 }) {
+  const native = () => supportsSixViewRescue(props.state.store);
   const [draft, setDraft] = createSignal(clone(props.state.store.multiview));
   const [error, setError] = createSignal('');
   let previous = clone(props.state.store.multiview);
@@ -103,33 +104,41 @@ export function MultiviewSettingsPanel(props: {
     <details class="settings-group">
       <summary>Multiview cache</summary>
       <div class="group-body">
-        {field(
-          'Enable six-view cache',
-          <input
-            type="checkbox"
-            checked={draft().enabled}
-            onChange={(e) => edit((s) => (s.enabled = e.currentTarget.checked))}
-          />
-        )}
+        <Show when={!native()}>
+          {field(
+            'Enable six-view cache',
+            <input
+              type="checkbox"
+              checked={draft().enabled}
+              onChange={(e) =>
+                edit((s) => (s.enabled = e.currentTarget.checked))
+              }
+            />
+          )}
+        </Show>
         <p class="hint">
           Only viewport rays and GI walks trace lighting. Other views retain
           observations outside the viewport. Empty pixels refill at the selected
           rendering probability.
         </p>
-        {field(
-          'Plane selection',
-          <select
-            value={draft().selection}
-            onChange={(e) =>
-              edit((s) => (s.selection = +e.currentTarget.value))
-            }
-          >
-            <option value={PlaneSelection.TransformedCell}>
-              Transformed cell metric
-            </option>
-            <option value={PlaneSelection.WorldRay}>World-ray alignment</option>
-          </select>
-        )}
+        <Show when={!native()}>
+          {field(
+            'Plane selection',
+            <select
+              value={draft().selection}
+              onChange={(e) =>
+                edit((s) => (s.selection = +e.currentTarget.value))
+              }
+            >
+              <option value={PlaneSelection.TransformedCell}>
+                Transformed cell metric
+              </option>
+              <option value={PlaneSelection.WorldRay}>
+                World-ray alignment
+              </option>
+            </select>
+          )}
+        </Show>
         {numeric(
           'Depth axis D',
           () => draft().depthResolution,
@@ -147,7 +156,7 @@ export function MultiviewSettingsPanel(props: {
             }
           />
         )}
-        <Show when={draft().selection === PlaneSelection.WorldRay}>
+        <Show when={!native() && draft().selection === PlaneSelection.WorldRay}>
           {numeric(
             'World alignment p',
             () => draft().worldThreshold,
@@ -157,7 +166,11 @@ export function MultiviewSettingsPanel(props: {
             0.01
           )}
         </Show>
-        <Show when={draft().selection === PlaneSelection.TransformedCell}>
+        <Show
+          when={
+            !native() && draft().selection === PlaneSelection.TransformedCell
+          }
+        >
           {numeric(
             'Cell alignment τ',
             () => draft().cellThreshold,
@@ -166,6 +179,15 @@ export function MultiviewSettingsPanel(props: {
             1,
             0.01
           )}
+        </Show>
+        <Show when={native()}>
+          <p class="hint">
+            GPU rescue views share the primary own/neighbor/grace quotas and
+            owner ranking. Enable Secondary views under Reprojection. Each
+            additional view has a base grid and one peel count. Secondary rescue
+            planes independently adds its four auxiliary planes. Per-plane
+            settings and deep-layer scaling are inactive on this path.
+          </p>
         </Show>
         <For each={viewNames}>
           {(name, i) => {
@@ -177,135 +199,163 @@ export function MultiviewSettingsPanel(props: {
               <details open={i() === 0}>
                 <summary>{name}</summary>
                 <div class="group-body">
-                  {field(
-                    'Enabled',
-                    <input
-                      type="checkbox"
-                      checked={v().enabled}
-                      onChange={(e) =>
-                        change((v) => (v.enabled = e.currentTarget.checked))
-                      }
-                    />
-                  )}
-                  {field(
-                    'Axis resolution',
-                    <select
-                      value={v().resolutionMode}
-                      onChange={(e) =>
-                        change(
-                          (v) => (v.resolutionMode = +e.currentTarget.value)
-                        )
-                      }
-                    >
-                      <option value={CacheResolution.Relative}>
-                        Relative to primary axes
-                      </option>
-                      <option value={CacheResolution.Absolute}>
-                        Absolute cells
-                      </option>
-                    </select>
-                  )}
-                  <For
-                    each={
-                      i() < 2
-                        ? (['u', 'v', 'w'] as const)
-                        : (['u', 'w'] as const)
+                  <Show
+                    when={!native() || i() > 0}
+                    fallback={
+                      <p class="hint">
+                        Forward uses the current viewport resolution, camera-ray
+                        peels, secondary depth resolution, and
+                        own/neighbor/grace settings under Reprojection.
+                      </p>
                     }
                   >
-                    {(axis) =>
-                      numeric(
-                        i() >= 2 && axis === 'u'
-                          ? 'Nu = Nv (square XY)'
-                          : 'N' + axis,
-                        () => v().resolution[axis],
-                        (n) =>
-                          change((v) => {
-                            v.resolution[axis] = n;
-                            if (i() >= 2 && axis === 'u') v.resolution.v = n;
-                          }),
-                        v().resolutionMode === CacheResolution.Absolute
-                          ? 1
-                          : 1 / 16384,
-                        16384,
-                        v().resolutionMode === CacheResolution.Absolute
-                          ? 1
-                          : 'any'
-                      )
-                    }
-                  </For>
-                  <p class="hint">
-                    Side U/V factors use the shorter viewport dimension. W
-                    factors use D. Back factors use the primary axes.
-                  </p>
-                  {numeric(
-                    'Samples per cell (0 = base N)',
-                    () => v().capacity,
-                    (n) => change((v) => (v.capacity = n)),
-                    0,
-                    64
-                  )}
-                  {field(
-                    'Deep resolution factor',
-                    <select
-                      value={v().resolutionScale}
-                      onChange={(e) =>
-                        change(
-                          (v) => (v.resolutionScale = +e.currentTarget.value)
-                        )
+                    {field(
+                      'Enabled',
+                      <input
+                        type="checkbox"
+                        checked={v().enabled}
+                        onChange={(e) =>
+                          change((v) => (v.enabled = e.currentTarget.checked))
+                        }
+                      />
+                    )}
+                    {field(
+                      'Axis resolution',
+                      <select
+                        value={v().resolutionMode}
+                        onChange={(e) =>
+                          change(
+                            (v) => (v.resolutionMode = +e.currentTarget.value)
+                          )
+                        }
+                      >
+                        <option value={CacheResolution.Relative}>
+                          Relative to primary axes
+                        </option>
+                        <option value={CacheResolution.Absolute}>
+                          Absolute cells
+                        </option>
+                      </select>
+                    )}
+                    <For
+                      each={
+                        i() < 2
+                          ? (['u', 'v', 'w'] as const)
+                          : (['u', 'w'] as const)
                       }
                     >
-                      <For each={[1, 0.5, 0.25, 0.125, 0.0625]}>
-                        {(n) => <option value={n}>{n}</option>}
-                      </For>
-                    </select>
-                  )}
-                  {numeric(
-                    'Deep capacity factor',
-                    () => v().capacityScale,
-                    (n) => change((v) => (v.capacityScale = n)),
-                    0,
-                    1,
-                    0.05
-                  )}
-                  {numeric(
-                    'Deep occupancy reservation factor',
-                    () => v().occupancyScale,
-                    (n) => change((v) => (v.occupancyScale = n)),
-                    0,
-                    1,
-                    0.05
-                  )}
-                  <p class="hint">
-                    Factors apply once per layer. Occupancy reserves space and
-                    grows automatically.
-                  </p>
-                  <For each={planeNames}>
-                    {(name, j) => (
-                      <div class="cache-plane-row">
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={v().planes[j()].enabled}
-                            onChange={(e) =>
-                              change(
-                                (v) =>
-                                  (v.planes[j()].enabled =
-                                    e.currentTarget.checked)
-                              )
-                            }
-                          />
-                          {name}
-                        </label>
-                        {numeric(
-                          'Cache layers',
-                          () => v().planes[j()].layers,
-                          (n) => change((v) => (v.planes[j()].layers = n)),
-                          1,
-                          16
+                      {(axis) =>
+                        numeric(
+                          i() >= 2 && axis === 'u'
+                            ? 'Nu = Nv (square XY)'
+                            : 'N' + axis,
+                          () => v().resolution[axis],
+                          (n) =>
+                            change((v) => {
+                              v.resolution[axis] = n;
+                              if (i() >= 2 && axis === 'u') v.resolution.v = n;
+                            }),
+                          v().resolutionMode === CacheResolution.Absolute
+                            ? 1
+                            : 1 / 16384,
+                          16384,
+                          v().resolutionMode === CacheResolution.Absolute
+                            ? 1
+                            : 'any'
+                        )
+                      }
+                    </For>
+                    <p class="hint">
+                      Side U/V factors use the shorter viewport dimension. W
+                      factors use D. Back factors use the primary axes.
+                    </p>
+                    <Show when={!native()}>
+                      {numeric(
+                        'Samples per cell (0 = base N)',
+                        () => v().capacity,
+                        (n) => change((v) => (v.capacity = n)),
+                        0,
+                        64
+                      )}
+                      {field(
+                        'Deep resolution factor',
+                        <select
+                          value={v().resolutionScale}
+                          onChange={(e) =>
+                            change(
+                              (v) =>
+                                (v.resolutionScale = +e.currentTarget.value)
+                            )
+                          }
+                        >
+                          <For each={[1, 0.5, 0.25, 0.125, 0.0625]}>
+                            {(n) => <option value={n}>{n}</option>}
+                          </For>
+                        </select>
+                      )}
+                      {numeric(
+                        'Deep capacity factor',
+                        () => v().capacityScale,
+                        (n) => change((v) => (v.capacityScale = n)),
+                        0,
+                        1,
+                        0.05
+                      )}
+                      {numeric(
+                        'Deep occupancy reservation factor',
+                        () => v().occupancyScale,
+                        (n) => change((v) => (v.occupancyScale = n)),
+                        0,
+                        1,
+                        0.05
+                      )}
+                      <p class="hint">
+                        Factors apply once per layer. Occupancy reserves space
+                        and grows automatically.
+                      </p>
+                    </Show>
+                    <Show
+                      when={!native()}
+                      fallback={numeric(
+                        'Layers per view',
+                        () => Math.max(...v().planes.map((p) => p.layers)),
+                        (n) =>
+                          change((v) =>
+                            v.planes.forEach((p) => (p.layers = n))
+                          ),
+                        1,
+                        16
+                      )}
+                    >
+                      <For each={planeNames}>
+                        {(name, j) => (
+                          <div class="cache-plane-row">
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={v().planes[j()].enabled}
+                                onChange={(e) =>
+                                  change(
+                                    (v) =>
+                                      (v.planes[j()].enabled =
+                                        e.currentTarget.checked)
+                                  )
+                                }
+                              />
+                              {name}
+                            </label>
+                            {numeric(
+                              'Cache layers',
+                              () => v().planes[j()].layers,
+                              (n) => change((v) => (v.planes[j()].layers = n)),
+                              1,
+                              16
+                            )}
+                          </div>
                         )}
-                      </div>
-                    )}
-                  </For>
+                      </For>{' '}
+                    </Show>
+                  </Show>
                 </div>
               </details>
             );

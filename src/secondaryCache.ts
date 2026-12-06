@@ -7,21 +7,27 @@ import {
   usesLegacyGI,
   usesTransportHistory,
   viewportSampleCapacity,
+  usesSixViewRescue,
   type AppState,
 } from './store';
 import secondaryShader from './shaders/secondaryCache';
+import { rescueViewLayout } from './cacheViews';
+import { emptyMultiviewMetrics } from './multiview/types';
+import type { CacheSnapshot, CacheRecord, Fragment } from './multiview/cache';
+import { trianglePlane, type SurfaceLookup } from './multiview/surfaces';
 import {
   createSparseHistory,
   sparseHistoryAddress,
+  sparseHistoryLayoutFromHeader,
   sparseHistoryWGSL,
   validateSparseHistoryAllocation,
 } from './sparseHistory';
 
 export function secondaryCacheActive(s: AppState['store']) {
   return (
-    s.reprojection.secondaryPlanes &&
+    (s.reprojection.secondaryPlanes || usesSixViewRescue(s)) &&
     s.reprojection.enabled &&
-    !s.multiview.enabled &&
+    (!s.multiview.enabled || usesSixViewRescue(s)) &&
     s.shadingModel === ShadingModel.Diffuse &&
     !usesLegacyGI(s) &&
     !usesTransportHistory(s) &&
@@ -47,21 +53,21 @@ export function validateSecondaryAllocation(
     layers * 4 > limits.maxTextureArrayLayers
   )
     throw Error('Secondary geometry maps exceed this GPU’s texture limits.');
-  const cells = 2 * (width + height) * depth * layers,
+  const grids = usesSixViewRescue(s)
+    ? rescueViewLayout(s, width, height).planes
+    : [width, width, height, height].map((w, i) => ({
+        width: w,
+        height: depth,
+        layers,
+        key: `0/${i + 1}`,
+      }));
+  const cells = grids.reduce((n, g) => n + g.width * g.height * g.layers, 0),
     slots = cells * retainedCapacity,
     primary = width * height * layers * viewportSampleCapacity(s),
     pixels = width * height,
     fresh = pixels * layers * s.gi.samplesPerBounce,
     sources = primary + slots + fresh;
-  validateSparseHistoryAllocation(
-    [width, width, height, height].map((width) => ({
-      width,
-      height: depth,
-      layers,
-    })),
-    retainedCapacity,
-    limits
-  );
+  validateSparseHistoryAllocation(grids, retainedCapacity, limits);
   const limit = Math.min(
     limits.maxBufferSize,
     limits.maxStorageBufferBindingSize
@@ -97,7 +103,12 @@ type Dispatch = (
  * Payloads
  * stay on the GPU; allocator feedback joins the existing frame completion wait.
  */
-export function createSecondaryCache(gpu: GPUContext, state: AppState) {
+export function createSecondaryCache(
+  gpu: GPUContext,
+  state: AppState,
+  primary?: () => GPUBuffer | undefined,
+  surface?: SurfaceLookup
+) {
   const { device } = gpu;
   // Explicit development capture; no counters or snapshot storage in ordinary frames.
   const diagnostics =
@@ -139,16 +150,23 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
   const sparse = createSparseHistory(gpu, () =>
     secondaryCacheActive(state.store)
       ? {
-          grids: [
-            state.runtime.view[0],
-            state.runtime.view[0],
-            state.runtime.view[1],
-            state.runtime.view[1],
-          ].map((width) => ({
-            width,
-            height: state.store.reprojection.secondaryDepthResolution,
-            layers: state.store.gBuffer.layers,
-          })),
+          grids: usesSixViewRescue(state.store)
+            ? rescueViewLayout(
+                state.store,
+                state.runtime.view[0],
+                state.runtime.view[1]
+              ).planes
+            : [
+                state.runtime.view[0],
+                state.runtime.view[0],
+                state.runtime.view[1],
+                state.runtime.view[1],
+              ].map((width, i) => ({
+                key: `0/${i + 1}`,
+                width,
+                height: state.store.reprojection.secondaryDepthResolution,
+                layers: state.store.gBuffer.layers,
+              })),
           capacity: viewportSampleCapacity(state.store),
           label: 'Secondary samples',
           category: 'multiview',
@@ -160,6 +178,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
   let retainedGrid: number[] = [];
   let previousConfig: Uint32Array | undefined;
   let previousFootprint: number | undefined;
+  let published: unknown;
   const data = createMemo(() => {
     if (!secondaryCacheActive(state.store)) return;
     if (device.limits.maxStorageBuffersPerShaderStage < 12)
@@ -171,6 +190,9 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       depth = state.store.reprojection.secondaryDepthResolution;
     const layers = state.store.gBuffer.layers,
       capacity = viewportSampleCapacity(state.store);
+    const nativeLayout = usesSixViewRescue(state.store)
+      ? rescueViewLayout(state.store, width, height)
+      : undefined;
     let a = Math.tan(state.store.camera.fov / 2),
       b = (a * height) / width;
     if (state.store.camera.fovOrientation === 1) {
@@ -186,12 +208,13 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       far = state.store.camera.far;
     const linear = state.store.multiview.linearRange,
       logRange = Math.log1p((far - near) / (linear + near));
-    const planeWidths = [width, width, height, height];
+    const grids = sparse()!.layout.planes;
+    const planeWidths = grids.map((g) => g.width);
     const starts: number[] = [];
     let cells = 0;
-    planeWidths.forEach((w) => {
+    grids.forEach((g) => {
       starts.push(cells);
-      cells += w * depth * layers;
+      cells += g.width * g.height * g.layers;
     });
     const slots = cells * capacity,
       primarySlots =
@@ -257,9 +280,11 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         state.store.reprojection.cellFootprint,
       ]);
       parametersData.set([width, height, depth, layers], 8);
-      planeWidths.forEach((w, i) =>
-        parametersData.set([w, starts[i], 0, 0], 16 + i * 4)
-      );
+      planeWidths
+        .slice(0, 4)
+        .forEach((w, i) =>
+          parametersData.set([w, starts[i], 0, 0], 16 + i * 4)
+        );
       device.queue.writeBuffer(parameters, 0, parametersData);
       // Keep per-cell addressing valid when capacity changes. Backward lookup
       // cannot recover a population copied linearly with the old cell stride.
@@ -272,6 +297,8 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
           return sparse()!.buffers();
         },
         sparseLayout,
+        nativeLayout,
+        grids,
         input,
         parameters,
         previousParameters,
@@ -341,6 +368,191 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       : [];
     return next;
   });
+  const read = async (
+    buffer: GPUBuffer,
+    offset = 0,
+    bytes = buffer.size - offset
+  ) => {
+    const staging = device.createBuffer({
+      size: bytes,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    try {
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(buffer, offset, staging, 0, bytes);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      const result = staging.getMappedRange().slice(0);
+      staging.unmap();
+      return result;
+    } finally {
+      staging.destroy();
+    }
+  };
+  /** Explicit inspection only: the normal frame never reads sample payloads. */
+  const snapshot = async (): Promise<CacheSnapshot | undefined> => {
+    const r = resources(),
+      main = primary?.();
+    if (!r?.nativeLayout || !main || !committed) return;
+    const [mainBytes, auxBytes, countsBytes, intervalBytes] = await Promise.all(
+      [
+        read(main),
+        read(r.histories[bank()]),
+        read(
+          r.input,
+          (r.countWord + bank() * r.countCells) * 4,
+          r.countCells * 4
+        ),
+        read(r.input, r.intervalWord * 4, r.countCells * 8),
+      ]
+    );
+    const inputCounts = new Uint32Array(countsBytes),
+      intervals = new Float32Array(intervalBytes);
+    const mainWords = new Uint32Array(mainBytes),
+      auxWords = new Uint32Array(auxBytes);
+    const mainLayout = sparseHistoryLayoutFromHeader(mainWords)!;
+    const records: CacheRecord[] = [],
+      fragments: Fragment[] = [];
+    const planes = [
+      {
+        view: 0,
+        kind: 0,
+        width: r.width,
+        height: r.height,
+        layers: r.layers,
+        first: 0,
+      },
+      ...r.nativeLayout.planes,
+    ];
+    const layers: CacheSnapshot['layout']['layers'] = [],
+      normalCache = new Map<string, CacheRecord['normal']>();
+    const normal = (object: number, face: number) => {
+      const key = object + '/' + face;
+      if (!normalCache.has(key)) {
+        const triangle = surface?.(object, face);
+        normalCache.set(
+          key,
+          triangle ? (trianglePlane(triangle)?.normal ?? [0, 0, 0]) : [0, 0, 0]
+        );
+      }
+      return normalCache.get(key)!;
+    };
+    for (let group = 0; group < planes.length; group++) {
+      const p = planes[group];
+      for (let layer = 0; layer < p.layers; layer++) {
+        const dataset = layers.length;
+        layers.push({
+          index: dataset,
+          view: p.view,
+          plane: p.kind,
+          layer,
+          width: p.width,
+          height: p.height,
+          capacity: r.capacity,
+          occupancy: 1,
+          lod: 0,
+        });
+        for (let pixel = 0; pixel < p.width * p.height; pixel++) {
+          const local = p.first + pixel + layer * p.width * p.height,
+            cell = group === 0 ? local : r.width * r.height * r.layers + local;
+          const c = inputCounts[cell],
+            count = (c & 255) + ((c >>> 8) & 255) + ((c >>> 16) & 255);
+          if (!count) continue;
+          const words = group === 0 ? mainWords : auxWords,
+            fl = new Float32Array(words.buffer),
+            layout = group === 0 ? mainLayout : r.sparseLayout,
+            samples: number[] = [];
+          for (let k = 0; k < count; k++) {
+            const at = sparseHistoryAddress(
+              layout,
+              words,
+              local * r.capacity + k
+            );
+            if (at < 0 || !words[at + 8]) continue;
+            const packed = words[at + 7],
+              object = packed & 0x7fffffff,
+              face = words[at + 3];
+            samples.push(records.length);
+            records.push({
+              position: [fl[at], fl[at + 1], fl[at + 2]],
+              normal: normal(object, face),
+              radiance: [fl[at + 4], fl[at + 5], fl[at + 6]],
+              face,
+              object,
+              side: packed >>> 31,
+              birth: words[at + 8],
+              priority: words[at + 9],
+              updates: 0,
+              lastUpdate: 0,
+              flags: 0,
+              lens: [0, 0],
+            });
+          }
+          if (samples.length) {
+            const first = records[samples[0]];
+            fragments.push({
+              dataset,
+              x: pixel % p.width,
+              y: Math.floor(pixel / p.width),
+              position: first.position,
+              normal: first.normal,
+              face: first.face,
+              object: first.object,
+              min: intervals[cell * 2],
+              max: intervals[cell * 2 + 1],
+              samples,
+            });
+          }
+        }
+      }
+    }
+    const result: CacheSnapshot = {
+      layout: {
+        ...r.nativeLayout.cache,
+        layers,
+        settings: JSON.parse(JSON.stringify(state.store.multiview)),
+      },
+      records,
+      fragments,
+      neighbors: new Uint32Array(),
+      owners: new Uint32Array(),
+      backgroundGroups: [],
+      capacityDropped: 0,
+      separationDropped: 0,
+      outside: 0,
+      invalid: 0,
+    };
+    const bytes = gpu.memoryReport.categories
+      .filter((c) => c.id === 'history' || c.id === 'multiview')
+      .reduce((n, c) => n + c.bytes, 0);
+    state.setRuntime('multiview', {
+      ...state.runtime.multiview,
+      active: true,
+      retained: records.length,
+      bytes,
+      allocatedSamples:
+        (main.size -
+          mainLayout.payload * 4 +
+          (r.histories[bank()].size - r.sparseLayout.payload * 4)) /
+        40,
+      layers: layers.map((d) => {
+        const cells = fragments.filter((f) => f.dataset === d.index);
+        return {
+          view: d.view,
+          plane: d.plane,
+          layer: d.layer,
+          width: d.width,
+          height: d.height,
+          capacity: r.capacity,
+          geometry: cells.length,
+          samples: cells.reduce((n, c) => n + c.samples.length, 0),
+          allocated: cells.length * r.capacity,
+          bytes: cells.length * r.capacity * 40,
+        };
+      }),
+    });
+    return result;
+  };
   onCleanup(() => {
     previous?.dispose();
     owned.forEach((r) => r.destroy());
@@ -348,6 +560,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
   });
   return {
     active: () => !!resources(),
+    snapshot,
     presentationGeometry(x: PipelineBuilder) {
       const r = resources();
       if (!r) return '';
@@ -509,7 +722,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         encoder.clearBuffer(
           r.input,
           r.offerCountWord * 4,
-          (r.width * r.height + r.cells / r.layers) * 4
+          (r.width * r.height + r.sparseLayout.dense) * 4
         );
       if (!r.inlineVisibility)
         encoder.clearBuffer(
@@ -530,6 +743,19 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         committed = true;
         previousConfig = resources()!.parametersData.slice();
         previousFootprint = state.store.reprojection.cellFootprint;
+        const r = resources()!;
+        if (r.nativeLayout && published !== r) {
+          published = r;
+          state.setRuntime('multiview', {
+            ...emptyMultiviewMetrics(),
+            active: true,
+            reason:
+              'GPU raster/rescue views; detailed statistics are refreshed on inspection.',
+            bytes: r.input.size + r.histories.reduce((n, b) => n + b.size, 0),
+            allocatedSamples:
+              (r.histories[bank()].size - r.sparseLayout.payload * 4) / 40,
+          });
+        }
       }
     },
     encodeStatus(encoder: GPUCommandEncoder) {
@@ -660,13 +886,14 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
           x: number;
           y: number;
           group: 'own' | 'neighbor' | 'grace';
+          view: number;
         }[] = [];
         for (let slot = 0; slot < r.slots; slot++) {
           const at = sparseHistoryAddress(r.sparseLayout, u, slot);
           if (at < 0) continue;
           if (!u[at + 8]) continue;
           const cell = Math.floor(slot / r.capacity);
-          let plane = 3;
+          let plane = r.starts.length - 1;
           while (cell < r.starts[plane]) plane--;
           const local = cell - r.starts[plane],
             width = r.planeWidths[plane];
@@ -678,10 +905,11 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
               u[at + 7] === 0xffffffff ? 0xffffffff : u[at + 7] & 0x7fffffff,
             side: u[at + 7] === 0xffffffff ? 0 : u[at + 7] >>> 31,
             birth: u[at + 8],
-            plane: plane + 1,
-            layer: Math.floor(local / (width * r.depth)),
+            view: r.nativeLayout?.planes[plane].view ?? 0,
+            plane: r.nativeLayout?.planes[plane].kind ?? plane + 1,
+            layer: Math.floor(local / (width * r.grids[plane].height)),
             x: local % width,
-            y: Math.floor(local / width) % r.depth,
+            y: Math.floor(local / width) % r.grids[plane].height,
             group:
               slot % r.capacity <
               (u[historyBytes / 4 + r.width * r.height * r.layers + cell] & 255)

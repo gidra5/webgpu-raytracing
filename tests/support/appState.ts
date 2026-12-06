@@ -12,6 +12,7 @@ export const testSettings = {
   reprojection: {
     ...defaultSettings.reprojection,
     secondaryPlanes: false,
+    secondaryViews: false,
     secondaryDepthResolution: 128,
     cellFootprint: 1.5,
   },

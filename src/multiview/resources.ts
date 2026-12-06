@@ -8,7 +8,12 @@ import {
 import { createSignal } from 'solid-js';
 import type { GPUContext } from '../gpu';
 import type { AppState } from '../store';
-import { ShadingModel, usesLegacyGI, usesTransportHistory } from '../store';
+import {
+  ShadingModel,
+  usesLegacyGI,
+  usesTransportHistory,
+  usesSixViewRescue,
+} from '../store';
 import {
   resolveCache,
   ownerView,
@@ -49,6 +54,7 @@ export const MV_PARAMETER_BYTES = 256 + 384 + 480 * 64;
 export function multiviewActive(s: AppState['store']) {
   return (
     s.multiview.enabled &&
+    !usesSixViewRescue(s) &&
     s.shadingModel === ShadingModel.Diffuse &&
     !usesTransportHistory(s) &&
     s.reprojection.enabled
@@ -898,7 +904,8 @@ export function createMultiviewResources(
                 : state.store.shadingModel !== ShadingModel.Diffuse
                   ? 'Shared cache requires diffuse shading'
                   : 'Reprojection is disabled';
-        state.setRuntime('multiview', statistics);
+        if (!usesSixViewRescue(state.store))
+          state.setRuntime('multiview', statistics);
         return false;
       }
       const backup = {
