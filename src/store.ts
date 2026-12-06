@@ -913,6 +913,7 @@ export function createAppState() {
       historyBufferLimitBytes: 0,
       transportTarget: '',
       gpuDescription: '',
+      renderThread: 'main' as 'main' | 'worker',
       timestampSupported: false,
       loadMs: 0,
       clips: [] as {

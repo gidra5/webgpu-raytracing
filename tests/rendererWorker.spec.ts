@@ -1,0 +1,228 @@
+import { expect, it, vi } from 'vitest';
+import { createWorkerRenderer } from '../src/renderer/client';
+import { createLatestFrame } from '../src/renderer/latestFrame';
+import { createRenderSurface } from '../src/renderSurface';
+import { createTestState } from './support/appState';
+import type { WorkerRequest, WorkerMessage } from '../src/renderer/protocol';
+
+it('ignores retiring worker telemetry and shares one disposal acknowledgement', async () => {
+  let worker: RetiringWorker;
+  class RetiringWorker {
+    onmessage: ((event: MessageEvent<WorkerMessage>) => void) | null = null;
+    onerror: ((event: { message: string }) => void) | null = null;
+    onmessageerror: (() => void) | null = null;
+    commands: WorkerRequest[] = [];
+    terminated = false;
+    constructor() {
+      worker = this;
+    }
+    postMessage(message: WorkerRequest) {
+      this.commands.push(message);
+      if ('command' in message && message.command.method === 'init')
+        queueMicrotask(() =>
+          this.send({ id: message.id, ok: true, value: undefined })
+        );
+    }
+    send(message: WorkerMessage) {
+      this.onmessage?.({ data: message } as MessageEvent<WorkerMessage>);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  vi.stubGlobal('Worker', RetiringWorker);
+  const canvas = document.createElement('canvas');
+  const state = createTestState();
+  let client: Awaited<ReturnType<typeof createWorkerRenderer>> | undefined;
+  try {
+    client = await createWorkerRenderer(canvas, state);
+    const loading = client.loadCatalogScene('reference');
+    const rejectedLoad = expect(loading).rejects.toThrow('Renderer disposed');
+    const first = client.dispose();
+    expect(client.dispose()).toBe(first);
+    await rejectedLoad;
+    state.setRuntime({ error: 'Current renderer error', counter: 42 });
+    worker!.send({
+      kind: 'runtime',
+      patch: { error: 'Old device lost', counter: 0 },
+    });
+    expect(state.runtime.error).toBe('Current renderer error');
+    expect(state.runtime.counter).toBe(42);
+    const requests = worker!.commands.filter(
+      (m) => 'command' in m && m.command.method === 'dispose'
+    );
+    expect(requests).toHaveLength(1);
+    worker!.send({
+      id: (requests[0] as { id: number }).id,
+      ok: true,
+      value: undefined,
+    });
+    await first;
+    expect(worker!.terminated).toBe(true);
+    expect(worker!.onmessage).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+    state.disposeState();
+  }
+});
+
+it('keeps only the newest pending frame and drops work after disposal', async () => {
+  const sent: number[] = [],
+    release: (() => void)[] = [];
+  const mailbox = createLatestFrame<number>(
+    (value) => {
+      sent.push(value);
+      return new Promise<void>((resolve) => release.push(resolve));
+    },
+    (error) => {
+      throw error;
+    }
+  );
+  mailbox.offer(1);
+  for (let i = 2; i <= 100; i++) mailbox.offer(i);
+  expect(sent).toEqual([1]);
+  release.shift()!();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(sent).toEqual([1, 100]);
+  mailbox.offer(101);
+  mailbox.dispose();
+  release.shift()!();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(sent).toEqual([1, 100]);
+});
+it('keeps CSS sizing separate from OffscreenCanvas backing resolution', () => {
+  const canvas = new OffscreenCanvas(1, 1);
+  let viewport = { width: 80, height: 40, pixelRatio: 2 };
+  const surface = createRenderSurface(canvas, () => viewport);
+  surface.width = 160;
+  surface.height = 80;
+  expect(surface.clientWidth).toBe(80);
+  expect(canvas.width).toBe(160);
+  expect(surface.pixelRatio).toBe(2);
+  viewport = { width: 40, height: 20, pixelRatio: 1 };
+  expect(surface.clientWidth).toBe(40);
+  expect(canvas.width).toBe(160);
+});
+it('renders in a worker while UI events remain responsive, and recovers from failed loads', async () => {
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'width:8px;height:8px';
+  document.body.append(canvas);
+  const button = document.createElement('button');
+  document.body.append(button);
+  let clicks = 0;
+  button.onclick = () => clicks++;
+  const state = createTestState();
+  const views = JSON.parse(
+    JSON.stringify(state.store.multiview.views)
+  ) as typeof state.store.multiview.views;
+  views.forEach((v) => (v.enabled = false));
+  state.setSettings({
+    multiview: { views, depthResolution: 4 },
+    reprojection: { secondaryPlanes: false, secondaryViews: false },
+    gBuffer: { layers: 1, samples: 1 },
+    gi: { bouncesDepth: 1 },
+  });
+  const client = await createWorkerRenderer(canvas, state);
+  let timer: ReturnType<typeof setInterval>;
+  try {
+    timer = setInterval(() => button.click(), 10);
+    await client.debugBlock(350);
+    expect(clicks).toBeGreaterThanOrEqual(8);
+    const before = clicks;
+    await client.loadCatalogScene('reference');
+    expect(clicks).toBeGreaterThan(before);
+    expect(client.scene()?.id).toBe('reference');
+    expect(client.scene()?.cameras.length).toBeGreaterThan(0);
+    state.setSettings({
+      pixelRenderProbability: 1,
+      exposure: 1,
+      reprojection: { secondaryPlanes: false, secondaryViews: false },
+      gBuffer: { layers: 1, samples: 1 },
+      gi: { bouncesDepth: 1 },
+    });
+    const capture = await client.renderFrame(0, true);
+    expect(capture).toBeTruthy();
+    if (!capture) throw Error('Worker returned no captured frame');
+    expect(capture.width).toBe(8);
+    expect(capture.height).toBe(8);
+    expect(state.runtime.error).toBe('');
+    expect(state.runtime.renderThread).toBe('worker');
+    const energy = (pixels: Uint8Array) =>
+      pixels.reduce((sum, value, i) => sum + (i % 4 === 3 ? 0 : value), 0);
+    expect(energy(capture.pixels)).toBeGreaterThan(0);
+    state.setSettings({ exposure: 0.00001, pixelRenderProbability: 0 });
+    const dark = await client.renderFrame(0, true);
+    if (!dark) throw Error('No dark capture');
+    expect(energy(dark.pixels)).toBeLessThan(energy(capture.pixels) * 0.1);
+    state.setSettings({ exposure: 1 });
+    client.tick();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const beforeBusy = state.runtime.counter,
+      end = performance.now() + 300;
+    while (performance.now() < end) {
+      /* Deliberately stall the UI, not the worker. */
+    }
+    await client.stop();
+    expect(state.runtime.counter).toBeGreaterThan(beforeBusy + 2);
+    canvas.style.width = '12px';
+    await client.renderFrame(1, true);
+    expect(state.runtime.view[0]).toBe(12);
+    await expect(
+      client.loadCatalogScene('missing-worker-test-scene')
+    ).rejects.toThrow('Unknown scene');
+    expect(client.scene()?.id).toBe('reference');
+    state.setSettings({ exposure: 2 });
+    await client.renderFrame(2, true);
+    expect(state.store.exposure).toBe(2);
+    expect(state.runtime.error).toBe('');
+    // Validate in the GPU-owning worker; a rejected setting must restore the UI.
+    canvas.style.width = '100000px';
+    state.setSettings({ resolutionScale: 2 });
+    await client.renderFrame(3, true);
+    expect(state.store.resolutionScale).toBe(1);
+    expect(state.runtime.error).toMatch(/GPU|texture|dimension|limit/i);
+    canvas.style.width = '12px';
+    state.setSettings({ exposure: 3 });
+    await client.renderFrame(4, true);
+    expect(state.runtime.error).toBe('');
+    state.setSettings({ reprojection: { enabled: false } });
+    await client.renderFrame(5, true);
+    const count = state.runtime.counter;
+    await client.renderFrame(6, true);
+    expect(state.runtime.counter).toBe(count + 1);
+    // Exercise the six-view shader too: the primary-only fixture cannot catch
+    // invalid native-view projection code or grazing presentation bounds.
+    state.setSettings({
+      reprojection: {
+        enabled: true,
+        secondaryPlanes: true,
+        secondaryViews: true,
+        secondaryDepthResolution: 4,
+      },
+      multiview: { views: views.map((view) => ({ ...view, enabled: true })) },
+      gBuffer: { layers: 2 },
+      exposure: 1,
+      pixelRenderProbability: 1,
+    });
+    state.setRuntime('position', [0, -2.28, 0]);
+    state.cameraMoved();
+    const native = await client.renderFrame(7, true);
+    expect(native).toBeTruthy();
+    expect(state.runtime.error).toBe('');
+    const nativeCounter = state.runtime.counter;
+    state.setRuntime('position', [0.001, -2.28, 0]);
+    state.cameraMoved();
+    await client.renderFrame(8, true);
+    expect(state.runtime.counter).toBe(nativeCounter + 1);
+    await client.renderFrame(9, true);
+    expect(state.runtime.counter).toBe(nativeCounter + 2);
+  } finally {
+    clearInterval(timer);
+    await client.dispose();
+    state.disposeState();
+    canvas.remove();
+    button.remove();
+  }
+}, 180000);

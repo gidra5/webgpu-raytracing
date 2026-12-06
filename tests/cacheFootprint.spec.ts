@@ -2,6 +2,102 @@ import { expect, it } from 'vitest';
 import { createGPU } from '../src/gpu';
 import { cacheFootprintWGSL } from '../src/shaders/cacheFootprint';
 
+it('clips grazing camera footprints to finite near/far bounds without whole-plane searches', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const cases = [
+    { pixel: [7, 6], equation: [1, 0, 0.01, 0.001] },
+    { pixel: [7, 6], equation: [-1, 0, -0.01, -0.001] },
+    { pixel: [8, 6], equation: [1, 0, 0, 0.02] },
+    { pixel: [7, 6], equation: [1, 0, 0, 0.02] },
+    { pixel: [8, 6], equation: [0, 0, 1, 4] },
+  ];
+  const output = gpu.createStorageBuffer(
+    cases.length * 9 * 16,
+    'Clipped patches',
+    GPUBufferUsage.COPY_SRC
+  );
+  const read = gpu.device.createBuffer({
+    size: output.size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  try {
+    const job = await gpu.computePipelineAsync({
+      shader: (x) => `
+      ${x.bindVarBuffer('storage', 'output:array<vec4f>', output)}
+      ${cacheFootprintWGSL}
+      @compute @workgroup_size(1) fn main(){
+        ${cases
+          .map(
+            (c, i) => `{
+          let p=cameraFootprintPatch(vec2u(${c.pixel}),vec4f(${c.equation}),vec4f(1,1,.1,10),vec2u(16,12));
+          output[${i * 9}]=vec4f(f32(p.count));for(var k=0u;k<p.count;k++){output[${i * 9 + 1}u+k]=vec4f(p.points[k],1);}
+        }`
+          )
+          .join('\n')}
+      }`,
+    });
+    const encoder = gpu.device.createCommandEncoder();
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(job.pipeline);
+      pass.setBindGroup(0, job.bindGroups[0]);
+      pass.dispatchWorkgroups(1);
+    });
+    encoder.copyBufferToBuffer(output, read);
+    gpu.device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const values = new Float32Array(read.getMappedRange());
+    cases.forEach((c, i) => {
+      const count = values[i * 36];
+      if (i === 3) {
+        expect(count).toBe(0);
+        return;
+      }
+      expect(count).toBeGreaterThanOrEqual(3);
+      expect(count).toBeLessThanOrEqual(6);
+      const minimum = [Infinity, Infinity, Infinity],
+        maximum = [-Infinity, -Infinity, -Infinity];
+      for (let k = 0; k < count; k++) {
+        const p = Array.from(
+          values.slice(i * 36 + 4 + k * 4, i * 36 + 7 + k * 4)
+        );
+        expect(p[2]).toBeGreaterThanOrEqual(0.1 - 1e-6);
+        expect(p[2]).toBeLessThanOrEqual(10 + 1e-5);
+        expect(
+          Math.abs(
+            p.reduce((v, x, a) => v + c.equation[a] * x, 0) - c.equation[3]
+          )
+        ).toBeLessThan(2e-6);
+        const q = [p[0] / p[2], p[1] / p[2], p[2]];
+        q.forEach((v, a) => {
+          minimum[a] = Math.min(minimum[a], v);
+          maximum[a] = Math.max(maximum[a], v);
+        });
+      }
+      // Independent dense ray/plane intersections must remain inside the patch.
+      for (let y = 0; y <= 50; y++)
+        for (let x = 0; x <= 50; x++) {
+          const ray = [
+            ((c.pixel[0] + x / 50) / 16) * 2 - 1,
+            ((c.pixel[1] + y / 50) / 12) * 2 - 1,
+            1,
+          ];
+          const z =
+            c.equation[3] / ray.reduce((v, a, k) => v + c.equation[k] * a, 0);
+          if (!(z >= 0.1 && z <= 10)) continue;
+          [ray[0], ray[1], z].forEach((v, a) => {
+            expect(v).toBeGreaterThanOrEqual(minimum[a] - 2e-5);
+            expect(v).toBeLessThanOrEqual(maximum[a] + 2e-5);
+          });
+        }
+      if (i === 2) expect(maximum[0] - minimum[0]).toBeLessThan(0.125);
+    });
+    read.unmap();
+  } finally {
+    read.destroy();
+    gpu.dispose();
+  }
+});
+
 it('bounds planar fragments on all five projections, including grazing and singular footprints', async () => {
   const gpu = await createGPU(
     document.createElement('canvas').getContext('webgpu')!

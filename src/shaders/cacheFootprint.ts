@@ -2,6 +2,31 @@
  * for XY, signed y/z for XZ, and signed x/z for YZ. All planes use the same
  * triangle-plane evaluation; no triangle identity is needed for admission. */
 export const cacheFootprintWGSL = /*wgsl*/ `
+  fn cameraFootprintRay(pixel:vec2u,bounds:vec4f,dims:vec2u,corner:u32)->vec3f{
+    return vec3f(((vec2f(pixel)+vec2f(f32(corner&1u),f32((corner>>1u)&1u)))/vec2f(dims)*2.-1.)*bounds.xy,1);
+  }
+  // Vertices of the finite tangent-plane patch: four pixel corners and the
+  // intersections of four angular edges with the near/far depth limits.
+  // Fixed candidates avoid mutable polygon arrays in the production kernel.
+  fn cameraFootprintCandidate(pixel:vec2u,equation:vec4f,bounds:vec4f,dims:vec2u,index:u32)->vec4f{
+    if abs(equation.w)<1e-20{return vec4f(0);}
+    if index<4u{
+      let ray=cameraFootprintRay(pixel,bounds,dims,index);let divisor=dot(equation.xyz,ray);
+      if abs(divisor)<1e-20{return vec4f(0);}let z=equation.w/divisor;
+      return vec4f(ray*z,select(0.,1.,z>=bounds.z&&z<=bounds.w));
+    }
+    let edge=(index-4u)/2u;let corner=edge^(edge>>1u);let next=(edge+1u)%4u;let other=next^(next>>1u);
+    let a=cameraFootprintRay(pixel,bounds,dims,corner);let b=cameraFootprintRay(pixel,bounds,dims,other);
+    let da=dot(equation.xyz,a);let db=dot(equation.xyz,b);if abs(db-da)<1e-20{return vec4f(0);}
+    let z=select(bounds.z,bounds.w,(index&1u)!=0u);let t=(equation.w/z-da)/(db-da);
+    return vec4f(mix(a,b,clamp(t,0.,1.))*z,select(0.,1.,t>=0.&&t<=1.));
+  }
+  struct CameraFootprintPatch{points:array<vec3f,12>,count:u32}
+  fn cameraFootprintPatch(pixel:vec2u,equation:vec4f,bounds:vec4f,dims:vec2u)->CameraFootprintPatch{
+    var result:CameraFootprintPatch;
+    for(var k=0u;k<12u;k++){let p=cameraFootprintCandidate(pixel,equation,bounds,dims,k);if p.w!=0.{result.points[result.count]=p.xyz;result.count++;}}
+    return result;
+  }
   fn footprintSize(plane:u32,dims:vec3u)->vec2u{
     return select(vec2u(select(dims.y,dims.x,plane<3u),dims.z),dims.xy,plane==0u);
   }

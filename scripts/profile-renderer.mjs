@@ -144,6 +144,14 @@ try {
       if (stats) stats.pipelineCreations++;
       return p;
     };
+    const createPipelineAsync = device.createComputePipelineAsync.bind(device);
+    device.createComputePipelineAsync = async (d) => {
+      const current = stats;
+      if (current) current.pipelineCreations++;
+      const p = await createPipelineAsync(d);
+      names.set(p, d.compute.entryPoint ?? 'main');
+      return p;
+    };
     const createRenderPipeline = device.createRenderPipeline.bind(device);
     device.createRenderPipeline = (d) => {
       const p = createRenderPipeline(d);

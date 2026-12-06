@@ -29,6 +29,7 @@ export default defineConfig({
   build: {
     target: 'esnext',
   },
+  worker: { format: 'es' },
   resolve: {
     alias: {
       '@assets': path.resolve(__dirname, './assets'),

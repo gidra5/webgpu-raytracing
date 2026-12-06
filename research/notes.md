@@ -87,6 +87,7 @@ use cheaper simple depth tests. if the sample within span of the primary view fi
 implement presentation gather as rasterization pass
 how does depth peeling work currently?
 
+decouple input processing and presentation from frame rendering and preparation. One buffer is presented with immediate input response, while next frame is asynchronously prepared.
 azdo - make sure we have almost zero driver overhead with indiect instanced dispatches. would be great if we move more work to gpu, ideally so that it can work on its own (AZDO approach with indirect calls and stuff)
 lets also consider optimizing execution divergence, maybe try some wavefront rendering.
 pixel sampling probability should scale perf roughly linearly with probability. currently it doesnt look that way. 

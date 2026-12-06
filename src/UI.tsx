@@ -301,7 +301,9 @@ export default function UI(props: { actions: UIActions }) {
               {runtime.error}
             </p>
             <Show
-              when={/device.*lost|context.*configured/i.test(runtime.error)}
+              when={/device.*lost|context.*configured|WebGPU adapter/i.test(
+                runtime.error
+              )}
             >
               <button onClick={() => location.reload()}>Reload renderer</button>
             </Show>
@@ -1582,6 +1584,12 @@ export default function UI(props: { actions: UIActions }) {
               'Measurements',
               <>
                 <dl>
+                  <dt>Renderer execution</dt>
+                  <dd>
+                    {runtime.renderThread === 'worker'
+                      ? 'Background worker'
+                      : 'Main thread'}
+                  </dd>
                   <dt>Frame submission and GPU wait</dt>
                   <dd>{runtime.timings.render.js.toFixed(2)} ms</dd>
                   <dt>GPU passes</dt>

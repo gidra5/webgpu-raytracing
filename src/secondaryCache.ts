@@ -582,7 +582,7 @@ export function createSecondaryCache(
         }
       `;
     },
-    shader(x: PipelineBuilder) {
+    shader(x: PipelineBuilder, presentationOnly = false) {
       const r = resources();
       if (!r) return '';
       return /*wgsl*/ `
@@ -598,7 +598,7 @@ export function createSecondaryCache(
         ${x.bindVarBuffer('storage', 'rescueInput:RescueInput', r.input)}
         ${x.bindVarBuffer('uniform', 'rescueConfig:RescueConfig', r.parameters)}
         ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
-        ${secondaryShader(state.store, r, device.limits.maxComputeWorkgroupsPerDimension)}
+        ${secondaryShader(state.store, r, device.limits.maxComputeWorkgroupsPerDimension, presentationOnly)}
       `;
     },
     begin(encoder: GPUCommandEncoder, dispatch: Dispatch, changed: boolean) {
@@ -673,6 +673,31 @@ export function createSecondaryCache(
           Math.ceil(r.countCells / 64)
         );
       }
+    },
+    entryPoints() {
+      const r = resources();
+      if (!r) return [];
+      const offers =
+        state.store.gBuffer.policy === SampleRetention.KeepFirst &&
+        !r.independentOwners &&
+        !r.backwardOnly;
+      return [
+        'rescueInitialize',
+        'rescueAllocateCells',
+        'rescueCopyStatic',
+        'rescueRebuildCounts',
+        r.independentOwners ? 'rescueSnapshotCounts' : 'rescueSelectOwners',
+        offers ? 'rescueGatherOffers' : 'rescueGatherCells',
+        ...(state.store.pixelRenderProbability > 0 &&
+        !state.store.reprojection.debug
+          ? ['rescueSelectFresh']
+          : []),
+        ...(r.diagnosticCapacity
+          ? ['rescueDiagnose', 'rescueDiagnoseOccupancy']
+          : []),
+        'rescueClassifyPresentation',
+        'rescueCompose',
+      ];
     },
     end(encoder: GPUCommandEncoder, dispatch: Dispatch) {
       const r = resources();

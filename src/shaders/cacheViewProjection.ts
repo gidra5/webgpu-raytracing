@@ -89,6 +89,17 @@ export function cacheViewProjection(
 }
 
 export const cacheViewBounds = /*wgsl*/ `
+  fn cacheClippedFootprintBounds(n:vec3f,d:f32,plane:u32,current:bool)->vec4i{
+    cacheBoundsMinimum=vec2f(3.402823e38);cacheBoundsMaximum=vec2f(-3.402823e38);
+    // Presentation queries only current forward-view planes. Every accepted
+    // candidate is already inside their common near/far range.
+    for(var k=0u;k<12u;k++){
+      let p=cameraFootprintCandidate(cacheDisplayPixel,vec4f(n,d),rescueConfig.bounds,viewport,k);
+      if p.w!=0.{cacheBoundsProject(cacheWorld(p.xyz,0u),plane,current);}
+    }
+    if any(cacheBoundsMinimum>cacheBoundsMaximum){return vec4i(1,1,0,0);}
+    return vec4i(vec2i(floor(cacheBoundsMinimum-.5-CACHE_FOOTPRINT*.5)),vec2i(floor(cacheBoundsMaximum-.5+CACHE_FOOTPRINT*.5))+1);
+  }
   fn cacheBoundsProject(world:vec3f,plane:u32,current:bool){
     let c=cachePlaneConfig(plane,!current);let p=cacheLocal(world,plane,!current);if p.z<c.bounds.z*(1.-1e-5){return;}let z=max(p.z,c.bounds.z);let kind=cacheKind(plane);
     var xy=(p.xy/(z*c.bounds.xy)*.5+.5)*vec2f(c.dims.xy);
@@ -117,7 +128,7 @@ export const cacheViewBounds = /*wgsl*/ `
     var vertices:array<vec3f,4>;var depths:array<f32,4>;
     for(var k=0u;k<4u;k++){
       let uv=vec2f(cacheDisplayPixel)+vec2f(f32(k&1u),f32((k>>1u)&1u));let ray=vec3f((uv/viewportf*2.-1.)*rescueConfig.bounds.xy,1);let divisor=dot(n,ray);
-      if abs(divisor)<1e-12||d/divisor<=0.{return vec4i(0,0,vec2i(size)-1);}
+      if abs(divisor)<1e-12||d/divisor<rescueConfig.bounds.z||d/divisor>rescueConfig.bounds.w{return cacheClippedFootprintBounds(n,d,plane,current);}
       let world=cacheWorld(ray*(d/divisor),0u);vertices[k]=world;depths[k]=cacheLocal(world,plane,!current).z;cacheBoundsProject(world,plane,current);
     }
     for(var k=0u;k<4u;k++){for(var axis=1u;axis<=2u;axis*=2u){if (k&axis)!=0u{continue;}let other=k|axis;let a=depths[k]-queryConfig.bounds.z;let b=depths[other]-queryConfig.bounds.z;if a*b<0.{cacheBoundsProject(mix(vertices[k],vertices[other],a/(a-b)),plane,current);}}}

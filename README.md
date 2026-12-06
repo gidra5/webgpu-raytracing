@@ -13,6 +13,12 @@ npm run dev
 
 Open `http://localhost:3000/webgpu-raytracing/`. Click the canvas to capture the mouse; Escape or right-click releases it. Move with WASD/arrow keys, Space/Ctrl, and Shift for faster movement. Editing settings does not capture the mouse or move the camera.
 
+The application normally loads scenes and renders in a dedicated worker using an OffscreenCanvas. Solid and input handling stay on the UI thread. The worker owns parsing, acceleration preparation, texture upload, CPU animation, GPU resources and its frame loop. It accepts the newest input at frame boundaries; stale camera updates do not accumulate. Status updates are throttled, and large scene data stays in the worker. Scene replacement still pauses rendering while the UI remains interactive. This does not reduce the GPU cost of tracing or cache processing.
+
+Cold cache shaders compile asynchronously before use, with progress in the panel header. This can still take tens of seconds on the available GPU, especially for presentation. Changing shader configuration may require preparation again. The first frame no longer submits all those cold cache kernels for synchronous native compilation together.
+
+**Debug → Measurements → Renderer execution** shows the active thread. `?main-thread=1` selects the direct renderer for comparison or browsers without worker support. Development capture/profiling URLs keep the direct backend by default so existing GPU tools can inspect resources; add `&worker` to `?capture&manual=1` to exercise the worker proxy instead. The canvas must be reloaded when switching execution modes.
+
 The panel has Scene, Camera, Render, Memory, and Debug tabs. Native disclosures keep advanced controls compact. Section resets use the selected scene's defaults. Numeric edits commit on change/blur; BVH settings use an explicit Apply button. Pause animation to accumulate a stationary image. Lower resolution scale for expensive scenes or playback.
 
 Camera-ray peels and base sample retention live in **Render → Multiview cache → Viewport observations and sample retention**. **Memory** shows allocation categories and usage against actual device limits. The renderer requests the high-performance adapter and its highest supported limits; manual texture/history budgets are removed. Total available VRAM is not exposed by WebGPU. [GPU memory reporting](docs/gpu-memory.md) explains the accounting. **Render → GI accumulation** contains Bounces and Samples per frame, including when shared GI is disabled. **Quality and sampling → Pixel rendering probability** independently decides which pixels trace or refine each frame. Skipped pixels still reproject retained samples; zero stops fresh lighting samples. Guided reconstruction traces visibility for pixels without samples and estimates their displayed color from compatible neighbors. Their raw sample history stays empty until sampling resumes.
@@ -69,7 +75,9 @@ Prettier is configured for source, tests, scripts, and docs. The recommended VS 
 
 | Location                   | Responsibility                                                                                                    |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `src/index.tsx`            | Solid mount/cleanup, one animation loop, scene selection                                                          |
+| `src/index.tsx`            | Solid mount/cleanup, independent UI/input loop and scene selection                                                |
+| `src/renderer/`            | Worker ownership, typed messages, bounded input updates and runtime reporting                                     |
+| `src/renderSurface.ts`     | DOM/offscreen canvas sizing with an explicit CSS viewport and pixel ratio                                         |
 | `src/UI.tsx`, `src/ui.css` | Accessible tabs/disclosures and small native field helpers                                                        |
 | `src/store.ts`             | Typed editable settings, validation/invalidation, separate runtime state and camera math                          |
 | `src/render.ts`            | Renderer lifecycle, pass setup, readable frame orchestration, atomic scene replacement                            |

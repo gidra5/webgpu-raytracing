@@ -17,6 +17,7 @@ import {
 import structs from '../src/shaders/structs';
 import { textureSamplingModule } from '../src/shaders/materials';
 import { uploadTextures } from '../src/scene/textures';
+import { createRoot, createSignal } from 'solid-js';
 
 const gpuSupported = typeof navigator !== 'undefined' && !!navigator.gpu;
 const describeIf = gpuSupported ? describe : describe.skip;
@@ -191,6 +192,97 @@ describeIf('GPU texture binding builder', () => {
       1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1,
     ]);
     readback.unmap();
+  });
+
+  it('reuses asynchronously compiled kernels with fresh resource bindings', async () => {
+    const first = createStorageBuffer(
+      4,
+      'First async target',
+      GPUBufferUsage.COPY_SRC
+    );
+    const second = createStorageBuffer(
+      4,
+      'Second async target',
+      GPUBufferUsage.COPY_SRC
+    );
+    const readback = device.createBuffer({
+      size: 8,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    resources.push(first, second, readback);
+    const shader = (target: GPUBuffer) => (builder: PipelineBuilder) => `
+      ${builder.bindVarBuffer('storage', 'result:array<u32>', target)}
+      @compute @workgroup_size(1) fn main(){ result[0]=42u; }
+    `;
+    const a = await gpu.computePipelineAsync({ shader: shader(first) });
+    const b = await gpu.computePipelineAsync(
+      { shader: shader(second) },
+      a.pipeline
+    );
+    expect(b.pipeline).toBe(a.pipeline);
+    expect(b.bindGroups[0]).not.toBe(a.bindGroups[0]);
+    const encoder = device.createCommandEncoder();
+    for (const job of [a, b]) {
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(job.pipeline);
+      pass.setBindGroup(0, job.bindGroups[0]);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+    }
+    encoder.copyBufferToBuffer(first, 0, readback, 0, 4);
+    encoder.copyBufferToBuffer(second, 0, readback, 4, 4);
+    device.queue.submit([encoder.finish()]);
+    await readback.mapAsync(GPUMapMode.READ);
+    expect([...new Uint32Array(readback.getMappedRange())]).toEqual([42, 42]);
+    readback.unmap();
+  });
+
+  it('prepares changed reactive kernels without synchronous native compilation', async () => {
+    const output = createStorageBuffer(
+      4,
+      'Reactive async target',
+      GPUBufferUsage.COPY_SRC
+    );
+    const readback = device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    resources.push(output, readback);
+    const sync = vi.spyOn(device, 'createComputePipeline');
+    let dispose = () => {};
+    try {
+      const [value, setValue] = createSignal(1);
+      const pipeline = createRoot((stop) => {
+        dispose = stop;
+        return gpu.reactiveComputePipeline({
+          shader: (x) => `
+          ${x.bindVarBuffer('storage', 'resultValues:array<u32>', output)}
+          @compute @workgroup_size(1) fn main(){resultValues[0]=${value()}u;}
+        `,
+        });
+      });
+      await pipeline.prepare();
+      const first = pipeline()[0];
+      setValue(2);
+      await pipeline.prepare();
+      const [next, groups] = pipeline();
+      expect(next).not.toBe(first);
+      expect(sync).not.toHaveBeenCalled();
+      const encoder = device.createCommandEncoder();
+      gpu.computePass(encoder, {}, (pass) => {
+        pass.setPipeline(next);
+        pass.setBindGroup(0, groups[0]);
+        pass.dispatchWorkgroups(1);
+      });
+      encoder.copyBufferToBuffer(output, readback);
+      device.queue.submit([encoder.finish()]);
+      await readback.mapAsync(GPUMapMode.READ);
+      expect(new Uint32Array(readback.getMappedRange())[0]).toBe(2);
+      readback.unmap();
+    } finally {
+      sync.mockRestore();
+      dispose();
+    }
   });
 
   it('retries a rejected texture array in smaller allocations without reducing detail', async () => {

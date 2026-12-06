@@ -79,6 +79,7 @@ Where
 
 The $p_{surf}(x_{i}\to x)$ must also obey the same normalization constraint, as the regular phase function.
 
+![[Pasted image 20261206163422.png]]
 The $\Omega$ here basically defines all the points that contribute radiance, but we can express them in two ways:
 1. Direction $\omega \in S^2$ of where we look, until the next surface
 2. Point $x' \in A$ on some surface that is visible from current point, where we want to look

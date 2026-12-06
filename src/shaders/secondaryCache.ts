@@ -33,7 +33,8 @@ export type SecondaryCacheLayout = {
 export default (
   s: RendererSettings,
   r: SecondaryCacheLayout,
-  groups: number
+  groups: number,
+  presentationOnly = false
 ) => {
   const C = viewportSampleCapacity(s),
     L = s.gBuffer.layers,
@@ -372,7 +373,7 @@ export default (
   var<private> cacheDestination:u32;
   var<private> cacheIds:array<u32,${C}>;
   var<private> cacheSelected:u32;
-  var<private> cacheDisplay:bool;
+  ${presentationOnly ? 'const cacheDisplay=true;' : 'var<private> cacheDisplay:bool;'}
   var<private> cacheDisplayPixel:vec2u;
   var<private> cacheDisplayLayer:u32;
   var<private> cacheExpected:u32;
@@ -558,7 +559,7 @@ export default (
   }
   @compute @workgroup_size(64) fn rescueGatherCells(@builtin(global_invocation_id) id:vec3u){
     let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+${r.cells}u||frame.counter==0u||cacheCount(cell)>=cacheStorageLimit(cell){return;}
-    counter=frame.counter;cacheDestination=cell;cacheSelected=0u;cacheDisplay=false;let info=cacheInfo(cell);let anchor=cacheAnchorFor(cell);var empty:HistorySample;cachePlaneAnchor=cacheAnchorSample(anchor);cacheHintNormal=anchor.normal.xyz;
+    counter=frame.counter;cacheDestination=cell;cacheSelected=0u;${presentationOnly ? '' : 'cacheDisplay=false;'}let info=cacheInfo(cell);let anchor=cacheAnchorFor(cell);var empty:HistorySample;cachePlaneAnchor=cacheAnchorSample(anchor);cacheHintNormal=anchor.normal.xyz;
     cacheQueryPendingFresh();
     // Neighboring previous cells remain discoverable when a geometry center
     // ray misses a thin patch or chooses a different surface in this bucket.
@@ -671,7 +672,7 @@ export default (
     atomicStore(&rescueInput.inverse[cell],cacheRepresentative);
   }
   fn cacheComposeCell(cell:u32){
-    counter=frame.counter;cacheDisplay=true;cacheDisplayLayer=cell/(viewport.x*viewport.y);cacheDisplayPixel=vec2u(cell%viewport.x,(cell/viewport.x)%viewport.y);cacheSum=vec3f(0);cacheWeight=0.;cacheHasSupport=false;cacheRecovering=false;cacheSupportQueried=false;cacheCameraQueried=false;
+    counter=frame.counter;${presentationOnly ? '' : 'cacheDisplay=true;'}cacheDisplayLayer=cell/(viewport.x*viewport.y);cacheDisplayPixel=vec2u(cell%viewport.x,(cell/viewport.x)%viewport.y);cacheSum=vec3f(0);cacheWeight=0.;cacheHasSupport=false;cacheRecovering=false;cacheSupportQueried=false;cacheCameraQueried=false;
     cacheRepresentative=CACHE_NONE;
     ${r.inlineVisibility ? `cacheExpected=${s.gBuffer.samples}u;` : `cacheExpected=atomicLoad(&rescueInput.inverse[cell]);if cacheExpected==0u{cachePresent(cell);return;}`}
     var empty:HistorySample;cacheQueryFresh();cacheQueryPlane(vec2f(cacheDisplayPixel)+.5,0u,true,empty,false);

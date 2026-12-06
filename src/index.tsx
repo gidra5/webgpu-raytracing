@@ -3,7 +3,12 @@ import { onMount, onCleanup, createSignal } from 'solid-js';
 import { glMatrix } from 'gl-matrix';
 import UI from './UI';
 import { createControls } from './controls';
-import { createRenderer } from './render';
+import type { createRenderer } from './render';
+import {
+  createWorkerRenderer,
+  supportsRendererWorker,
+  type WorkerRenderer,
+} from './renderer/client';
 import { appState, defaultSettings } from './store';
 import {
   loadCatalogScene,
@@ -20,15 +25,24 @@ import type { SceneAsset } from './scene/gltf';
 glMatrix.setMatrixArrayType(Array);
 function App() {
   let renderer: Awaited<ReturnType<typeof createRenderer>> | undefined;
+  let workerRenderer: WorkerRenderer | undefined;
+  let startup: Promise<void> | undefined;
+  const lifetime = new AbortController();
+  let renderBusy = false;
+  const params = new URLSearchParams(location.search);
+  const manual =
+    import.meta.env.DEV && params.has('capture') && params.has('manual');
   let frame = 0,
     stopped = false;
   let currentScene: SceneAsset | undefined;
   let sceneRequest: AbortController | undefined;
   const [available, setAvailable] = createSignal(new Set(['reference']));
   const [quality, setQuality] = createSignal<'full' | 'preview'>('full');
-  const controls = createControls(
-    document.getElementById('canvas') as HTMLCanvasElement
-  );
+  // Context mode/transfer ownership survives disposal. A remount needs a fresh canvas.
+  const previousCanvas = document.getElementById('canvas') as HTMLCanvasElement;
+  const canvas = previousCanvas.cloneNode(false) as HTMLCanvasElement;
+  previousCanvas.replaceWith(canvas);
+  const controls = createControls(canvas);
   const reportLoading = (message: string) => {
     appState.setRuntime('loadingTitle', message);
     if (
@@ -41,6 +55,9 @@ function App() {
     }
   };
   const selectScene = async (id: string, profile = quality()) => {
+    // Startup is asynchronous. Do not accidentally run the main-thread loader
+    // when a scene control is used before the worker has initialized.
+    if (!workerRenderer && !renderer) return;
     sceneRequest?.abort();
     const request = new AbortController();
     sceneRequest = request;
@@ -50,6 +67,12 @@ function App() {
     };
     appState.setRuntime('loadingTitle', 'Loading scene…');
     try {
+      if (workerRenderer) {
+        await workerRenderer.loadCatalogScene(id, profile, request.signal);
+        request.signal.throwIfAborted();
+        setQuality(workerRenderer.scene()?.profile ?? profile);
+        return;
+      }
       const start = performance.now();
       const scene = await loadCatalogScene(id, profile, report, request.signal);
       request.signal.throwIfAborted();
@@ -72,7 +95,12 @@ function App() {
       appState.setRuntime('loadMs', performance.now() - start);
     } catch (e) {
       if (request.signal.aborted) return;
-      if (!currentScene && renderer && !renderer.deviceLostReason) {
+      if (
+        !currentScene &&
+        id !== 'reference' &&
+        renderer &&
+        !renderer.deviceLostReason
+      ) {
         const reference = await loadCatalogScene('reference');
         await renderer.loadScene(reference);
         currentScene = reference;
@@ -88,67 +116,95 @@ function App() {
     }
   };
   onMount(() => {
-    void (async () => {
-      renderer = await createRenderer(
-        document.getElementById('canvas') as HTMLCanvasElement
-      );
+    const update = (now: number) => {
+      if (stopped) return;
+      if (workerRenderer || !renderBusy) controls.update();
+      if (workerRenderer) workerRenderer.tick();
+      else if (
+        renderer &&
+        !renderBusy &&
+        !sceneRequest?.signal.aborted &&
+        !appState.runtime.loadingTitle
+      ) {
+        appState.setTime(now);
+        renderBusy = true;
+        void renderer
+          .renderFrame(now)
+          .catch((e) => appState.setRuntime('error', String(e)))
+          .finally(() => (renderBusy = false));
+      }
+      frame = requestAnimationFrame(update);
+    };
+    if (!manual) frame = requestAnimationFrame(update);
+    startup = (async () => {
+      const retiring = import.meta.hot?.data.rendererDisposal as
+        | Promise<void>
+        | undefined;
+      if (retiring) {
+        reportLoading('Releasing previous renderer…');
+        await retiring;
+        lifetime.signal.throwIfAborted();
+      }
+      reportLoading('Connecting to GPU…');
+      const direct =
+        params.has('main-thread') ||
+        (import.meta.env.DEV && params.has('capture') && !params.has('worker'));
+      if (!direct && supportsRendererWorker()) {
+        workerRenderer = await createWorkerRenderer(
+          canvas,
+          appState,
+          lifetime.signal
+        );
+      } else renderer = await (await import('./render')).createRenderer(canvas);
       if (stopped) {
-        renderer.dispose();
+        await (workerRenderer ?? renderer)?.dispose();
         return;
       }
       setAvailable(await availableScenes());
       await selectScene('reference');
-      if (
-        import.meta.env.DEV &&
-        new URLSearchParams(location.search).has('capture')
-      ) {
+      if (import.meta.env.DEV && params.has('capture')) {
         (window as any).rendererTest = {
           state: appState,
-          renderer,
+          renderer: workerRenderer ?? renderer,
           controls,
           load: selectScene,
-          scene: () => currentScene,
+          scene: () => workerRenderer?.scene() ?? currentScene,
         };
-        if (new URLSearchParams(location.search).has('manual')) return;
       }
-      const update = async (now: number) => {
-        if (stopped) return;
-        try {
-          appState.setTime(now);
-          controls.update();
-          await renderer.renderFrame(now);
-        } catch (e) {
-          appState.setRuntime('error', String(e));
-          return;
-        }
-        frame = requestAnimationFrame(update);
-      };
-      frame = requestAnimationFrame(update);
-    })().catch((e) => appState.setRuntime('error', String(e)));
+    })().catch((e) => {
+      if (!stopped)
+        appState.setRuntime({ error: String(e), loadingTitle: null });
+    });
   });
-  const resize = () => renderer?.resize();
+  const resize = () => (workerRenderer ?? renderer)?.resize();
   window.addEventListener('resize', resize);
   onCleanup(() => {
     stopped = true;
+    lifetime.abort();
     sceneRequest?.abort();
     cancelAnimationFrame(frame);
     controls.dispose();
     if (
       import.meta.env.DEV &&
-      (window as any).rendererTest?.renderer === renderer
+      (window as any).rendererTest?.renderer === (workerRenderer ?? renderer)
     )
       delete (window as any).rendererTest;
-    renderer?.dispose();
+    const disposal =
+      (workerRenderer ?? renderer)?.dispose() ?? startup?.then(() => {});
+    if (import.meta.hot) import.meta.hot.data.rendererDisposal = disposal;
+    void disposal?.catch(() => {});
     window.removeEventListener('resize', resize);
   });
   return (
     <UI
       actions={{
-        inspectTransport: async () => renderer?.inspectTransport(),
-        inspectGI: async () => renderer?.inspectGI(),
-        cacheSnapshot: async () => renderer?.cacheSnapshot(),
+        inspectTransport: async () =>
+          (workerRenderer ?? renderer)?.inspectTransport(),
+        inspectGI: async () => (workerRenderer ?? renderer)?.inspectGI(),
+        cacheSnapshot: async () =>
+          (workerRenderer ?? renderer)?.cacheSnapshot(),
         restartSampling: async () => {
-          await renderer?.restartSampling();
+          await (workerRenderer ?? renderer)?.restartSampling();
         },
         selectScene,
         quality,
@@ -164,6 +220,14 @@ function App() {
             available: available().has(s.id),
           })),
         resetCamera: () => {
+          const summary = workerRenderer?.scene();
+          if (summary) {
+            appState.setCamera(
+              summary.camera.position,
+              summary.camera.orientation
+            );
+            return;
+          }
           if (!currentScene) return;
           const c =
             appState.runtime.sceneId === 'reference'
@@ -172,14 +236,26 @@ function App() {
           appState.setCamera(c.position, c.orientation);
         },
         resetSettings: () => {
+          const summary = workerRenderer?.scene();
+          if (summary) {
+            appState.setSettings(summary.defaults);
+            appState.setCamera(
+              summary.camera.position,
+              summary.camera.orientation
+            );
+            return;
+          }
           if (currentScene)
             resetScene(appState, currentScene, appState.runtime.sceneId);
         },
         defaults: () =>
-          currentScene
+          workerRenderer?.scene()?.defaults ??
+          (currentScene
             ? settingsForScene(currentScene, appState.runtime.sceneId)
-            : structuredClone(defaultSettings),
+            : structuredClone(defaultSettings)),
         cameras: () => {
+          const summary = workerRenderer?.scene();
+          if (summary) return summary.cameras;
           const id = appState.runtime.sceneId;
           return id === 'reference'
             ? referenceCameras.map((c) => ({

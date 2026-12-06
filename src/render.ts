@@ -5,6 +5,12 @@ import {
 } from './geometryMaps';
 import { createAdditionalViewMaps } from './additionalViewMaps';
 import {
+  createRenderSurface,
+  type RenderSurface,
+  type RenderCanvas,
+  type RenderViewport,
+} from './renderSurface';
+import {
   diffuseTypes,
   diffusePrepareShader,
   diffuseComposeShader,
@@ -224,10 +230,10 @@ export type GIMetrics = {
 };
 function validateFrameSize(
   gpu: GPUContext,
-  canvas: HTMLCanvasElement,
+  canvas: RenderSurface,
   settings: RendererSettings
 ) {
-  const scale = devicePixelRatio * settings.resolutionScale;
+  const scale = canvas.pixelRatio * settings.resolutionScale;
   const width = Math.max(1, Math.round(canvas.clientWidth * scale));
   const height = Math.max(1, Math.round(canvas.clientHeight * scale));
   validateCameraProjection(settings.camera, width, height);
@@ -287,7 +293,7 @@ function validateFrameSize(
 }
 function createFramePipeline(
   gpu: GPUContext,
-  canvas: HTMLCanvasElement,
+  canvas: RenderSurface,
   context: GPUCanvasContext,
   state: AppState,
   sceneGPU: Awaited<
@@ -1362,7 +1368,10 @@ function createFramePipeline(
           )
         : undefined
   );
-  const computeShader = (x: PipelineBuilder) => /* wgsl */ `
+  const computeShader = (
+    x: PipelineBuilder,
+    presentationOnly = false
+  ) => /* wgsl */ `
     ${structs}
     ${historyTypes()}
     ${x.bindStorageTexture('imageTexture', 'write-only', imageTextureArray(), true)}
@@ -1371,7 +1380,7 @@ function createFramePipeline(
     ${sampleHistoryAccessors(usesTransportHistory(store), usesLegacyGI(store), store.camera.circleOfConfusion > 0, true, store.gBuffer.policy === SampleRetention.UniformReservoir)}
     ${geometryMaps.shader(x)}
     ${additionalViewMaps.shader(x)}
-    ${secondaryCache.shader(x)}
+    ${secondaryCache.shader(x, presentationOnly)}
     ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
     ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', previousViewInvBuffer)}
     ${projectionBindings(x)}
@@ -1419,10 +1428,65 @@ function createFramePipeline(
     shader: computeShader,
     entryPoint: 'main',
   });
+  const prepareTracingPipeline = async () => {
+    const previousTitle = runtime.loadingTitle;
+    let preparing = false;
+    const title = 'Preparing tracing shader…';
+    try {
+      await computePipeline.prepare(() => {
+        preparing = true;
+        state.setRuntime('loadingTitle', title);
+      });
+    } finally {
+      if (preparing && runtime.loadingTitle === title)
+        state.setRuntime('loadingTitle', previousTitle);
+    }
+  };
   const rescuePipelines = new Map<
     string,
     ReturnType<GPUContext['computePipeline']>
   >();
+  // Presentation never admits observations. Make this a shader constant so
+  // native compilers can remove retention-only code before optimizing gathers.
+  const rescueShader = (entry: string) => (x: PipelineBuilder) =>
+    computeShader(x, entry === 'rescueCompose');
+  let preparedCacheSettings = '';
+  const prepareCachePipelines = async (check = () => {}) => {
+    if (!secondaryEnabled()) return;
+    const key = JSON.stringify([store, runtime.view]);
+    if (key === preparedCacheSettings) return;
+    const previousTitle = runtime.loadingTitle;
+    const entries = secondaryCache.entryPoints();
+    let title: string | undefined;
+    try {
+      for (const [index, entryPoint] of entries.entries()) {
+        check();
+        if (disposed) return;
+        const diagnostics =
+          import.meta.env.DEV &&
+          new URLSearchParams(location.search).has('gpu-stages');
+        let compiling = false;
+        const next = await gpu.computePipelineAsync(
+          { shader: rescueShader(entryPoint), entryPoint },
+          rescuePipelines.get(entryPoint)?.pipeline,
+          () => {
+            compiling = true;
+            title = `Preparing cache shaders (${index + 1}/${entries.length})…`;
+            state.setRuntime('loadingTitle', title);
+            if (diagnostics) console.log('[capture] Compiling ' + entryPoint);
+          }
+        );
+        if (diagnostics && compiling)
+          console.log('[capture] Compiled ' + entryPoint);
+        rescuePipelines.set(entryPoint, next);
+      }
+      check();
+      preparedCacheSettings = key;
+    } finally {
+      if (runtime.loadingTitle === title)
+        state.setRuntime('loadingTitle', previousTitle);
+    }
+  };
   let cacheIndirectArguments: GPUBuffer | undefined;
   onCleanup(() => cacheIndirectArguments?.destroy());
   createEffect(() => {
@@ -1440,7 +1504,7 @@ function createFramePipeline(
     const endBindings = gpu.profiling.scope('cache.pipelineBindings');
     const previous = rescuePipelines.get(entryPoint);
     const next = gpu.computePipeline(
-      { shader: computeShader, entryPoint },
+      { shader: rescueShader(entryPoint), entryPoint },
       previous?.pipeline
     );
     rescuePipelines.set(entryPoint, next);
@@ -1462,7 +1526,7 @@ function createFramePipeline(
         12
       );
     }
-    computePass(encoder, {}, (pass) => {
+    computePass(encoder, { label: entryPoint }, (pass) => {
       pass.setPipeline(next.pipeline);
       pass.setBindGroup(0, next.bindGroups[0]);
       pass.setBindGroup(1, next.bindGroups[1], [0]);
@@ -1957,6 +2021,8 @@ function createFramePipeline(
     await aperture.ready();
     if (disposed || !gpu.isCurrent) return;
     motionBlur.prepareTrace();
+    await prepareTracingPipeline();
+    await prepareCachePipelines();
     const view = viewMatrix();
     const motion = !mat4.exactEquals(view, prevView());
     const canReproject =
@@ -2290,6 +2356,7 @@ function createFramePipeline(
     await finishStage('path tracing');
     if (disposed || !gpu.isCurrent) return;
     if (secondaryEnabled()) secondaryCache.end(encoder, dispatchRescue);
+    await finishStage('cache retention and presentation');
     const anchors = anchorPipeline();
     if (anchors)
       computePass(encoder, {}, (pass) => {
@@ -2350,6 +2417,7 @@ function createFramePipeline(
         );
       });
     }
+    await finishStage('reconstruction');
     motionBlur.encode(encoder, exposure?.vectorScale ?? 1);
     if (store.motionBlur.enabled && store.motionBlur.sampleTrue) {
       // Finish the center frame before changing shared geometry/lighting buffers.
@@ -2388,6 +2456,7 @@ function createFramePipeline(
       resetBloom,
       motion
     );
+    await finishStage('camera effects and bloom');
     const presentation = context.getCurrentTexture();
     renderPass(
       encoder,
@@ -2928,21 +2997,28 @@ function createFramePipeline(
       sampling.clock.restart();
       state.resetCounter();
     },
-    whenReady: async () => {
+    whenReady: async (check = () => {}) => {
       setEnabled(true);
       await environmentPromise;
       await sampling.ready();
       await aperture.ready();
       motionBlur.prepareTrace();
       if (environmentFailure) throw environmentFailure;
+      check();
+      await prepareTracingPipeline();
+      check();
+      // Keep cold native compilation out of the first GPU submission.
+      await prepareCachePipelines(check);
     },
   };
 }
 export type RenderScene = SceneAsset;
 export async function createRenderer(
-  canvas: HTMLCanvasElement,
-  state: AppState = appState
+  canvas: RenderCanvas,
+  state: AppState = appState,
+  viewport?: () => RenderViewport
 ) {
+  const surface = createRenderSurface(canvas, viewport);
   const context = canvas.getContext('webgpu');
   if (!context)
     throw new Error(
@@ -2950,12 +3026,13 @@ export async function createRenderer(
     );
   const gpu = await createGPU(context);
   const removeValidator = state.validateSettings((settings) =>
-    validateFrameSize(gpu, canvas, settings)
+    validateFrameSize(gpu, surface, settings)
   );
   gpu.device.addEventListener('uncapturederror', (event) =>
     state.setRuntime('error', event.error.message)
   );
   state.setRuntime({
+    renderThread: typeof window === 'undefined' ? 'worker' : 'main',
     gpuDescription: [
       gpu.info.vendor,
       gpu.info.architecture,
@@ -3090,16 +3167,17 @@ export async function createRenderer(
         input.textures?.length ? textureData.resolution : 0
       );
       check();
+      state.setRuntime('loadingTitle', 'Preparing rendering pipelines…');
       const pipeline = createRoot((dispose) => {
         disposeRoot = dispose;
-        return createFramePipeline(gpu, canvas, context, state, {
+        return createFramePipeline(gpu, surface, context, state, {
           ...geometry,
           ...materials,
           materialTextures: textureData.textures,
           environmentURL: input.environmentURL,
         });
       });
-      await pipeline.whenReady();
+      await pipeline.whenReady(check);
       check();
       const owned = [...gpu.resources].filter((r) => !before.has(r));
       const validation = await gpu.device.popErrorScope();
@@ -3153,8 +3231,13 @@ export async function createRenderer(
       if (token === generation) state.setRuntime('loadingTitle', null);
     } catch (error) {
       while (openScopes > 0) {
-        await gpu.device.popErrorScope();
         openScopes--;
+        try {
+          await gpu.device.popErrorScope();
+        } catch {
+          // Device/instance loss can reject scope cleanup too. Still release the
+          // scene's allocations and reactive scopes, and retain the original error.
+        }
       }
       disposeRoot();
       for (const r of gpu.resources) if (!before.has(r)) r.destroy();

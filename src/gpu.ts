@@ -79,7 +79,10 @@ export async function createGPU(context: GPUCanvasContext) {
     const adapter = await navigator.gpu.requestAdapter({
       powerPreference: 'high-performance',
     });
-    assert(adapter, 'No GPU adapter found');
+    assert(
+      adapter,
+      'The browser did not expose a WebGPU adapter. Check hardware acceleration and chrome://gpu (or edge://gpu). If this followed a GPU device loss, restart the browser to restore its GPU connection.'
+    );
     info = {
       vendor: adapter.info.vendor,
       architecture: adapter.info.architecture,
@@ -208,8 +211,11 @@ export async function createGPU(context: GPUCanvasContext) {
   ): Promise<void> => {
     const { mode, offset, size } = options;
     await buffer.mapAsync(mode, offset, size);
-    handler(buffer.getMappedRange());
-    buffer.unmap();
+    try {
+      handler(buffer.getMappedRange());
+    } finally {
+      buffer.unmap();
+    }
   };
 
   const writeBuffer = (
@@ -738,10 +744,7 @@ export async function createGPU(context: GPUCanvasContext) {
     pipeline: GPUComputePipeline;
     bindGroups: GPUBindGroup[];
   };
-  const computePipeline = (
-    x: ComputePipelineDescriptor,
-    prev?: GPUComputePipeline
-  ): ComputePipelineBuilderResult => {
+  const computeDefinition = (x: ComputePipelineDescriptor) => {
     const { createPipelineBuilder, bindingGroupLayouts, bindingGroups } =
       createBindingBuilder();
 
@@ -750,23 +753,98 @@ export async function createGPU(context: GPUCanvasContext) {
     );
     const key =
       JSON.stringify([x.entryPoint ?? 'main', x.constants ?? {}]) + code;
-    if (prev && pipelineSources.get(prev) === key)
-      return { pipeline: prev, bindGroups: bindingGroups(prev) };
-    const module = device.createShaderModule({ code });
-    const pipeline = device.createComputePipeline({
-      layout: device.createPipelineLayout({
-        bindGroupLayouts: bindingGroupLayouts(),
+    return {
+      key,
+      bindingGroups,
+      descriptor: (): GPUComputePipelineDescriptor => ({
+        layout: device.createPipelineLayout({
+          bindGroupLayouts: bindingGroupLayouts(),
+        }),
+        compute: { module: device.createShaderModule({ code }), ...x },
       }),
-      compute: { module, ...x },
-    });
-    pipelineSources.set(pipeline, key);
-    return { pipeline, bindGroups: bindingGroups(pipeline) };
+    };
+  };
+  const computePipeline = (
+    x: ComputePipelineDescriptor,
+    prev?: GPUComputePipeline
+  ): ComputePipelineBuilderResult => {
+    const definition = computeDefinition(x);
+    const pipeline =
+      prev && pipelineSources.get(prev) === definition.key
+        ? prev
+        : device.createComputePipeline(definition.descriptor());
+    pipelineSources.set(pipeline, definition.key);
+    return { pipeline, bindGroups: definition.bindingGroups(pipeline) };
+  };
+  const computePipelineAsync = async (
+    x: ComputePipelineDescriptor,
+    prev?: GPUComputePipeline,
+    onCompile?: () => void
+  ): Promise<ComputePipelineBuilderResult> => {
+    const definition = computeDefinition(x);
+    let pipeline = prev;
+    if (!pipeline || pipelineSources.get(pipeline) !== definition.key) {
+      onCompile?.();
+      pipeline = await compileCompute(definition.descriptor());
+    }
+    pipelineSources.set(pipeline, definition.key);
+    return { pipeline, bindGroups: definition.bindingGroups(pipeline) };
+  };
+  const compileCompute = async (descriptor: GPUComputePipelineDescriptor) => {
+    try {
+      return await device.createComputePipelineAsync(descriptor);
+    } catch (error) {
+      let messages: GPUCompilationMessage[] = [];
+      try {
+        messages = Array.from(
+          (await descriptor.compute.module.getCompilationInfo()).messages
+        ).filter((message) => message.type === 'error');
+      } catch {
+        // A lost device may prevent compilation diagnostics too.
+      }
+      if (messages.length)
+        throw new Error(
+          `Shader ${descriptor.compute.entryPoint ?? 'main'} failed: ` +
+            messages
+              .map((m) => `line ${m.lineNum}:${m.linePos}: ${m.message}`)
+              .join('\n'),
+          { cause: error }
+        );
+      throw error;
+    }
   };
 
   const reactiveComputePipeline = (x: ComputePipelineDescriptor) => {
-    return createMemo<[GPUComputePipeline, GPUBindGroup[]]>((prev) => {
-      const { pipeline, bindGroups } = computePipeline(x, prev?.[0]);
-      return [pipeline, bindGroups] as const;
+    // Shader definitions can react to a resize without submitting synchronous
+    // native compilation from a Solid update. Renderers prepare large kernels
+    // explicitly at the next frame boundary; small standalone callers retain
+    // the synchronous getter for compatibility.
+    const definition = createMemo(() => computeDefinition(x));
+    let previous: GPUComputePipeline | undefined;
+    let bound: ReturnType<typeof definition> | undefined;
+    let result: [GPUComputePipeline, GPUBindGroup[]];
+    const get = () => {
+      const next = definition();
+      if (!previous || pipelineSources.get(previous) !== next.key) {
+        previous = device.createComputePipeline(next.descriptor());
+        pipelineSources.set(previous, next.key);
+        bound = undefined;
+      }
+      if (bound !== next) {
+        result = [previous, next.bindingGroups(previous)];
+        bound = next;
+      }
+      return result;
+    };
+    return Object.assign(get, {
+      async prepare(onCompile?: () => void) {
+        const next = definition();
+        if (previous && pipelineSources.get(previous) === next.key) return;
+        onCompile?.();
+        previous = await compileCompute(next.descriptor());
+        pipelineSources.set(previous, next.key);
+        bound = undefined;
+      },
     });
   };
 
@@ -814,6 +892,7 @@ export async function createGPU(context: GPUCanvasContext) {
     createBindGroup,
     renderPipeline,
     computePipeline,
+    computePipelineAsync,
     reactiveComputePipeline,
     computePipelineRunner,
     device,
