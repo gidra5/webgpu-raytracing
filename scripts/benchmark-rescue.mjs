@@ -17,10 +17,9 @@ if (!Number.isFinite(cellFootprint) || cellFootprint < 1 || cellFootprint > 2)
 const diagnostics = process.env.RESCUE_DIAGNOSTICS === '1';
 const retentionDiagnostics = process.env.RESCUE_RETENTION_DIAGNOSTICS === '1';
 const owners = process.env.RESCUE_OWNERS ?? 'precomputed';
-const fallback = process.env.RESCUE_FALLBACK !== '0';
-const neighbors = process.env.RESCUE_NEIGHBORS ?? 'grace';
-if (!['grace', 'shared'].includes(neighbors))
-  throw Error('RESCUE_NEIGHBORS must be grace or shared');
+const neighbors = Number(process.env.RESCUE_NEIGHBORS ?? 1);
+if (!Number.isInteger(neighbors) || neighbors < 0 || neighbors > 64)
+  throw Error('RESCUE_NEIGHBORS must be an integer from 0 to 64');
 const presentation = process.env.RESCUE_PRESENTATION ?? 'cached';
 if (!['cached', 'inline'].includes(presentation))
   throw Error('RESCUE_PRESENTATION must be cached or inline');
@@ -28,10 +27,6 @@ const profileFrames = Number(process.env.RESCUE_PROFILE_FRAMES ?? 0);
 const layerCoverage = process.env.RESCUE_LAYER_COVERAGE === '1';
 if (layerCoverage && presentation === 'inline')
   throw Error('Layer coverage requires cached visibility classification');
-if (layerCoverage && fallback)
-  throw Error(
-    'Layer coverage requires RESCUE_FALLBACK=0 (assigned cells only)'
-  );
 const layers = Number(process.env.RESCUE_LAYERS ?? 4);
 if (!Number.isInteger(layers) || layers < 1 || layers > 16)
   throw Error('RESCUE_LAYERS must be an integer from 1 to 16');
@@ -40,12 +35,19 @@ if (!['precomputed', 'independent', 'backward'].includes(owners))
 if (!Number.isInteger(profileFrames) || profileFrames < 0)
   throw Error('RESCUE_PROFILE_FRAMES must be a nonnegative integer');
 const directory = process.env.RESCUE_OUTPUT ?? '.cache/rescue-resolution';
-for (const n of [...sizes, steps, stationary, depth, samples, grace])
+for (const n of [...sizes, steps, stationary, depth, samples])
   if (!Number.isInteger(n) || n < 1)
     throw Error('Resolution/frame counts must be positive integers');
 if (!Number.isFinite(linearRange) || linearRange <= 0)
   throw Error('Linear depth range must be positive');
-if (samples > 64 || grace > 64 || depth < 4 || depth > 4096)
+if (
+  samples > 64 ||
+  !Number.isInteger(grace) ||
+  grace < 0 ||
+  grace > 64 ||
+  depth < 4 ||
+  depth > 4096
+)
   throw Error(
     'Samples/grace must be <=64 and depth resolution must be 4..4096'
   );
@@ -90,7 +92,6 @@ try {
     page.on('pageerror', (e) => console.error(e.message));
     const query = new URLSearchParams({
       rescueOwners: owners,
-      rescueNeighbors: neighbors,
       rescuePresentation: presentation,
     });
     if (diagnostics) query.set('rescueDiagnostics', '');
@@ -106,6 +107,7 @@ try {
         depth,
         samples,
         grace,
+        neighbors,
         linearRange,
         cellFootprint,
         layers,
@@ -113,7 +115,6 @@ try {
         diagnostics,
         retentionDiagnostics,
         owners,
-        fallback,
         presentation,
         profileFrames,
       }) => {
@@ -155,14 +156,12 @@ try {
           sampling: { method: SamplingMethod.FAST },
           multiview: {
             enabled: false,
-            reprojectionCapacityScale: grace,
             linearRange,
           },
           reprojection: {
             secondaryPlanes: true,
             secondaryDepthResolution: depth,
             cellFootprint,
-            preserveUnassigned: fallback,
           },
           camera: {
             projectionType: ProjectionType.Perspective,
@@ -171,7 +170,13 @@ try {
             near: 0.01,
             far: 1000,
           },
-          gBuffer: { layers, samples, policy: SampleRetention.KeepFirst },
+          gBuffer: {
+            layers,
+            samples,
+            neighborSamples: neighbors,
+            graceSamples: grace,
+            policy: SampleRetention.KeepFirst,
+          },
           gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: samples },
           reconstruction: ReconstructionFilter.None,
           reconstructionOptions: { emaEnabled: false, fillHoles: false },
@@ -439,10 +444,10 @@ try {
             samples,
             layers,
             grace,
+            neighbors,
             linearRange,
             cellFootprint,
             owners,
-            fallback,
             presentation,
             steps,
             degreesPerStep: 360 / steps,
@@ -484,6 +489,7 @@ try {
             depth,
             samples,
             grace,
+            neighbors,
             linearRange,
             steps,
             error: String(error),
@@ -505,6 +511,7 @@ try {
         depth,
         samples,
         grace,
+        neighbors,
         linearRange,
         cellFootprint,
         layers,
@@ -512,7 +519,6 @@ try {
         diagnostics,
         retentionDiagnostics,
         owners,
-        fallback,
         presentation,
         profileFrames,
       }
@@ -530,6 +536,7 @@ try {
           depth,
           samples,
           grace,
+          neighbors,
           linearRange,
           cellFootprint,
           layers,
@@ -541,8 +548,6 @@ try {
           diagnostics,
           retentionDiagnostics,
           owners,
-          neighbors,
-          fallback,
           presentation,
           profileFrames,
           results,

@@ -1,5 +1,9 @@
 import type { createRenderer } from '../../src/render';
 import { sampleHistoryLayout } from '../../src/shaders/sampleHistory';
+import {
+  sparseHistoryLayoutFromHeader,
+  sparseHistoryWGSL,
+} from '../../src/sparseHistory';
 
 /** Exact GPU-side comparison with the frozen initial population. This is a
  * benchmark diagnostic, kept outside measured renderer work. No payload readback.
@@ -18,22 +22,24 @@ export async function createRescueValidator(
     if (!b || !('size' in b)) throw Error('Missing buffer: ' + name);
     return b;
   };
-  const primary = [0, 1].map((i) => find('Sample history ' + i));
-  const secondary = [0, 1].map((i) => find('Secondary samples ' + i));
+  const primary = (i: number) => find('Sample history ' + i);
+  const secondary = (i: number) => find('Secondary samples ' + i);
+  const header = device.createBuffer({
+    size: 128,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const headerEncoder = device.createCommandEncoder();
+  headerEncoder.copyBufferToBuffer(primary(0), 0, header, 0, 64);
+  headerEncoder.copyBufferToBuffer(secondary(0), 0, header, 64, 64);
+  device.queue.submit([headerEncoder.finish()]);
+  await header.mapAsync(GPUMapMode.READ);
+  const headers = new Uint32Array(header.getMappedRange());
+  const sparsePrimary = sparseHistoryLayoutFromHeader(headers)!;
+  const sparseSecondary = sparseHistoryLayoutFromHeader(headers.subarray(16))!;
+  header.unmap();
+  header.destroy();
   const slots = layout.slots;
-  const rescueSlots = Math.floor(secondary[0].size / 40.125);
-  // The payload is followed by ceil(slots/32) flag words. Recover exactly.
-  let secondarySlots = rescueSlots;
-  while (
-    secondarySlots * 40 + Math.ceil(secondarySlots / 32) * 4 <
-    secondary[0].size
-  )
-    secondarySlots++;
-  if (
-    secondarySlots * 40 + Math.ceil(secondarySlots / 32) * 4 !==
-    secondary[0].size
-  )
-    throw Error('Unexpected rescue payload layout');
+  const secondarySlots = sparseSecondary.cells * sparseSecondary.capacity;
   const made: GPUBuffer[] = [];
   const buffer = (size: number, label: string, usage: number) => {
     const b = device.createBuffer({ size, label, usage });
@@ -51,24 +57,22 @@ export async function createRescueValidator(
     'Orbit validation readback',
     GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
   );
-  const fields = Object.fromEntries(
-    layout.sampleArrays.map((a) => [a.name, a.offset / 4])
-  );
-  const key = (name: string) => `return array<u32,9>(
-    ${name}[${fields.positions}u+i*3u],${name}[${fields.positions}u+i*3u+1u],${name}[${fields.positions}u+i*3u+2u],
-    ${name}[${fields.surfaces}u+i*2u],${name}[${fields.surfaces}u+i*2u+1u],${name}[${fields.births}u+i],
-    ${name}[${fields.radiance}u+i*3u],${name}[${fields.radiance}u+i*3u+1u],${name}[${fields.radiance}u+i*3u+2u]);`;
+  const accessors = `${sparseHistoryWGSL('p', sparsePrimary, 'primary', 'primary', false)}\n${sparseHistoryWGSL('s', sparseSecondary, 'secondary', 'secondary', false)}`;
+  const key = (name: string) =>
+    `let a=${name}CurrentAddress(i);if a==0xffffffffu{return array<u32,9>();}return array<u32,9>(${[0, 1, 2, 3, 7, 8, 4, 5, 6].map((k) => `${name === 'p' ? 'primary' : 'secondary'}.values[a+${k}u]`).join(',')});`;
   const width = device.limits.maxComputeWorkgroupsPerDimension;
   // Initial AA observations can already have moved to rescue cells. Count and
   // compact both banks; a primary-only baseline silently misses those records.
   const countModule = device.createShaderModule({
     code: /*wgsl*/ `
-    @group(0) @binding(0) var<storage,read> primary:array<u32>;
-    @group(0) @binding(1) var<storage,read> secondary:array<u32>;
+    struct Words{values:array<u32>}
+    @group(0) @binding(0) var<storage,read> primary:Words;
+    @group(0) @binding(1) var<storage,read> secondary:Words;
     @group(0) @binding(2) var<storage,read_write> total:atomic<u32>;
+    ${accessors}
     @compute @workgroup_size(64) fn count(@builtin(global_invocation_id) id:vec3u){
       let i=id.x+id.y*${width}u*64u;if i>=${slots + secondarySlots}u{return;}
-      var birth=0u;if i<${slots}u{birth=primary[${fields.births}u+i];}else{birth=secondary[(i-${slots}u)*10u+8u];}
+      var birth=0u;if i<${slots}u{birth=pCurrentWord(i,8u);}else{birth=sCurrentWord(i-${slots}u,8u);}
       if birth!=0u{atomicAdd(&total,1u);}
     }`,
   });
@@ -79,8 +83,8 @@ export async function createRescueValidator(
   const countBindings = device.createBindGroup({
     layout: countPipeline.getBindGroupLayout(0),
     entries: [
-      primary[(initialFrame - 1) % 2],
-      secondary[initialFrame % 2],
+      primary((initialFrame - 1) % 2),
+      secondary(initialFrame % 2),
       metrics,
     ].map((buffer, binding) => ({ binding, resource: { buffer } })),
   });
@@ -118,15 +122,17 @@ export async function createRescueValidator(
   const module = device.createShaderModule({
     code: /*wgsl*/ `
     @group(0) @binding(0) var<storage,read_write> baseline:array<u32>;
-    @group(0) @binding(1) var<storage,read> primary:array<u32>;
-    @group(0) @binding(2) var<storage,read> secondary:array<u32>;
+    struct Words{values:array<u32>}
+    @group(0) @binding(1) var<storage,read> primary:Words;
+    @group(0) @binding(2) var<storage,read> secondary:Words;
     @group(0) @binding(3) var<storage,read_write> table:array<atomic<u32>>;
     @group(0) @binding(4) var<storage,read_write> counts:array<atomic<u32>>;
     @group(0) @binding(5) var<storage,read_write> metrics:array<atomic<u32>>;
+    ${accessors}
     fn index(id:vec3u)->u32{return id.x+id.y*${width}u*64u;}
     fn original(i:u32)->array<u32,9>{var result:array<u32,9>;for(var k=0u;k<9u;k++){result[k]=baseline[i*9u+k];}return result;}
-    fn current(i:u32)->array<u32,9>{${key('primary')}}
-    fn rescue(i:u32)->array<u32,9>{let a=i*10u;return array<u32,9>(secondary[a],secondary[a+1u],secondary[a+2u],secondary[a+3u],secondary[a+7u],secondary[a+8u],secondary[a+4u],secondary[a+5u],secondary[a+6u]);}
+    fn current(i:u32)->array<u32,9>{${key('p')}}
+    fn rescue(i:u32)->array<u32,9>{${key('s')}}
     @compute @workgroup_size(64) fn pack(@builtin(global_invocation_id) id:vec3u){
       let i=index(id);if i>=${slots + secondarySlots}u{return;}var k:array<u32,9>;if i<${slots}u{k=current(i);}else{k=rescue(i-${slots}u);}if k[5]==0u{return;}
       let out=atomicAdd(&metrics[6],1u);for(var j=0u;j<9u;j++){baseline[out*9u+j]=k[j];}
@@ -162,9 +168,7 @@ export async function createRescueValidator(
       let i=index(id);if i<${slots}u{check(current(i));}
     }
     @compute @workgroup_size(64) fn checkSecondary(@builtin(global_invocation_id) id:vec3u){
-      let i=index(id);if i>=${secondarySlots}u{return;}let a=i*10u;
-      if secondary[a+8u]==0u{return;}
-      check(array<u32,9>(secondary[a],secondary[a+1u],secondary[a+2u],secondary[a+3u],secondary[a+7u],secondary[a+8u],secondary[a+4u],secondary[a+5u],secondary[a+6u]));
+      let i=index(id);if i>=${secondarySlots}u{return;}check(rescue(i));
     }
     @compute @workgroup_size(64) fn missing(@builtin(global_invocation_id) id:vec3u){
       let i=index(id);if i<${population}u&&atomicLoad(&counts[i])==0u{atomicAdd(&metrics[6],1u);}
@@ -199,8 +203,8 @@ export async function createRescueValidator(
       layout: binding,
       entries: [
         snapshot,
-        primary[(frame - 1) % 2],
-        secondary[frame % 2],
+        primary((frame - 1) % 2),
+        secondary(frame % 2),
         table,
         counts,
         metrics,

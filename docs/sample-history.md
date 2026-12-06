@@ -1,12 +1,12 @@
 # Retained samples in depth layers
 
-Each pixel in each depth layer retains individual path samples instead of carrying an accumulated color estimate into the next frame. **N** limits fresh population growth; ordinary diffuse reprojection can retain up to **N × grace** in primary and rescue cells. Configure N, depth layers, retention, grace and the shared linear depth range under **Render → Reprojection → Viewport observations and sample retention**. Startup preferences are defined in `src/store.ts`.
+Each pixel in each depth layer retains individual path samples instead of carrying an accumulated color estimate into the next frame. **N** limits fresh population growth; rescue cells retain up to **N + N_neighbors + N_grace** across their three groups. Configure N, depth layers, retention, grace and the shared linear depth range under **Render → Reprojection → Viewport observations and sample retention**. Startup preferences are defined in `src/store.ts`.
 
 This document describes the default renderer with GI accumulation and sample movement disabled. Optional [GI accumulation](gi-accumulation.md) adds a separate 16-byte state column and separates primary reconstruction samples from secondary GI nodes. The separate [sample transport experiment](sample-transport.md) uses 320-byte records and integration measures. Insertion policy and refinement are separate in both modes.
 
 ## Records and reconstruction
 
-Ordinary history uses separate arrays, totaling **36 bytes per sample** without GI, an open lens, or reservoir priorities. The 48-byte `HistorySample` struct is a convenient logical value in shader-local code and diagnostic readback, not the stored format. Its fields are:
+The original single-view history uses separate arrays, totaling **36 bytes per sample** without GI, an open lens, or reservoir priorities. The rescue-plane cache uses the sparse 40-byte records described below. The 48-byte `HistorySample` struct is a convenient logical value in shader-local code and diagnostic readback, not the stored format. Its fields are:
 
 | Field                  | Meaning                                                                                                           |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -76,13 +76,72 @@ Keeping positions does not by itself provide an unbiased estimator across arbitr
 
 `gBuffer.samples` accepts integer capacities from 1 to 64. `gBuffer.layers` remains the geometric depth-layer count. `gBuffer.policy` selects `SampleRetention.ReplaceOldest`, `UniformReservoir`, or `KeepFirst`. `reprojection.enabled` controls cross-view reuse. The old buffered-frame count and color-filter/correction controls were removed; two buffer ownership slots are fixed, and there is no averaged geometry to correct. The older filter's regression reference remains in test support.
 
-Both history buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace` for ordinary diffuse reprojection. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. GI/transport retain their existing viewport workset layouts; the separate multiview cache owns its own grace storage. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
+The legacy single-view buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace`. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. The rescue path instead uses the sparse 40-byte records and three quotas described below. GI/transport retain their existing viewport workset layouts; the separate multiview cache owns its own grace storage. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
 
 `renderer.inspectSamples(x, y, layer)` returns original records, normalization-weight sum, reconstructed mean, and luminance sample variance for one history pixel. Coordinates use the renderer's bottom-left film convention; image captures have top-left row order. Readback is explicit and is not part of ordinary rendering. Capture JSON now includes a center-pixel `retainedSampleProbe` alongside settings/camera/timings.
 
 Implementation: [`sampleHistory.ts`](../src/shaders/sampleHistory.ts) defines layout and policies, [`reprojection.ts`](../src/shaders/reprojection.ts) projects records, [`sampleResolve.ts`](../src/shaders/sampleResolve.ts) validates/gathers/traces/reconstructs, and [`render.ts`](../src/render.ts) owns resources and pass ordering. GPU tests cover layout, retention/order independence, reservoir age distribution, reconstruction, capacities, invalidation, visibility/layer reassignment, and repeated camera round trips.
 
 ## Secondary rescue planes
+
+### Sparse retained payloads
+
+With rescue planes enabled, XY and all four auxiliary planes keep layer zero
+dense and place deeper retained buckets in GPU sparse arenas. Each 8×8 tile has
+two occupancy words. An atomic directory and a plain read index use eight bytes
+per possible deep cell and point to its compact bucket. Payload backing serves
+occupied or predicted occupied cells instead of every deep grid cell.
+Positions, radiance, and read-index lookups use ordinary loads,
+with atomics confined to allocation metadata. Capacity is still
+`N + N_neighbors + N_grace` per occupied bucket, and the ordinary retention policies are unchanged.
+The legacy single-view, GI, transport, and separate six-view paths retain their
+existing formats.
+
+Sparse records currently use the auxiliary cache's 40-byte format on all five
+planes, including an explicit priority word. Each bank reserves an initial
+geometrically decreasing deep-layer estimate, then grows when needed, subject to
+the actual device buffer limit. Reservations are allocation estimates rather
+than an eviction policy. A failed reservation retries the same frame with the
+same sampling clock and moving-frame placement rounds before either bank is
+committed. Compatible arena capacity changes copy retained records on
+the GPU; edits to the three quota settings reset history. The previous bank stays immutable during each attempt.
+Previous occupied cells are predicted and reserved in GPU workgroup batches;
+new destinations allocate lazily. This avoids a single contended allocation
+counter operation for every retained deep cell on stationary frames.
+Prediction can reserve a bucket that ends the frame empty; retained counts,
+rather than allocated directory entries, define presentation occupancy.
+
+Two 16-byte allocator headers are copied at the end of a frame and mapped
+alongside its existing completion wait. No positions, colors, geometry maps, or
+per-cell counts are downloaded for cache maintenance. Buffer growth can require
+extra frame attempts; steady-state frames do not add an intermediate submission
+or synchronization point. Debug sample inspection decodes the sparse addresses.
+
+Raster geometry attachments and frame scratch counters/worklists remain dense.
+Sparse allocation therefore does not imply that total memory or frame work
+scales only with finite surface occupancy.
+
+This path retains finite surface observations only. Primary-ray misses never
+enter a layer bucket or the unassigned fallback pool. A fresh layer-zero miss
+can participate in the current frame's silhouette antialiasing through transient
+observation staging; misses on empty deeper peels create no observations.
+Otherwise presentation queries the EXR background directly for a native raster
+miss, sharing one lookup across that pixel's empty peels. Its output alpha is
+zero: direct background color is not a retained sample or a convergence count.
+Reconstruction does not replace confirmed empty sky with neighboring surfaces.
+An unsampled opaque surface still blocks the sky and remains empty at rendering
+probability zero. Plain/disabled backgrounds retain their existing black camera
+background. Environment lighting reached by traced surface paths is unchanged.
+No separate directional-history buffer is allocated. The legacy single-view,
+GI, transport, and six-view paths keep their existing background behavior.
+
+Presentation records occupied-layer bits for every grid coordinate, reusing
+finished offer counters during its existing classification pass. All five
+planes skip empty layers and stop once no deeper occupied bit remains. The mask
+contains only finite retained surface samples. An empty retained bucket alone cannot
+terminate a search: eviction, capacity, or admission can leave a gap before a
+populated deeper bucket. Previous-frame searches still traverse all configured
+layers, without an arbitrary depth cutoff.
 
 Enable **Render → Reprojection → Secondary rescue planes** to supplement the
 ordinary primary history with XZ± and YZ± stores. This focused path currently
@@ -122,26 +181,42 @@ each retry round. A source has only one canonical owner; no racing atomic claim
 arbitrates ownership. Retries can use remaining capacity on other layers/planes.
 The previous sample bank remains immutable throughout gathering.
 
-Own-footprint observations and neighbor-owned observations share a compact prefix.
-Its count word packs the total and own-footprint counts into two 16-bit fields.
-Neighbor observations may consume at most `C-N` slots, where `C=N*grace`; the
-nominal N slots remain available to own-footprint observations. Own observations
-inherited through reprojection can use all C slots. This protects coverage but
-can reject a neighbor even when a nominal slot is empty. Such losses are reported
-as capacity limits, separately from missing depth intervals and discovery failures.
+Each cell has three separate contiguous groups within one compact bucket:
+
+| Group         | Capacity setting                        | Admission                                                                               |
+| ------------- | --------------------------------------- | --------------------------------------------------------------------------------------- |
+| Own footprint | `gBuffer.samples` (N)                   | Fresh or inherited points inside the ordinary footprint                                 |
+| Neighbors     | `gBuffer.neighborSamples` (N_neighbors) | Fresh or inherited points inside the expanded footprint, outside the ordinary footprint |
+| Grace         | `gBuffer.graceSamples` (N_grace)        | Inherited points whose matching regular group is full                                   |
+
+All admissions must fit the destination depth interval. Default capacities are
+1/1/1; each auxiliary and primary cell can hold their sum. Neighbor and grace
+capacities can be zero. One count word stores three eight-bit counts; payload
+ranges are own, then neighbors, then grace, with no per-record category tag or
+separate full-grid payload arrays. Reprojection reclassifies observations in the
+new cell, filling its regular group before grace. Fresh observations never use
+grace. Primary replacement policies operate within the own group without
+replacing neighbor or grace records. Pending fresh transfers fill regular-group
+vacancies; they cannot expand into grace or bypass a rejected primary proposal.
+Presentation skips own observations in neighboring current XY cells and neighbor
+observations in the target XY cell; grace and auxiliary planes retain exact
+projection and visibility checks.
+
+`multiview.reprojectionCapacityScale` remains the separate legacy/six-view
+capacity control; it no longer sizes rescue buckets. The three rescue quota
+controls are under **Render → Reprojection → Viewport observations and sample
+retention**. Quota edits recreate resources and reset history.
 
 Development captures can compare per-round precomputed winners with independent
 evaluation of the same rule in each gather (`rescueOwners=independent`). Winners
 are never reused across moving frames. `rescueOwners=backward` compares the
 backward-query backend; Keep first normally uses bounded per-cell offers.
-`rescueNeighbors=shared` is a diagnostic comparison that allows neighbors to use
-nominal capacity too, without changing the allocated memory.
 
 Primary camera tracing stages each fresh observation before retention. At an AA
 edge, a jittered ray's geometric peel can differ from the center-ray raster peel.
 An observation outside its originating cell's depth interval tries compatible
-neighbors, deeper configured layers and auxiliary planes. Transfers can use
-grace; fresh growth in the originating camera cell remains capped at N. A valid
+neighbors, deeper configured layers and auxiliary planes. Fresh transfers use
+only the own/neighbor groups; grace is reserved for inherited observations. A valid
 fresh observation rejected by retention can contribute to the current image
 without becoming temporal history. Policy-rejected proposals are display-only,
 so redistribution cannot bypass Replace oldest or Reservoir decisions.
@@ -158,51 +233,18 @@ under-covered pixels. Every retrieved observation must still project into the
 exact display pixel and pass camera visibility/peel checks, independently of its
 storage layer. No color is copied from a neighboring pixel. This can produce
 more than N observations for a display pixel;
-each assigned storage cell has capacity N × grace. There is no color splatting, automatic
+each assigned storage cell has capacity N + N_neighbors + N_grace. There is no color splatting, automatic
 hole filling, or extra lighting when rendering probability is zero. All worklists
 and retained payloads remain on the GPU. `renderer.inspectSecondary()` is an
 explicit diagnostic readback.
 
-A failed cell assignment no longer destroys a valid inherited observation while
-the GPU population pool has vacant slots. Records that temporarily leave the
-cache domain, lack a matching geometric fragment, or exceed a local cell's
-capacity remain unassigned in those slots and retry assignment next frame.
-Their positions and radiance stay unchanged, including background directions.
-Presentation applies the same exact projection and visibility rules to them.
-Only this unassigned population has a compact forward pixel index. Assigned
-auxiliary records use spatial backward lookup, not a global forward list.
-Count/scan/scatter uses GPU-produced counts and indirect dispatch. One bit per
-slot marks this temporary state; `inspectSecondary()` exposes it as
-`unassigned`. For those records, reported plane/cell coordinates describe a
-storage slot rather than a geometric owner. True pool exhaustion can still lose
-records. `renderer.inspectSecondaryMetrics()` reports capacity, retained and
-unassigned records, and capacity drops through an explicit small readback.
-
-Auxiliary layers use the camera peel count, and cells use the configured samples
-per cell and retention policy. Their horizontal resolutions match the primary
-axes; **Secondary depth resolution** controls the log-depth axis. The mapping's
-linear range shares `multiview.linearRange` (default 4), and grace reuses
-`multiview.reprojectionCapacityScale` (default 2). Their UI controls are under
-Reprojection rather than the multiview layout draft. A wide clipping range or
-coarse depth resolution can still crowd cells and increase unassigned occupancy.
-Memory is included in the cache category.
-
-**Preserve unassigned samples (fallback)**, under the rescue-plane controls in
-Reprojection, defaults to enabled. After ordinary cell assignment, unmatched
-inherited records are paired with vacant auxiliary slots and marked unassigned.
-Their compact pixel index supports discovery/presentation without claiming that
-they occupy a geometric cell. This includes points temporarily outside the
-forward domain, crowded cells and points missed by the bounded backward search.
-There is no additional lighting work and no separate unbounded archive.
-
-Turning fallback off skips its pending/free-slot compaction, preservation,
-projection and index construction/query passes. Unmatched observations are
-discarded instead. Toggling does not clear assigned history or reset the sampling
-clock; turning it back on cannot recover already discarded records. Reserved
-pool/worklist capacity stays allocated so the toggle does not recreate history.
-On-demand metrics report zero unassigned records and the per-frame discarded
-count when fallback is disabled. A faster full orbit with fallback off also has
-a shrinking sample population; compare retained counts alongside frame time.
+Unassigned fallback has been removed. An inherited observation that cannot fit
+any compatible cell is discarded; no overflow archive, fallback bitset, free-slot
+compaction queue, or fallback pixel index is allocated. There is no fallback
+toggle. Placement diagnostics still attribute lost observations to range,
+capacity, discovery, or competition. The existing source-status columns are
+reused for presentation; generic bucket worklists are no longer part of this
+path. Background misses remain transient or are queried directly.
 
 Presentation now projects/classifies every retained current record once, after
 fresh tracing and retention finish. One `u32` display-cell ID identifies its
@@ -238,20 +280,21 @@ primary storage cell is occupied. Neighbor consensus, temporal geometry and
 confidence use the displayed population; they do not infer independent evidence
 from unrelated primary buckets. No representative position/normal array is added.
 
-The regression includes the cube-in-a-corner grazing-angle cases with four/eight
-layers and a full 360° orbit. The full-turn case uses N=2, grace 2, linear range 1,
-depth resolution 1024, resolution scale 0.4, FAST film jitter, Keep-first, no
-reconstruction, and zero rendering probability after population. It verifies that
-every original observation and its radiance survive each step of the orbit.
-Both 32-step (11.25° per frame) and 360-step (1° per frame) rotations pass.
-The latter corresponds to a six-second orbit at 60 FPS; this compares motion
-increments, not achieved rendering performance.
-The 32×32 render (80×80 viewport at scale 0.4) preserves all **8,192/8,192**
-original observations, with no duplicate storage and no pool drops. After the
-full turn, the visible count is also **8,192**, matching the initial four layers.
-Additional checks cover fresh-growth limits for all three policies, compatible
-grace resizing, stationary stability, auxiliary color contributions, hidden-layer
-rejection, resizing and allocation release.
+The regressions include grazing-angle cases and full cube/room orbits. With the
+unassigned archive removed, the room orbit checks that retained records are a
+unique subset of the initial finite population, preserve radiance, and account
+for every loss through placement metrics. The 32-step room fixture uses own/
+neighbor/grace quotas 2/2/2, linear range 1, depth resolution 1024, Keep-first,
+FAST film jitter and zero rendering probability after population. Its 32×32
+render starts with 3,252 finite records and ends with 1,514; points leaving the
+forward cache or failing placement are no longer archived. A separate isolated
+cube at footprint 2 retains all 126/126 finite records through its full orbit.
+The 360-step room fixture remains available; it was not rerun for this revision.
+Earlier 8,192-record results included background directions and unassigned
+fallback and do not describe the present cache. Additional checks cover group
+quotas, all three primary retention policies, zero-sized neighbor/grace groups,
+stationary stability, auxiliary contributions, hidden-layer rejection, resizing,
+and allocation release.
 
 Resolution scaling and tighter settings are measured by
 `npm run benchmark:rescue`; see [profiling](profiling.md#secondary-rescue-resolution-and-capacity-sweep-2026-12-05).
@@ -289,9 +332,8 @@ Other retention policies and the development independent-owner comparison retain
 their backward query path.
 
 Both frame banks keep a count per cell. Assigned records occupy a packed prefix;
-queries read only that prefix, and capacity checks are constant-time. Compatible
-grace increases rebuild counts once from the GPU-copied payloads. Counts exclude
-unassigned records. Candidate indices/counts are scratch, initialized at the
+queries read only that prefix, and capacity checks use its three group counts.
+Quota edits reset history. Candidate indices/counts are scratch, initialized at the
 start of a placement stage and consumed/cleared by each cell's gather. Auxiliary
 payloads use ordinary reads/writes because each cell has one
 writer; only shared candidate IDs, flags and counters use atomics. The 40-byte
@@ -302,7 +344,7 @@ pipelines; the warmed-frame regression checks that no compute pipeline is rebuil
 `inspectSecondaryMetrics().unmatched` separates in-domain failures, exits from
 the forward angular/depth domain, and deliberate retirement by the selected
 policy. Finite and background in-domain failures are counted separately.
-Replacing an observation no longer resurrects it through fallback. Counters are
+Replaced observations are retired rather than re-admitted elsewhere. Counters are
 reduced per workgroup; inspection is explicitly requested, with no normal-frame
 CPU readback. The development flag `rescueRetentionDiagnostics` additionally
 classifies in-domain failures as no free candidate, backward discovery failure,
@@ -339,7 +381,7 @@ occlusion change, hidden or neighboring observations could fill a primary bucket
 and permanently stop fresh camera observations, leaving a noise-density silhouette
 of the old view even with reconstruction and motion blur off. The current rule
 checks the cell's depth interval and distinguishes own-footprint observations
-from neighbors occupying grace. Fresh camera work is capped by own-footprint N,
+from neighbor and grace observations. Fresh camera work is capped by the own group N,
 not total bucket occupancy. The earlier transient fresh-space reservations are
 removed. Fresh edge observations that belong to another geometric peel are
 staged and routed to compatible cells after tracing, as described above.

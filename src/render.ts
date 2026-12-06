@@ -17,6 +17,11 @@ import {
 } from './motionExposure';
 import { samplingHash } from './sampling/types';
 import { sampleHistoryMemoryLayout } from './shaders/sampleHistoryMemory';
+import {
+  createSparseHistory,
+  gatherSparseSamples,
+  validateSparseHistoryAllocation,
+} from './sparseHistory';
 import { createGPU, type GPUContext, type PipelineBuilder } from './gpu';
 import {
   appState,
@@ -80,7 +85,7 @@ import {
   validateSampleHistoryAllocation,
   guideTileCount,
   GISampleFlags,
-  sampleHistoryAccessors,
+  sampleHistoryAccessors as rawSampleHistoryAccessors,
   unpackHistoryReadback,
 } from './shaders/sampleHistory';
 import sampleResolve from './shaders/sampleResolve';
@@ -240,7 +245,7 @@ function validateFrameSize(
   validateSampleHistoryAllocation(
     width,
     height,
-    settings.gBuffer.layers,
+    secondaryCacheActive(settings) ? 1 : settings.gBuffer.layers,
     viewportSampleCapacity(settings),
     gpu.device.limits,
     usesTransportHistory(settings),
@@ -249,6 +254,12 @@ function validateFrameSize(
     settings.gBuffer.policy === SampleRetention.UniformReservoir
   );
   validateSecondaryAllocation(settings, width, height, gpu.device.limits);
+  if (secondaryCacheActive(settings))
+    validateSparseHistoryAllocation(
+      [{ width, height, layers: settings.gBuffer.layers }],
+      viewportSampleCapacity(settings),
+      gpu.device.limits
+    );
   validateGeometryMaps(
     settings,
     width,
@@ -351,6 +362,33 @@ function createFramePipeline(
     setView(vec2.fromValues(canvas.width, canvas.height));
   };
   resize();
+  const sparsePrimary = createSparseHistory(gpu, () =>
+    secondaryCacheActive(store)
+      ? {
+          grids: [
+            {
+              width: runtime.view[0],
+              height: runtime.view[1],
+              layers: store.gBuffer.layers,
+            },
+          ],
+          capacity: viewportSampleCapacity(store),
+          label: 'Sample history',
+        }
+      : undefined
+  );
+  const sampleHistoryAccessors = (
+    ...args: Parameters<typeof rawSampleHistoryAccessors>
+  ) =>
+    rawSampleHistoryAccessors(
+      args[0],
+      args[1],
+      args[2],
+      args[3],
+      args[4],
+      args[5],
+      sparsePrimary()?.layout
+    );
   createEffect(() => {
     store.resolutionScale;
     resize();
@@ -358,6 +396,7 @@ function createFramePipeline(
   type GeometryData = {
     imageTexture: GPUTexture;
     historyBuffer: GPUBuffer;
+    sparse: boolean;
   };
   let previousHistoryLayout: ReturnType<typeof sampleHistoryLayout> | undefined;
   const geometryData = createMemo<GeometryData[]>((prev) => {
@@ -388,27 +427,41 @@ function createFramePipeline(
       true,
       layout.reservoir
     );
-    const next = Array.from({ length: 2 }, (_, index) => ({
-      imageTexture: gpu.tagResource(
+    const sparse = !!sparsePrimary();
+    const next = Array.from({ length: 2 }, (_, index) => {
+      const imageTexture = gpu.tagResource(
         createTexture(options, {
           label: 'Frame radiance ' + index,
           dimension: '2d',
           usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
         }),
         'frameImages'
-      ),
-      historyBuffer: gpu.tagResource(
-        createStorageBuffer(
-          layout.bytes,
-          'Sample history ' + index,
-          GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
-        ),
-        'history',
-        allocationLayout
-      ),
-    }));
+      );
+      const denseHistory = !sparse
+        ? gpu.tagResource(
+            createStorageBuffer(
+              layout.bytes,
+              'Sample history ' + index,
+              GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+            ),
+            'history',
+            allocationLayout
+          )
+        : undefined;
+      // Keep images and frame identity stable when only a payload arena grows.
+      // Spreading an object with a getter would evaluate it inside this memo.
+      return {
+        sparse,
+        imageTexture,
+        get historyBuffer() {
+          return sparse ? sparsePrimary()!.buffers()[index] : denseHistory!;
+        },
+      };
+    });
     if (
       prev &&
+      !sparse &&
+      !prev[0].sparse &&
       previousHistoryLayout &&
       untrack(() => runtime.counter) > 0 &&
       !layout.transport &&
@@ -432,8 +485,10 @@ function createFramePipeline(
     }
     previousHistoryLayout = layout;
     if (prev)
-      for (const data of prev)
-        for (const resource of Object.values(data)) resource.destroy();
+      for (const data of prev) {
+        data.imageTexture.destroy();
+        if (!data.sparse) data.historyBuffer.destroy();
+      }
     return next;
   });
   const diffuseActive = () =>
@@ -613,7 +668,8 @@ function createFramePipeline(
       usesLegacyGI(store) ? store.gi : undefined,
       store.camera.circleOfConfusion > 0,
       readOnly,
-      store.gBuffer.policy === SampleRetention.UniformReservoir
+      store.gBuffer.policy === SampleRetention.UniformReservoir,
+      sparsePrimary()?.layout
     );
   const [blitRenderBundle, setBlitRenderBundle] =
     createSignal<GPURenderBundle>();
@@ -777,8 +833,10 @@ function createFramePipeline(
   let disposed = false;
   onCleanup(() => {
     disposed = true;
-    for (const frame of geometryData())
-      for (const resource of Object.values(frame)) resource.destroy();
+    for (const frame of geometryData()) {
+      frame.imageTexture.destroy();
+      if (!frame.sparse) frame.historyBuffer.destroy();
+    }
     const reconstruction = reconstructionData();
     if (reconstruction)
       for (const list of Object.values(reconstruction))
@@ -975,6 +1033,15 @@ function createFramePipeline(
             if !back{break;}
             layer++;
             if layer>=${store.gBuffer.layers}u{return vec3f(0);}
+          }`
+              : ''
+          }
+          ${
+            secondaryEnabled()
+              ? `// Reconstruction must not fill an analytic sky pixel with neighboring surfaces.
+          let raw=textureLoad(imageTexture,upos,layer);
+          if primaryRasterSurface(upos,layer).object==MISS_OBJECT&&raw.w==0.{
+            return imageColor((raw.rgb${store.bloom.enabled ? '+textureLoad(bloomImage,upos,layer).rgb*' + Number(store.bloom.strength).toExponential() : ''})*exposure);
           }`
               : ''
           }
@@ -1371,6 +1438,7 @@ function createFramePipeline(
     var<private> layer:u32;
     ${pixelSampling}
     ${skyboxModule(x)}
+    fn primaryBackgroundRadiance(direction:vec3f)->vec3f{return ${store.skybox === SkyboxType.Exr ? 'sampleSkyboxBackground(direction)' : 'vec3f(0)'};}
     ${tonemapping}
     ${rng}
     ${intervals}
@@ -1920,7 +1988,8 @@ function createFramePipeline(
   async function renderFrameImpl(
     now: number,
     capture = false,
-    exposure?: MotionExposure
+    exposure?: MotionExposure,
+    retryGeometry = false
   ): Promise<CapturedFrame | void> {
     setEnabled(true);
     await environmentPromise;
@@ -1974,7 +2043,9 @@ function createFramePipeline(
     gpu.writeBuffer(tiles.buffer, 0, tiles.data);
     incrementCounter();
     const submittedHistory = currentGeometryData();
+    const submittedIndex = historyIndex();
     let encoder = device.createCommandEncoder();
+    sparsePrimary()?.begin(encoder, submittedIndex, runtime.counter <= 1);
     const stageDiagnostics =
       import.meta.env.DEV &&
       new URLSearchParams(location.search).has('gpu-stages');
@@ -1998,11 +2069,11 @@ function createFramePipeline(
       await submitIntermediate();
       console.log('[capture] Completed ' + label);
     };
-    // Transport uses forward lists; rescue indexes only its unassigned fallback.
+    // Transport uses forward lists; rescue stores only assigned cell samples.
     // Assigned ordinary/rescue records gather from the previous cache arrays.
     const layout = historyLayout();
     if (sharedCache) multiview.encodeBegin(encoder, dispatchMultiview);
-    const geometryChanged = geometryMaps.encode(encoder);
+    const geometryChanged = geometryMaps.encode(encoder) || retryGeometry;
     if (secondaryEnabled())
       secondaryCache.begin(encoder, dispatchMultiview, geometryChanged);
     if (usesLegacyGI(store)) {
@@ -2394,7 +2465,8 @@ function createFramePipeline(
         }
       }
     );
-    incrementHistoryIndex();
+    sparsePrimary()?.encodeStatus(encoder, submittedIndex);
+    secondaryCache.encodeStatus(encoder);
     const bytesPerRow = Math.ceil((canvas.width * 4) / 256) * 256;
     const readback = capture
       ? device.createBuffer({
@@ -2412,9 +2484,19 @@ function createFramePipeline(
     await gpu.profiling.async('render.submitAndWait', async () => {
       await submit(encoder, () => {
         device.queue.submit([encoder.finish()]);
+        sparsePrimary()?.mapStatus();
+        secondaryCache.mapStatus();
       });
       await device.queue.onSubmittedWorkDone();
     });
+    const primaryFits = await sparsePrimary()?.finish(submittedIndex);
+    const secondaryFits = await secondaryCache.checkAllocation();
+    if (primaryFits === false || !secondaryFits) {
+      readback?.destroy();
+      setRuntime('counter', runtime.counter - 1);
+      return renderFrameImpl(now, capture, exposure, geometryChanged);
+    }
+    incrementHistoryIndex();
     if (sharedCache)
       await gpu.profiling.async('cache.finish', () => multiview.finish());
     if (secondaryEnabled()) secondaryCache.finish();
@@ -2659,13 +2741,25 @@ function createFramePipeline(
         const layout = historyLayout();
         const sampleBytes = layout.logicalSampleBytes;
         const bytes = capacity * layout.sampleBytes;
+        const sparseLayout = sparsePrimary()?.layout;
         const readback = device.createBuffer({
-          size: bytes,
+          size: sparseLayout ? capacity * 40 : bytes,
           usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
         });
+        let cleanupSparseRead: (() => void) | undefined;
         try {
           const encoder = device.createCommandEncoder();
-          if (layout.transport)
+          if (sparseLayout)
+            cleanupSparseRead = gatherSparseSamples(
+              gpu,
+              encoder,
+              lastHistory.historyBuffer,
+              sparseLayout,
+              index * capacity,
+              capacity,
+              readback
+            );
+          else if (layout.transport)
             encoder.copyBufferToBuffer(
               lastHistory.historyBuffer,
               index * capacity * sampleBytes,
@@ -2689,11 +2783,28 @@ function createFramePipeline(
           }
           device.queue.submit([encoder.finish()]);
           await readback.mapAsync(GPUMapMode.READ);
-          const data = unpackHistoryReadback(
-            readback.getMappedRange(),
-            layout,
-            capacity
-          );
+          const data = sparseLayout
+            ? (() => {
+                const raw = new Uint32Array(readback.getMappedRange());
+                const result = new Uint32Array(capacity * 12);
+                for (let i = 0; i < capacity; i++) {
+                  const at = i * 10;
+                  const start = i * 12;
+                  result.set(raw.subarray(at, at + 10), start);
+                  const object = result[start + 7];
+                  result[start + 7] =
+                    object === 0xffffffff ? object : object & 0x7fffffff;
+                  result[start + 10] = 0x3f800000;
+                  result[start + 11] =
+                    object === 0xffffffff ? 0 : object >>> 31;
+                }
+                return result.buffer;
+              })()
+            : unpackHistoryReadback(
+                readback.getMappedRange(),
+                layout,
+                capacity
+              );
           const f = new Float32Array(data),
             u = new Uint32Array(data);
           if (layout.gi) {
@@ -2831,6 +2942,7 @@ function createFramePipeline(
           }
           readback.unmap();
         } finally {
+          cleanupSparseRead?.();
           readback.destroy();
         }
       }

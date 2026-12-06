@@ -40,12 +40,17 @@ describe('settings changes', () => {
       state.setSettings({ reprojection: { cellFootprint: 1.5 } });
       expect(state.store.reprojection.cellFootprint).toBe(1.5);
       expect(state.runtime.counter).toBe(12);
-      state.setSettings({ reprojection: { preserveUnassigned: false } });
-      expect(state.store.reprojection.preserveUnassigned).toBe(false);
-      expect(state.runtime.counter).toBe(12);
+      state.setSettings({ gBuffer: { neighborSamples: 2.5, graceSamples: 0 } });
+      expect(state.store.gBuffer.neighborSamples).toBe(3);
+      expect(state.store.gBuffer.graceSamples).toBe(0);
+      expect(state.runtime.counter).toBe(0);
       expect(() =>
-        state.setSettings({ reprojection: { preserveUnassigned: 1 as any } })
-      ).toThrow('secondary');
+        state.setSettings({ gBuffer: { graceSamples: NaN } })
+      ).toThrow('gBuffer.graceSamples');
+      const oldCapture = { reprojection: { preserveUnassigned: true } };
+      state.setSettings(oldCapture as any);
+      expect(state.store.reprojection).not.toHaveProperty('preserveUnassigned');
+      expect(oldCapture.reprojection.preserveUnassigned).toBe(true);
       state.setSettings({ reprojection: { cellFootprint: 2.1 } });
       expect(state.store.reprojection.cellFootprint).toBe(2);
       expect(() =>
@@ -476,6 +481,8 @@ describe('settings changes', () => {
     expect([...state.runtime.position]).toEqual([0, 0, 0]);
     release();
     expect(state.store.gBuffer).toEqual({
+      neighborSamples: defaultSettings.gBuffer.neighborSamples,
+      graceSamples: defaultSettings.gBuffer.graceSamples,
       layers: 1,
       samples: 3,
       policy: defaultSettings.gBuffer.policy,

@@ -1303,13 +1303,31 @@ export default function UI(props: { actions: UIActions }) {
                       'gBuffer.policy',
                       SampleRetention
                     )}
-                    {number(
-                      'Reprojection capacity multiplier',
-                      'multiview.reprojectionCapacityScale',
-                      1,
-                      64,
-                      1
-                    )}
+                    <Show
+                      when={store.reprojection.secondaryPlanes}
+                      fallback={number(
+                        'Reprojection capacity multiplier',
+                        'multiview.reprojectionCapacityScale',
+                        1,
+                        64,
+                        1
+                      )}
+                    >
+                      {number(
+                        'Neighbor samples per cell (N_neighbors)',
+                        'gBuffer.neighborSamples',
+                        0,
+                        64,
+                        1
+                      )}
+                      {number(
+                        'Reprojection-only grace samples (N_grace)',
+                        'gBuffer.graceSamples',
+                        0,
+                        64,
+                        1
+                      )}
+                    </Show>
                     {number(
                       'Linear depth range b (world units)',
                       'multiview.linearRange',
@@ -1318,11 +1336,11 @@ export default function UI(props: { actions: UIActions }) {
                       0.1
                     )}
                     <p class="hint">
-                      Reprojected primary, rescue and multiview cells may retain
-                      up to the multiplier × N. Fresh viewport observations use
-                      N; replacement can refresh an overfull population without
-                      increasing its size. Linear depth range controls the
-                      shared near-linear part of auxiliary log-depth mapping.
+                      Rescue cells keep separate own, neighbor and grace groups.
+                      Fresh observations fill own and neighbor quotas; only
+                      inherited samples can overflow into grace. Linear depth
+                      range controls the near-linear part of auxiliary log-depth
+                      mapping.
                     </p>
                     <p class="hint">
                       Primary history allocation:{' '}
@@ -1401,16 +1419,6 @@ export default function UI(props: { actions: UIActions }) {
                     'reprojection.secondaryPlanes'
                   )}
                   <Show when={store.reprojection.secondaryPlanes}>
-                    {check(
-                      'Preserve unassigned samples (fallback)',
-                      'reprojection.preserveUnassigned'
-                    )}
-                    <p class="hint">
-                      Keeps samples that cannot find a cell in spare cache
-                      slots. Turning this off skips preservation and fallback
-                      indexing; unmatched samples are discarded. Reserved
-                      storage capacity stays unchanged.
-                    </p>
                     {number(
                       'Cell footprint (pixels)',
                       'reprojection.cellFootprint',
@@ -1459,7 +1467,6 @@ export default function UI(props: { actions: UIActions }) {
                 'reprojection.secondaryPlanes',
                 'reprojection.secondaryDepthResolution',
                 'reprojection.cellFootprint',
-                'reprojection.preserveUnassigned',
               ]
             )}
           </section>

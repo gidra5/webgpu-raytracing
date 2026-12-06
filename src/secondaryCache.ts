@@ -9,8 +9,13 @@ import {
   viewportSampleCapacity,
   type AppState,
 } from './store';
-import { createGpuBucketWorklist } from './multiview/gpuWorklist';
 import secondaryShader from './shaders/secondaryCache';
+import {
+  createSparseHistory,
+  sparseHistoryAddress,
+  sparseHistoryWGSL,
+  validateSparseHistoryAllocation,
+} from './sparseHistory';
 
 export function secondaryCacheActive(s: AppState['store']) {
   return (
@@ -32,12 +37,11 @@ export function validateSecondaryAllocation(
   limits: GPUSupportedLimits
 ) {
   if (!secondaryCacheActive(s)) return;
-  if (limits.maxStorageBuffersPerShaderStage < 16)
-    throw Error('Secondary rescue planes require 16 storage-buffer bindings.');
+  if (limits.maxStorageBuffersPerShaderStage < 12)
+    throw Error('Secondary rescue planes require 12 storage-buffer bindings.');
   const depth = s.reprojection.secondaryDepthResolution,
     layers = s.gBuffer.layers,
-    n = s.gBuffer.samples,
-    retainedCapacity = n * s.multiview.reprojectionCapacityScale;
+    retainedCapacity = viewportSampleCapacity(s);
   if (
     Math.max(width, height, depth) > limits.maxTextureDimension2D ||
     layers * 4 > limits.maxTextureArrayLayers
@@ -49,6 +53,15 @@ export function validateSecondaryAllocation(
     pixels = width * height,
     fresh = pixels * layers * s.gi.samplesPerBounce,
     sources = primary + slots + fresh;
+  validateSparseHistoryAllocation(
+    [width, width, height, height].map((width) => ({
+      width,
+      height: depth,
+      layers,
+    })),
+    retainedCapacity,
+    limits
+  );
   const limit = Math.min(
     limits.maxBufferSize,
     limits.maxStorageBufferBindingSize
@@ -57,24 +70,16 @@ export function validateSecondaryAllocation(
     ![cells, slots, primary].every(Number.isSafeInteger) ||
     slots >= 0xffffffff ||
     sources >= 0x3fffffff ||
-    Math.max(
-      slots * 40 + Math.ceil(slots / 32) * 4,
-      // Header, counters and conservative WGSL array-alignment padding.
-      (24 +
-        2 * sources +
-        fresh * 10 +
-        primary +
-        5 * (pixels * layers + cells) +
-        primary +
-        slots) *
-        4
-    ) > limit ||
-    Math.max(
-      17 + sources + slots,
-      9 + 3 * pixels + slots + 2 * Math.ceil(pixels / 256)
-    ) *
+    // Header, counters and conservative WGSL array-alignment padding.
+    (24 +
+      2 * sources +
+      fresh * 10 +
+      primary +
+      5 * (pixels * layers + cells) +
+      primary +
+      slots) *
       4 >
-      limit * 2
+      limit
   )
     throw Error(
       'Secondary rescue storage exceeds this GPU’s buffer limits. Reduce secondary depth resolution, peels, or samples.'
@@ -89,8 +94,8 @@ type Dispatch = (
 /** Four auxiliary stores supplement ordinary viewport history. Only geometry is
  * rasterized here; lighting still comes exclusively from the existing tracer.
  * Placement reads immutable previous payloads across all planes and layers.
- * Compact worklists preserve/index only unassigned fallback observations. No cache
- * payload or counters are read back in ordinary frames.
+ * Payloads
+ * stay on the GPU; allocator feedback joins the existing frame completion wait.
  */
 export function createSecondaryCache(gpu: GPUContext, state: AppState) {
   const { device } = gpu;
@@ -104,9 +109,6 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
   const backwardOnly =
     import.meta.env.DEV &&
     new URLSearchParams(location.search).get('rescueOwners') === 'backward';
-  const sharedNeighbors =
-    import.meta.env.DEV &&
-    new URLSearchParams(location.search).get('rescueNeighbors') === 'shared';
   const inlineVisibility =
     import.meta.env.DEV &&
     new URLSearchParams(location.search).get('rescuePresentation') === 'inline';
@@ -134,28 +136,41 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
     );
   };
   const [bank, setBank] = createSignal(0);
+  const sparse = createSparseHistory(gpu, () =>
+    secondaryCacheActive(state.store)
+      ? {
+          grids: [
+            state.runtime.view[0],
+            state.runtime.view[0],
+            state.runtime.view[1],
+            state.runtime.view[1],
+          ].map((width) => ({
+            width,
+            height: state.store.reprojection.secondaryDepthResolution,
+            layers: state.store.gBuffer.layers,
+          })),
+          capacity: viewportSampleCapacity(state.store),
+          label: 'Secondary samples',
+          category: 'multiview',
+        }
+      : undefined
+  );
   let committed = false;
   let retainedHistories: GPUBuffer[] | undefined;
-  let retainedSlots = 0;
-  let retainedCapacity = 0;
   let retainedGrid: number[] = [];
   let previousConfig: Uint32Array | undefined;
   let previousFootprint: number | undefined;
-  let frameFallback = true;
-  let committedFallback = true;
   const data = createMemo(() => {
     if (!secondaryCacheActive(state.store)) return;
-    if (device.limits.maxStorageBuffersPerShaderStage < 16)
+    if (device.limits.maxStorageBuffersPerShaderStage < 12)
       throw Error(
-        'Secondary rescue planes require 16 storage-buffer bindings.'
+        'Secondary rescue planes require 12 storage-buffer bindings.'
       );
     const width = state.runtime.view[0],
       height = state.runtime.view[1],
       depth = state.store.reprojection.secondaryDepthResolution;
     const layers = state.store.gBuffer.layers,
-      capacity =
-        state.store.gBuffer.samples *
-        state.store.multiview.reprojectionCapacityScale;
+      capacity = viewportSampleCapacity(state.store);
     let a = Math.tan(state.store.camera.fov / 2),
       b = (a * height) / width;
     if (state.store.camera.fovOrientation === 1) {
@@ -181,8 +196,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
     const slots = cells * capacity,
       primarySlots =
         width * height * layers * viewportSampleCapacity(state.store);
-    // Scratch phases reuse the same key/flag columns: fallback projection,
-    // frozen owner IDs + accepted flags, then unmatched/free-slot compaction.
+    // Scratch phases reuse owner IDs and accepted flags for presentation.
     // Geometry stays in raster maps; inverse maps primary slots back to
     // their immutable sources so tracing can release records it replaces. After
     // tracing that column holds display counts, then the displayed source IDs
@@ -209,65 +223,17 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
     const diagnosticOccupancy = diagnosticRecords + diagnosticCapacity * 32;
     const allocation = new Set<GPUBuffer | GPUTexture>();
     const before = new Set(owned);
-    let migration: ReturnType<typeof createGpuBucketWorklist> | undefined,
-      projection: ReturnType<typeof createGpuBucketWorklist> | undefined;
     try {
-      const histories = [0, 1].map((i) =>
-        buffer(
-          slots * 10 + Math.ceil(slots / 32),
-          `Secondary samples ${i}`,
-          GPUBufferUsage.STORAGE |
-            GPUBufferUsage.COPY_SRC |
-            GPUBufferUsage.COPY_DST
-        )
-      );
+      const sparseLayout = sparse()!.layout;
       const input = buffer(
         diagnostics
           ? diagnosticOccupancy + width * height * layers
           : inputWords,
-        'Secondary gather and fallback scratch',
+        'Cell admission and presentation scratch',
         GPUBufferUsage.STORAGE |
           GPUBufferUsage.COPY_DST |
           GPUBufferUsage.COPY_SRC
       );
-      const commands = buffer(
-        12,
-        'Secondary work counts',
-        GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
-      );
-      device.queue.writeBuffer(
-        commands,
-        0,
-        new Uint32Array([
-          slots,
-          0,
-          0,
-          0,
-          sourceSlots,
-          0,
-          0,
-          0,
-          sourceSlots + slots,
-          0,
-          0,
-          0,
-        ])
-      );
-      migration = createGpuBucketWorklist(
-        device,
-        // Only two classes remain: unmatched sources and vacant fallback slots.
-        // Assigned cells use backward gather, not this count/scan/scatter index.
-        2,
-        sourceSlots + slots,
-        {
-          tag: (r) => gpu.tagResource(r, 'multiview'),
-          indirect: true,
-        }
-      );
-      projection = createGpuBucketWorklist(device, width * height, slots, {
-        tag: (r) => gpu.tagResource(r, 'multiview'),
-        indirect: true,
-      });
       const parameters = buffer(
         32,
         'Secondary plane descriptors',
@@ -295,63 +261,21 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         parametersData.set([w, starts[i], 0, 0], 16 + i * 4)
       );
       device.queue.writeBuffer(parameters, 0, parametersData);
-      // Keep per-cell addressing valid when grace changes. Backward lookup
+      // Keep per-cell addressing valid when capacity changes. Backward lookup
       // cannot recover a population copied linearly with the old cell stride.
       const preserved =
         !!retainedHistories &&
-        retainedGrid.every((v, i) => v === [width, height, depth, layers][i]) &&
-        retainedCapacity <= capacity;
-      if (preserved) {
-        const encoder = device.createCommandEncoder();
-        const maxGroups = device.limits.maxComputeWorkgroupsPerDimension;
-        const module = device.createShaderModule({
-          code: `
-          @group(0) @binding(0) var<storage,read> old:array<u32>;
-          struct Payload{values:array<u32,${slots * 10}>,flags:array<atomic<u32>,${Math.ceil(slots / 32)}>}
-          @group(0) @binding(1) var<storage,read_write> next:Payload;
-          @compute @workgroup_size(64) fn copy(@builtin(global_invocation_id) id:vec3u){
-            let i=id.x+id.y*${maxGroups}u*64u;if i>=${retainedSlots}u{return;}
-            let destination=(i/${retainedCapacity}u)*${capacity}u+i%${retainedCapacity}u;
-            for(var k=0u;k<10u;k++){next.values[destination*10u+k]=old[i*10u+k];}
-            if (old[${retainedSlots * 10}u+i/32u]&(1u<<(i%32u)))!=0u{atomicOr(&next.flags[destination/32u],1u<<(destination%32u));}
-          }`,
-        });
-        const pipeline = device.createComputePipeline({
-          layout: 'auto',
-          compute: { module, entryPoint: 'copy' },
-        });
-        retainedHistories!.forEach((source, i) => {
-          const bind = device.createBindGroup({
-            layout: pipeline.getBindGroupLayout(0),
-            entries: [source, histories[i]].map((buffer, binding) => ({
-              binding,
-              resource: { buffer },
-            })),
-          });
-          const pass = encoder.beginComputePass({
-            label: 'Resize auxiliary cell capacity',
-          });
-          pass.setPipeline(pipeline);
-          pass.setBindGroup(0, bind);
-          const n = Math.ceil(retainedSlots / 64);
-          pass.dispatchWorkgroups(
-            Math.min(n, maxGroups),
-            Math.ceil(n / maxGroups)
-          );
-          pass.end();
-        });
-        device.queue.submit([encoder.finish()]);
-      }
+        retainedGrid.every((v, i) => v === [width, height, depth, layers][i]);
       for (const r of owned) if (!before.has(r)) allocation.add(r);
       return {
-        histories,
+        get histories() {
+          return sparse()!.buffers();
+        },
+        sparseLayout,
         input,
-        commands,
         parameters,
         previousParameters,
         parametersData,
-        migration,
-        projection,
         width,
         height,
         depth,
@@ -378,12 +302,10 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         statsWord,
         independentOwners,
         backwardOnly,
-        neighborCapacity: sharedNeighbors
-          ? capacity
-          : capacity - state.store.gBuffer.samples,
+        neighborCapacity: state.store.gBuffer.neighborSamples,
+        graceCapacity: state.store.gBuffer.graceSamples,
         inlineVisibility,
         retentionDiagnostics,
-        rebuildFallback: true,
         rebuildCounts: preserved,
         rebuildIntervals: true,
         diagnosticCapacity,
@@ -391,8 +313,6 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         diagnosticRecords,
         diagnosticOccupancy,
         dispose() {
-          migration!.dispose();
-          projection!.dispose();
           for (const r of allocation) {
             r.destroy();
             owned.delete(r);
@@ -400,8 +320,6 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         },
       };
     } catch (error) {
-      migration?.dispose();
-      projection?.dispose();
       for (const r of owned)
         if (!before.has(r)) {
           r.destroy();
@@ -418,8 +336,6 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
     if (previous && previous !== next) previous.dispose();
     previous = next;
     retainedHistories = next?.histories;
-    retainedSlots = next?.slots ?? 0;
-    retainedCapacity = next?.capacity ?? 0;
     retainedGrid = next
       ? [next.width, next.height, next.depth, next.layers]
       : [];
@@ -437,7 +353,9 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       if (!r) return '';
       return /*wgsl*/ `
         ${x.bindVarBuffer('read-only-storage', 'presentedCacheWords:array<u32>', r.input)}
-        ${x.bindVarBuffer('read-only-storage', 'presentedAuxiliaryWords:array<u32>', r.histories[1 - bank()])}
+        struct PresentedAuxiliary{values:array<u32>}
+        ${x.bindVarBuffer('read-only-storage', 'presentedAuxiliaryWords:PresentedAuxiliary', r.histories[1 - bank()])}
+        ${sparseHistoryWGSL('presentAux', r.sparseLayout, 'presentedAuxiliaryWords', 'presentedAuxiliaryWords', false)}
         fn loadPresentedGeometry(pixel:u32)->HistorySample {
           let source=presentedCacheWords[${r.inverseWord}u+pixel];
           var s:HistorySample;if source==0xffffffffu{return s;}
@@ -447,11 +365,11 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
             s.position=bitcast<vec3f>(vec3u(presentedCacheWords[at],presentedCacheWords[at+1u],presentedCacheWords[at+2u]));s.faceIdx=presentedCacheWords[at+3u];
             let object=presentedCacheWords[at+7u];s.objectIdx=select(object&0x7fffffffu,MISS_OBJECT,object==MISS_OBJECT);s.frontFace=select(object>>31u,0u,object==MISS_OBJECT);s.birth=presentedCacheWords[at+8u];return s;
           }
-          let at=(source-${r.primarySlots}u)*10u;
-          s.position=bitcast<vec3f>(vec3u(presentedAuxiliaryWords[at],presentedAuxiliaryWords[at+1u],presentedAuxiliaryWords[at+2u]));
-          s.faceIdx=presentedAuxiliaryWords[at+3u];let object=presentedAuxiliaryWords[at+7u];
+          let at=presentAuxCurrentAddress(source-${r.primarySlots}u);if at==0xffffffffu{return s;}
+          s.position=bitcast<vec3f>(vec3u(presentedAuxiliaryWords.values[at],presentedAuxiliaryWords.values[at+1u],presentedAuxiliaryWords.values[at+2u]));
+          s.faceIdx=presentedAuxiliaryWords.values[at+3u];let object=presentedAuxiliaryWords.values[at+7u];
           s.objectIdx=select(object&0x7fffffffu,object,object==0xffffffffu);
-          s.frontFace=select(object>>31u,0u,object==0xffffffffu);s.birth=presentedAuxiliaryWords[at+8u];s.weight=1.;return s;
+          s.frontFace=select(object>>31u,0u,object==0xffffffffu);s.birth=presentedAuxiliaryWords.values[at+8u];s.weight=1.;return s;
         }
       `;
     },
@@ -461,15 +379,14 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       return /*wgsl*/ `
         struct RescueWords{values:array<u32>}
         struct RescueAtomicWords{values:array<atomic<u32>>}
-        struct RescuePayload{values:array<u32,${r.slots * 10}>,flags:array<atomic<u32>,${Math.ceil(r.slots / 32)}>}
+        struct RescuePayload{allocation:array<atomic<u32>,${r.sparseLayout.lookup}>,values:array<u32>}
         struct RescueConfig{bounds:vec4f,map:vec4f,dims:vec4u,pad:vec4u,planes:array<vec4u,4>}
         ${x.bindVarBuffer('read-only-storage', 'rescuePrevious:RescueWords', r.histories[bank()])}
         ${x.bindVarBuffer('storage', 'rescueCurrent:RescuePayload', r.histories[1 - bank()])}
+        ${sparseHistoryWGSL('auxSparse', r.sparseLayout, 'rescueCurrent', 'rescuePrevious', true, false, [true, false])}
         struct CacheAnchor{point:vec4u,normal:vec4f}
         struct RescueInput{values:array<u32,${4 + r.sourceSlots}>,owners:array<atomic<u32>,${r.sourceSlots}>,${r.inverseWord - r.ownerWords ? `padding:array<u32,${r.inverseWord - r.ownerWords}>,` : ''}inverse:array<atomic<u32>,${r.primarySlots}>,cellCounts:array<u32,${r.countCells * 2}>,offers:array<atomic<u32>,${r.primarySlots + r.slots}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.width * r.height * r.layers + r.cells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * 10}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,12>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>` : ''}}
         ${x.bindVarBuffer('storage', 'rescueInput:RescueInput', r.input)}
-        ${r.migration.pages.buffers.map((b, i) => x.bindVarBuffer('storage', `rescueMigration${i || ''}:RescueAtomicWords`, b)).join('\n')}
-        ${r.projection.pages.buffers.map((b, i) => x.bindVarBuffer('storage', `rescueProjection${i || ''}:RescueAtomicWords`, b)).join('\n')}
         ${x.bindVarBuffer('uniform', 'rescueConfig:RescueConfig', r.parameters)}
         ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
         ${secondaryShader(state.store, r, device.limits.maxComputeWorkgroupsPerDimension)}
@@ -478,12 +395,10 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
     begin(encoder: GPUCommandEncoder, dispatch: Dispatch, changed: boolean) {
       const r = resources();
       if (!r) return;
-      frameFallback = state.store.reprojection.preserveUnassigned;
       encoder.clearBuffer(r.input, r.statsWord * 4, 48);
       if (r.diagnosticCapacity)
         encoder.clearBuffer(r.input, r.diagnosticCounters * 4, 32 * 4);
-      if (state.runtime.counter <= 1)
-        r.histories.forEach((b) => encoder.clearBuffer(b));
+      sparse()!.begin(encoder, 1 - bank(), state.runtime.counter <= 1);
       device.queue.writeBuffer(
         r.previousParameters,
         0,
@@ -504,37 +419,12 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       r.parametersData[14] = Number(r.rebuildIntervals || changed);
       r.rebuildIntervals = false;
       device.queue.writeBuffer(r.parameters, 0, r.parametersData);
-      if (frameFallback) {
-        if (r.rebuildFallback) {
-          encoder.clearBuffer(r.projection.pages.buffers[0], 0, 32);
-          dispatch(
-            'rescueRebuildFallbackList',
-            encoder,
-            Math.ceil(r.slots / 64)
-          );
-          r.rebuildFallback = false;
-        }
-        dispatch('rescuePrepareFallback', encoder, 1);
-        dispatch('rescueProjectPreviousFallback', encoder, {
-          buffer: r.projection.pages.buffers[0],
-          offset: 8,
-        });
-        r.projection.encode(encoder, r.input);
-        dispatch('rescueFreezeFallback', encoder, {
-          buffer: r.projection.pages.buffers[0],
-          offset: 8,
-        });
-      } else r.rebuildFallback = true;
       if (r.rebuildCounts) {
         dispatch('rescueRebuildCounts', encoder, Math.ceil(r.countCells / 64));
         r.rebuildCounts = false;
       }
       dispatch('rescueInitialize', encoder, Math.ceil(r.sourceSlots / 64));
-      encoder.clearBuffer(
-        r.histories[1 - bank()],
-        r.slots * 40,
-        Math.ceil(r.slots / 32) * 4
-      );
+      dispatch('rescueAllocateCells', encoder, Math.ceil(r.countCells / 64));
       dispatch('rescueCopyStatic', encoder, Math.ceil(r.countCells / 64));
       const offers =
         state.store.gBuffer.policy === SampleRetention.KeepFirst &&
@@ -615,51 +505,24 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
           Math.ceil(r.countCells / 64)
         );
       }
-      // Cell assignment is an index, not permission to destroy an observation.
-      // Reuse remaining slots for points temporarily outside/missing that index.
-      // Accepted-source flags are read before their space becomes free-slot keys.
-      if (frameFallback) {
-        dispatch(
-          'rescueOverflowCandidates',
-          encoder,
-          Math.ceil(r.sourceSlots / 64)
+      if (!r.inlineVisibility)
+        encoder.clearBuffer(
+          r.input,
+          r.offerCountWord * 4,
+          (r.width * r.height + r.cells / r.layers) * 4
         );
-        dispatch('rescueOverflowSlots', encoder, Math.ceil(r.slots / 64));
-        encoder.copyBufferToBuffer(r.commands, 32, r.input, 0, 4);
-        r.migration.encode(encoder, r.input);
-        dispatch('rescuePreserveUnassigned', encoder, Math.ceil(r.slots / 64));
-        dispatch('rescueProjectCurrentFallback', encoder, {
-          buffer: r.migration.pages.buffers[0],
-          offset: 8,
-        });
-        r.projection.encode(encoder, r.input);
-        dispatch('rescueFreezeFallback', encoder, {
-          buffer: r.projection.pages.buffers[0],
-          offset: 8,
-        });
-      }
       if (!r.inlineVisibility)
         encoder.clearBuffer(
           r.input,
           r.inverseWord * 4,
           r.width * r.height * r.layers * 4
         );
-      if (!r.inlineVisibility || !frameFallback)
-        dispatch(
-          'rescueClassifyPresentation',
-          encoder,
-          Math.ceil(r.sourceSlots / 64)
-        );
       dispatch(
-        'rescueCompose',
+        'rescueClassifyPresentation',
         encoder,
-        Math.ceil((r.width * r.height * r.layers) / 64)
+        Math.ceil(r.sourceSlots / 64)
       );
-      if (frameFallback)
-        dispatch('rescueRestoreFallbackList', encoder, {
-          buffer: r.migration.pages.buffers[0],
-          offset: 8,
-        });
+      dispatch('rescueCompose', encoder, Math.ceil((r.width * r.height) / 64));
     },
     finish() {
       if (resources()) {
@@ -667,8 +530,17 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         committed = true;
         previousConfig = resources()!.parametersData.slice();
         previousFootprint = state.store.reprojection.cellFootprint;
-        committedFallback = frameFallback;
       }
+    },
+    encodeStatus(encoder: GPUCommandEncoder) {
+      sparse()?.encodeStatus(encoder, 1 - bank());
+    },
+    mapStatus() {
+      sparse()?.mapStatus();
+    },
+    async checkAllocation() {
+      const ok = await sparse()?.finish(1 - bank());
+      return ok !== false;
     },
     async metrics() {
       const r = resources();
@@ -679,28 +551,12 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       });
       try {
         const encoder = device.createCommandEncoder();
-        encoder.copyBufferToBuffer(
-          r.input,
-          committedFallback ? 0 : r.statsWord * 4,
-          read,
-          0,
-          16
-        );
+        encoder.copyBufferToBuffer(r.input, r.statsWord * 4, read, 0, 16);
         encoder.copyBufferToBuffer(r.input, r.statsWord * 4, read, 16, 48);
         device.queue.submit([encoder.finish()]);
         await read.mapAsync(GPUMapMode.READ);
-        const u = new Uint32Array(read.getMappedRange()),
-          pending = u[1],
-          free = u[2],
-          dropped = u[3];
-        const result = committedFallback
-          ? {
-              capacity: r.slots,
-              retained: r.slots - Math.max(0, free - pending),
-              unassigned: pending - dropped,
-              dropped,
-            }
-          : { capacity: r.slots, retained: u[0], unassigned: 0, dropped: u[1] };
+        const u = new Uint32Array(read.getMappedRange());
+        const result = { capacity: r.slots, retained: u[0], dropped: u[1] };
         const unmatched = {
           inDomain: u[6],
           outOfDomain: u[7],
@@ -768,12 +624,26 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       const r = resources();
       if (!r) return [];
       const read = device.createBuffer({
-        size: r.histories[bank()].size,
+        size: r.histories[bank()].size + r.countCells * 4,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
       });
       try {
         const encoder = device.createCommandEncoder();
-        encoder.copyBufferToBuffer(r.histories[bank()], 0, read, 0, read.size);
+        const historyBytes = r.histories[bank()].size;
+        encoder.copyBufferToBuffer(
+          r.histories[bank()],
+          0,
+          read,
+          0,
+          historyBytes
+        );
+        encoder.copyBufferToBuffer(
+          r.input,
+          (r.countWord + bank() * r.countCells) * 4,
+          read,
+          historyBytes,
+          r.countCells * 4
+        );
         device.queue.submit([encoder.finish()]);
         await read.mapAsync(GPUMapMode.READ);
         const u = new Uint32Array(read.getMappedRange()),
@@ -789,10 +659,11 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
           layer: number;
           x: number;
           y: number;
-          unassigned: boolean;
+          group: 'own' | 'neighbor' | 'grace';
         }[] = [];
         for (let slot = 0; slot < r.slots; slot++) {
-          const at = slot * 10;
+          const at = sparseHistoryAddress(r.sparseLayout, u, slot);
+          if (at < 0) continue;
           if (!u[at + 8]) continue;
           const cell = Math.floor(slot / r.capacity);
           let plane = 3;
@@ -811,9 +682,22 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
             layer: Math.floor(local / (width * r.depth)),
             x: local % width,
             y: Math.floor(local / width) % r.depth,
-            unassigned:
-              (u[r.slots * 10 + Math.floor(slot / 32)] & (1 << slot % 32)) !==
-              0,
+            group:
+              slot % r.capacity <
+              (u[historyBytes / 4 + r.width * r.height * r.layers + cell] & 255)
+                ? 'own'
+                : slot % r.capacity <
+                    (u[
+                      historyBytes / 4 + r.width * r.height * r.layers + cell
+                    ] &
+                      255) +
+                      ((u[
+                        historyBytes / 4 + r.width * r.height * r.layers + cell
+                      ] >>>
+                        8) &
+                        255)
+                  ? 'neighbor'
+                  : 'grace',
           });
         }
         read.unmap();

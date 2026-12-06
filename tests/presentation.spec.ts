@@ -7,7 +7,7 @@ import { createTestState } from './support/appState';
 import { cube, wall } from './support/secondaryScene';
 import { createRescueValidator } from './support/rescueValidation';
 
-it('classifies visibility once per sample, matches inline presentation, and disables fallback without resetting history', async () => {
+it('classifies visibility once per sample and matches inline presentation without fallback allocations', async () => {
   const original = location.href;
   const results: { images: number[][]; visibility: number[] }[] = [];
   try {
@@ -26,7 +26,6 @@ it('classifies visibility once per sample, matches inline presentation, and disa
         reprojection: {
           secondaryPlanes: true,
           secondaryDepthResolution: 32,
-          preserveUnassigned: true,
         },
         gBuffer: { layers: 2, samples: 1, policy: SampleRetention.KeepFirst },
         gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
@@ -82,6 +81,9 @@ it('classifies visibility once per sample, matches inline presentation, and disa
           sampleHistoryLayout(512, viewportSampleCapacity(state.store)),
           frames
         );
+        const initial = await validator.check(frames);
+        expect(initial.background).toBe(0);
+        expect(initial.finite).toBeGreaterThan(0);
         state.setSettings({ pixelRenderProbability: 0 });
         const images: number[][] = [],
           visibility: number[] = [];
@@ -94,45 +96,15 @@ it('classifies visibility once per sample, matches inline presentation, and disa
           await frame();
           const check = await validator.check(frames);
           expect(check).toMatchObject({
-            total: 512,
+            background: 0,
             unknown: 0,
             duplicates: 0,
             changedRadiance: 0,
-            missing: 0,
           });
           const probe = (await renderer.inspectSecondaryFailures())!;
           visibility.push(probe.counters[16]);
           if (mode === 'cached')
             expect(probe.counters[16]).toBeLessThanOrEqual(512);
-          if (mode === 'cached') {
-            // A fallback index must be a bijection over the physical unassigned
-            // records. Accepted-source flags previously raced with these reused
-            // mapping words and could silently replace a slot index with 1.
-            const capacity = viewportSampleCapacity(state.store),
-              primarySlots = 512 * capacity,
-              auxiliarySlots = 4 * 16 * 32 * 2 * capacity,
-              sourceSlots = primarySlots + auxiliarySlots + 512;
-            const scratch = new Uint32Array(
-              await renderer.readBuffer('Secondary gather and fallback scratch')
-            );
-            const count = scratch[0],
-              start = 4 + sourceSlots + primarySlots,
-              mappings = Array.from(scratch.subarray(start, start + count));
-            const auxiliary = new Uint32Array(
-              await renderer.readBuffer('Secondary samples ' + (frames % 2))
-            );
-            const flagged = new Set<number>();
-            for (let slot = 0; slot < auxiliarySlots; slot++)
-              if (
-                auxiliary[auxiliarySlots * 10 + Math.floor(slot / 32)] &
-                (1 << slot % 32)
-              ) {
-                expect(auxiliary[slot * 10 + 8]).toBeGreaterThan(0);
-                flagged.add(slot);
-              }
-            expect(mappings.length).toBe(flagged.size);
-            expect(new Set(mappings)).toEqual(flagged);
-          }
           for (let layer = 0; layer < 2; layer++) {
             const image = await renderer.captureLinear(layer);
             expect(Array.from(image.pixels).every(Number.isFinite)).toBe(true);
@@ -140,25 +112,16 @@ it('classifies visibility once per sample, matches inline presentation, and disa
           }
         }
         results.push({ images, visibility });
-        if (mode === 'cached') {
-          const before = (await renderer.inspectSecondaryMetrics())!;
-          expect(before.unassigned).toBeGreaterThan(0);
-          const counter = state.runtime.counter;
-          state.setSettings({ reprojection: { preserveUnassigned: false } });
-          expect(state.runtime.counter).toBe(counter);
-          await frame();
-          const after = (await renderer.inspectSecondaryMetrics())!;
-          expect(after.unassigned).toBe(0);
-          expect(after.dropped).toBeGreaterThanOrEqual(before.unassigned);
-          expect(
-            (await renderer.inspectSecondary()).every((s) => !s.unassigned)
-          ).toBe(true);
-          expect((await validator.check(frames)).missing).toBeGreaterThan(0);
-          const off = await validator.check(frames);
-          state.setSettings({ reprojection: { preserveUnassigned: true } });
-          await frame();
-          expect(await validator.check(frames)).toEqual(off);
-        }
+        expect(
+          renderer.memoryReport.resources.some((r) =>
+            r.label.includes('Cache bucket worklist')
+          )
+        ).toBe(false);
+        expect(
+          renderer.memoryReport.resources.some(
+            (r) => r.category === 'multiview' && r.label.includes('fallback')
+          )
+        ).toBe(false);
       } finally {
         validator?.dispose();
         await renderer.dispose();

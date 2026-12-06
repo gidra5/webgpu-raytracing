@@ -5,6 +5,10 @@ import { SampleRetention, viewportSampleCapacity } from '../src/store';
 import { sampleHistoryLayout } from '../src/shaders/sampleHistory';
 import { createTestState } from './support/appState';
 import { createRescueValidator } from './support/rescueValidation';
+import {
+  sparseHistoryAddress,
+  sparseHistoryLayoutFromHeader,
+} from '../src/sparseHistory';
 import { cube } from './support/secondaryScene';
 
 it.each([1.5, 2])(
@@ -30,7 +34,6 @@ it.each([1.5, 2])(
         secondaryPlanes: true,
         secondaryDepthResolution: 128,
         cellFootprint,
-        preserveUnassigned: false,
       },
       gBuffer: { layers: 4, samples: 1, policy: SampleRetention.KeepFirst },
       gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
@@ -86,6 +89,7 @@ it.each([1.5, 2])(
       );
       const initial = await validator.check(frames);
       expect(initial.finite).toBeGreaterThan(100);
+      expect(initial.background).toBe(0);
       state.setSettings({ pixelRenderProbability: 0 });
       const losses = {
         inDomain: 0,
@@ -103,7 +107,7 @@ it.each([1.5, 2])(
         await renderer.renderFrame(frames++);
         expect(state.runtime.error).toBe('');
         const metrics = (await renderer.inspectSecondaryMetrics())!;
-        expect(metrics.unassigned).toBe(0);
+
         expect(metrics.dropped).toBe(
           metrics.unmatched.inDomain + metrics.unmatched.outOfDomain
         );
@@ -137,7 +141,9 @@ it.each([1.5, 2])(
       expect(losses.inDomain).toBe(
         losses.inDomainFinite + losses.inDomainBackground
       );
-      expect(losses.outOfDomain).toBeGreaterThan(losses.inDomain);
+      expect(losses.outOfDomain).toBe(0);
+      expect(losses.inDomainBackground).toBe(0);
+      expect(final.background).toBe(0);
       expect(losses.retiredByPolicy).toBe(0);
       expect(final.missing).toBe(losses.inDomain + losses.outOfDomain);
       const compile = vi.spyOn(
@@ -170,7 +176,7 @@ it.each([1.5, 2])(
         ) * 4;
       const countWord = anchorWord + slots;
       const input = new Uint32Array(
-        await renderer.readBuffer('Secondary gather and fallback scratch')
+        await renderer.readBuffer('Cell admission and presentation scratch')
       );
       const primary = new Uint32Array(
         await renderer.readBuffer('Sample history ' + ((frames - 1) % 2))
@@ -178,26 +184,31 @@ it.each([1.5, 2])(
       const secondary = new Uint32Array(
         await renderer.readBuffer('Secondary samples ' + (frames % 2))
       );
-      const layout = sampleHistoryLayout(primaryCells, capacity);
-      const births =
-        layout.sampleArrays.find((a) => a.name === 'births')!.offset / 4;
+      const primaryLayout = sparseHistoryLayoutFromHeader(primary)!;
+      const secondaryLayout = sparseHistoryLayoutFromHeader(secondary)!;
       for (let cell = 0; cell < primaryCells + secondaryCells; cell++) {
         const packed =
           input[
             countWord + (frames % 2) * (primaryCells + secondaryCells) + cell
           ];
-        const count = packed & 65535,
-          core = packed >>> 16;
-        expect(core).toBeLessThanOrEqual(count);
-        expect(count - core).toBeLessThanOrEqual(
-          capacity - state.store.gBuffer.samples
+        const own = packed & 255,
+          neighbors = (packed >>> 8) & 255,
+          grace = (packed >>> 16) & 255,
+          count = own + neighbors + grace;
+        expect(own).toBeLessThanOrEqual(state.store.gBuffer.samples);
+        expect(neighbors).toBeLessThanOrEqual(
+          state.store.gBuffer.neighborSamples
         );
+        expect(grace).toBeLessThanOrEqual(state.store.gBuffer.graceSamples);
         expect(count).toBeLessThanOrEqual(capacity);
         for (let k = 0; k < capacity; k++) {
-          const birth =
-            cell < primaryCells
-              ? primary[births + cell * capacity + k]
-              : secondary[((cell - primaryCells) * capacity + k) * 10 + 8];
+          const words = cell < primaryCells ? primary : secondary;
+          const at = sparseHistoryAddress(
+            cell < primaryCells ? primaryLayout : secondaryLayout,
+            words,
+            (cell < primaryCells ? cell : cell - primaryCells) * capacity + k
+          );
+          const birth = at < 0 ? 0 : words[at + 8];
           expect(birth !== 0, `cell ${cell}, slot ${k}`).toBe(k < count);
         }
       }
@@ -225,7 +236,6 @@ it.each([SampleRetention.ReplaceOldest, SampleRetention.UniformReservoir])(
       reprojection: {
         secondaryPlanes: true,
         secondaryDepthResolution: 16,
-        preserveUnassigned: true,
       },
       gBuffer: { layers: 2, samples: 1, policy },
       gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
@@ -253,7 +263,7 @@ it.each([SampleRetention.ReplaceOldest, SampleRetention.UniformReservoir])(
         expect(state.runtime.error).toBe('');
         const metrics = (await renderer.inspectSecondaryMetrics())!;
         retired += metrics.unmatched.retiredByPolicy;
-        expect(metrics.unassigned).toBe(0);
+
         expect(metrics.dropped).toBe(0);
         expect(metrics.retained).toBe(0);
       }

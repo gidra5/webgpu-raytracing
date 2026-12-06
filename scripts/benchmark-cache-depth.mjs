@@ -2,6 +2,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
+const neighborSamples = Number(process.env.DEPTH_NEIGHBORS ?? 1);
+const graceSamples = Number(process.env.DEPTH_GRACE ?? 1);
+if (
+  ![neighborSamples, graceSamples].every(
+    (n) => Number.isInteger(n) && n >= 0 && n <= 64
+  )
+)
+  throw Error('Invalid cell capacities');
 const sizes = (process.env.DEPTH_SIZES ?? '256,512').split(',').map(Number);
 const counts = (process.env.DEPTH_LAYERS ?? '1,2,4,8,16')
   .split(',')
@@ -68,7 +76,14 @@ try {
     page.on('pageerror', (e) => console.error(e.message));
     await page.goto('http://127.0.0.1:3113/webgpu-raytracing/__cache-depth');
     const result = await page.evaluate(
-      async ({ fixture, counts, frames, warmMs }) => {
+      async ({
+        fixture,
+        counts,
+        frames,
+        warmMs,
+        neighborSamples,
+        graceSamples,
+      }) => {
         const root = '/webgpu-raytracing/';
         const [
           { createRenderer },
@@ -107,7 +122,6 @@ try {
             secondaryPlanes: true,
             secondaryDepthResolution: 128,
             cellFootprint: 1.5,
-            preserveUnassigned: false,
           },
           camera: {
             projectionType: settings.ProjectionType.Perspective,
@@ -119,6 +133,8 @@ try {
           gBuffer: {
             layers,
             samples: 1,
+            neighborSamples,
+            graceSamples,
             policy: settings.SampleRetention.KeepFirst,
           },
           gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
@@ -409,6 +425,9 @@ try {
               initial,
               final,
               memoryBytes: memory.totalBytes,
+              memoryResources: memory.resources.map(
+                ({ label, bytes, category }) => ({ label, bytes, category })
+              ),
               errors,
               measurements: cases.map((c) => ({
                 lookupLayers: c.lookupLayers,
@@ -440,6 +459,9 @@ try {
             beforeMoving,
             final: await validator.check(counter),
             memoryBytes: memory.totalBytes,
+            memoryResources: memory.resources.map(
+              ({ label, bytes, category }) => ({ label, bytes, category })
+            ),
             coverage: await coverage(),
             errors,
             stationary: summary(still),
@@ -461,14 +483,19 @@ try {
           canvas.remove();
         }
       },
-      { fixture, counts, frames, warmMs }
+      { fixture, counts, frames, warmMs, neighborSamples, graceSamples }
     );
     results.push(result);
     await writeFile(
       `${output}/results.json`,
       JSON.stringify(
         {
-          protocol: 'cache-depth-v1',
+          protocol: 'cache-depth-v2',
+          cellCapacities: {
+            own: 1,
+            neighbors: neighborSamples,
+            grace: graceSamples,
+          },
           browser: browser.version(),
           sizes,
           counts,

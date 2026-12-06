@@ -394,13 +394,18 @@ export const defaultSettings = {
     secondaryPlanes: true,
     secondaryDepthResolution: 512,
     cellFootprint: 2,
-    preserveUnassigned: false,
     visibilityCheck: false,
     searchRadius: 1,
     pointAccuracy: 1e-4,
     debug: false,
   },
-  gBuffer: { layers: 3, samples: 1, policy: SampleRetention.KeepFirst },
+  gBuffer: {
+    layers: 3,
+    samples: 1,
+    neighborSamples: 1,
+    graceSamples: 1,
+    policy: SampleRetention.KeepFirst,
+  },
   depthLayer: 0,
   resolutionScale: 1,
   pixelRenderProbability: 0.01,
@@ -515,7 +520,13 @@ export function viewportSampleCapacity(settings: RendererSettings) {
     !settings.multiview.enabled &&
     !usesLegacyGI(settings) &&
     !usesTransportHistory(settings)
-    ? settings.gBuffer.samples * settings.multiview.reprojectionCapacityScale
+    ? settings.reprojection.secondaryPlanes &&
+      settings.camera.projectionType === ProjectionType.Perspective &&
+      settings.camera.circleOfConfusion === 0
+      ? settings.gBuffer.samples +
+        settings.gBuffer.neighborSamples +
+        settings.gBuffer.graceSamples
+      : settings.gBuffer.samples * settings.multiview.reprojectionCapacityScale
     : settings.gBuffer.samples;
 }
 export type SettingsPatch = {
@@ -529,6 +540,11 @@ export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
   // Old capture files may contain the retired application allocation caps.
   for (const name of ['textureMaxSize', 'textureBudgetMiB', 'historyBudgetMiB'])
     delete next[name];
+  // Retired capture-only flag: there is no unassigned population or fallback mode.
+  if (next.reprojection && 'preserveUnassigned' in next.reprojection) {
+    next.reprojection = { ...next.reprojection };
+    delete next.reprojection.preserveUnassigned;
+  }
   for (const [group, names] of Object.entries({
     camera: [
       'fov',
@@ -605,6 +621,8 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'reprojection.cellFootprint': [1, 2],
   'gBuffer.layers': [1, 16, true],
   'gBuffer.samples': [1, 64, true],
+  'gBuffer.neighborSamples': [0, 64, true],
+  'gBuffer.graceSamples': [0, 64, true],
   'gi.layerProbability': [0, 1],
   'gi.cacheSize': [0, 32, true],
   'gi.walkDepth': [1, 16, true],
@@ -654,11 +672,17 @@ export function normalizeSettings(
     }
   }
   validateMultiview(next.multiview);
+  for (const key of ['neighborSamples', 'graceSamples'] as const) {
+    if (
+      typeof next.gBuffer[key] !== 'number' ||
+      !Number.isInteger(next.gBuffer[key])
+    )
+      throw Error('Invalid gBuffer.' + key);
+  }
   if (
     typeof next.reprojection.secondaryPlanes !== 'boolean' ||
     typeof next.reprojection.secondaryDepthResolution !== 'number' ||
-    typeof next.reprojection.cellFootprint !== 'number' ||
-    typeof next.reprojection.preserveUnassigned !== 'boolean'
+    typeof next.reprojection.cellFootprint !== 'number'
   )
     throw Error('Invalid secondary rescue plane setting');
   if (typeof next.debugCacheStatistics !== 'boolean')
@@ -764,6 +788,8 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
     (patch.gBuffer &&
       ('layers' in patch.gBuffer ||
         'samples' in patch.gBuffer ||
+        'neighborSamples' in patch.gBuffer ||
+        'graceSamples' in patch.gBuffer ||
         'policy' in patch.gBuffer))
   )
     return 'resources';
@@ -792,7 +818,6 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
       'reprojection.visibilityCheck',
       'reprojection.searchRadius',
       'reprojection.cellFootprint',
-      'reprojection.preserveUnassigned',
       'gi.paused',
       'gi.coherentSampling',
       'gi.layerProbability',

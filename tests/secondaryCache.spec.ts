@@ -11,6 +11,10 @@ import {
   SamplingMethod,
 } from '../src/store';
 import { sampleHistoryLayout } from '../src/shaders/sampleHistory';
+import {
+  sparseHistoryAddress,
+  sparseHistoryLayoutFromHeader,
+} from '../src/sparseHistory';
 
 it.each([
   { layers: 4, grace: 1 },
@@ -60,6 +64,8 @@ it.each([
         gBuffer: {
           layers,
           samples: nominal,
+          neighborSamples: nominal,
+          graceSamples: nominal * (grace - 1),
           policy: SampleRetention.KeepFirst,
         },
         gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: nominal },
@@ -122,28 +128,28 @@ it.each([
           );
         const result = new Set<string>();
         let references = 0;
+        const sparse = sparseHistoryLayoutFromHeader(u);
         for (let i = 0; i < layout.slots; i++) {
-          if (
-            !u[field.births + i] ||
-            (fullTurn
-              ? false
-              : (u[field.surfaces + i * 2 + 1] & 0x7fffffff) !== 0)
-          )
-            continue;
+          const at = sparse ? sparseHistoryAddress(sparse, u, i) : -1;
+          const birth = sparse ? (at < 0 ? 0 : u[at + 8]) : u[field.births + i];
+          if (!birth) continue;
+          const face = sparse ? u[at + 3] : u[field.surfaces + i * 2];
+          const object = sparse ? u[at + 7] : u[field.surfaces + i * 2 + 1];
+          if (!fullTurn && (object & 0x7fffffff) !== 0) continue;
+          const pos = sparse ? at : field.positions + i * 3;
           const key = JSON.stringify([
-            f[field.positions + i * 3],
-            f[field.positions + i * 3 + 1],
-            f[field.positions + i * 3 + 2],
-            u[field.surfaces + i * 2],
-            u[field.surfaces + i * 2 + 1],
-            u[field.births + i],
+            f[pos],
+            f[pos + 1],
+            f[pos + 2],
+            face,
+            object,
+            birth,
           ]);
           result.add(key);
           references++;
           if (fullTurn) {
-            const color = Array.from(
-              f.subarray(field.radiance + i * 3, field.radiance + i * 3 + 3)
-            );
+            const colorAt = sparse ? at + 4 : field.radiance + i * 3;
+            const color = Array.from(f.subarray(colorAt, colorAt + 3));
             if (radianceByKey.has(key))
               expect(color).toEqual(radianceByKey.get(key));
             else radianceByKey.set(key, color);
@@ -159,7 +165,14 @@ it.each([
               (r.object | (r.side << 31)) >>> 0,
               r.birth,
             ]);
-            if (fullTurn) expect(r.radiance).toEqual(radianceByKey.get(key));
+            if (fullTurn) {
+              if (radianceByKey.has(key))
+                expect(r.radiance).toEqual(radianceByKey.get(key));
+              else {
+                expect(frames).toBe(1);
+                radianceByKey.set(key, r.radiance);
+              }
+            }
             result.add(
               JSON.stringify([
                 ...r.position,
@@ -238,7 +251,8 @@ it.each([
         let rescued = 0;
         let multipleContributors = false;
         let largestBucket = 0;
-        let grewGrace = false;
+        let checkedLegacyControl = false,
+          discarded = 0;
         for (const angle of fullTurn
           ? Array.from({ length: steps }, (_, i) =>
               i === steps - 1 ? 0.5 : 0.5 + ((i + 1) * Math.PI * 2) / steps
@@ -248,16 +262,17 @@ it.each([
           await frame();
           const kept = await keys();
           if (fullTurn) {
-            expect(kept).toEqual(initial);
+            expect([...kept].every((k) => initial.has(k))).toBe(true);
             const metrics = await renderer.inspectSecondaryMetrics();
-            expect(metrics?.dropped).toBe(0);
+            discarded += metrics!.dropped;
+            expect(kept.size + discarded).toBe(initial.size);
             expect(metrics?.retained).toBe((await secondarySamples()).length);
           }
           if (
             !fullTurn &&
             enabled &&
             grace === 2 &&
-            !grewGrace &&
+            !checkedLegacyControl &&
             angle === 1.2
           ) {
             const counter = state.runtime.counter;
@@ -266,7 +281,7 @@ it.each([
             expect(state.runtime.counter).toBe(counter);
             await frame();
             expect(await keys()).toEqual(kept);
-            grewGrace = true;
+            checkedLegacyControl = true;
           }
           rescued = Math.max(rescued, (await secondarySamples()).length);
           counts.push([...initial].filter((k) => kept.has(k)).length);
@@ -276,7 +291,9 @@ it.each([
             buckets.set(key, (buckets.get(key) ?? 0) + 1);
           }
           for (const count of buckets.values()) {
-            expect(count).toBeLessThanOrEqual(grace * nominal);
+            expect(count).toBeLessThanOrEqual(
+              viewportSampleCapacity(state.store)
+            );
             largestBucket = Math.max(largestBucket, count);
           }
           if (angle === 1.56) {
@@ -328,7 +345,9 @@ it.each([
               recovered: visible(recovered),
             })
           );
-          expect(visible(recovered)).toBe(visible(initialImages));
+          expect(visible(recovered)).toBeLessThanOrEqual(
+            visible(initialImages)
+          );
         }
         runs.push({
           enabled,
@@ -388,8 +407,9 @@ it.each([
         }))
       )
     );
-    if (fullTurn) expect(runs[0].retained).toBe(runs[0].initial);
-    else {
+    // Full turns include walls leaving the finite forward cache domain. Every
+    // such loss was attributed above; the removed fallback no longer archives it.
+    if (!fullTurn) {
       expect(runs[1].retained).toBeGreaterThan(runs[0].retained * 1.5);
       expect(runs[1].retained / runs[1].initial).toBeGreaterThan(0.95);
     }

@@ -340,14 +340,13 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(host.textContent).not.toContain('Split-float projection');
     const rescueEnabled = input('Secondary rescue planes').checked;
     if (!rescueEnabled) input('Secondary rescue planes').click();
-    const fallback = input('Preserve unassigned samples (fallback)');
-    expect(fallback.checked).toBe(true);
-    const fallbackRevision = appState.runtime.historyRevision;
-    fallback.click();
-    expect(appState.store.reprojection.preserveUnassigned).toBe(false);
-    expect(appState.runtime.historyRevision).toBe(fallbackRevision);
-    fallback.click();
-    if (!rescueEnabled) input('Secondary rescue planes').click();
+    expect(host.textContent).not.toContain('Preserve unassigned samples');
+    edit('Neighbor samples per cell (N_neighbors)', '2');
+    edit('Reprojection-only grace samples (N_grace)', '3');
+    expect(appState.store.gBuffer.neighborSamples).toBe(2);
+    expect(appState.store.gBuffer.graceSamples).toBe(3);
+    if (input('Secondary rescue planes').checked)
+      input('Secondary rescue planes').click();
     expect(host.querySelector('#panel-Debug')?.textContent).not.toContain(
       'Depth bins'
     );

@@ -37,7 +37,6 @@ it('reuses the wall behind a closed cube after parallel translation with three p
       secondaryPlanes: true,
       secondaryDepthResolution: 128,
       cellFootprint: 2,
-      preserveUnassigned: false,
     },
     multiview: { enabled: false, reprojectionCapacityScale: 2, linearRange: 1 },
     reconstructionOptions: { fillHoles: false, emaEnabled: false },

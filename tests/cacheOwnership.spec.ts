@@ -9,6 +9,7 @@ it.each([
   { grace: 1, owners: 'precomputed' },
   { grace: 2, owners: 'precomputed' },
   { grace: 2, owners: 'backward' },
+  { grace: 2, owners: 'independent' },
 ])(
   'keeps depth discontinuities and neighbor quotas during edge reprojection ($grace, $owners)',
   async ({ grace, owners }) => {
@@ -24,7 +25,13 @@ it.each([
     state.setSettings({
       randomSeed: 17,
       camera: { near: 0.01, far: 30, jitterStrength: 1 },
-      gBuffer: { layers: 2, samples: 1, policy: SampleRetention.KeepFirst },
+      gBuffer: {
+        layers: 2,
+        samples: 1,
+        neighborSamples: grace - 1,
+        graceSamples: 1,
+        policy: SampleRetention.KeepFirst,
+      },
       multiview: {
         enabled: false,
         reprojectionCapacityScale: grace,
@@ -34,7 +41,6 @@ it.each([
         secondaryPlanes: true,
         secondaryDepthResolution: 64,
         cellFootprint: 2,
-        preserveUnassigned: false,
       },
       gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
       reconstructionOptions: { fillHoles: false, emaEnabled: false },
@@ -127,7 +133,6 @@ it.each([
         expect(probe.counters[20]).toBe(0);
         expect(probe.counters[21]).toBe(0);
         expect(probe.counters[19]).toBe(0);
-        expect((await renderer.inspectSecondaryMetrics())!.unassigned).toBe(0);
       }
       if (grace === 1) expect(neighbors).toBe(0);
       else expect(mixedCells).toBeGreaterThan(0);

@@ -149,7 +149,6 @@ it.each([1, 2])(
       reprojection: {
         secondaryPlanes: true,
         secondaryDepthResolution: 64,
-        preserveUnassigned: false,
       },
       multiview: { enabled: false, reprojectionCapacityScale: grace },
       gBuffer: { layers: 4, samples: 1, policy: SampleRetention.KeepFirst },

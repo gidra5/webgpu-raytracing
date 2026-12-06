@@ -123,7 +123,7 @@ export default (
     }
   }
 
-  fn cameraRay(pos: vec2f, view: mat4x4f) -> Ray {
+  fn cameraFilmCoordinates(pos:vec2f)->vec2f {
     var uv = (2. * pos - viewportf);
 
     if ${store.camera.fovOrientation} == ${FovOrientation.Vertical} {
@@ -134,6 +134,16 @@ export default (
       uv /= length(viewportf);
     }
 
+    return uv;
+  }
+
+  // An environment direction needs neither a lens sample nor a retained point.
+  fn cameraBackgroundDirection(pos:vec2f,view:mat4x4f)->vec3f {
+    return normalize((view*vec4f(cameraRayDirection(cameraFilmCoordinates(pos)),0)).xyz);
+  }
+
+  fn cameraRay(pos: vec2f, view: mat4x4f) -> Ray {
+    let uv=cameraFilmCoordinates(pos);
     let rayDirection = cameraRayDirection(uv);
     
     cameraLens=sampleLens();

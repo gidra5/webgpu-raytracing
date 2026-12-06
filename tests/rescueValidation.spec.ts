@@ -6,6 +6,10 @@ import { createRescueValidator } from './support/rescueValidation';
 import { sampleHistoryLayout } from '../src/shaders/sampleHistory';
 import { SampleRetention, viewportSampleCapacity } from '../src/store';
 import { vec3 } from 'gl-matrix';
+import {
+  sparseHistoryAddress,
+  sparseHistoryLayoutFromHeader,
+} from '../src/sparseHistory';
 
 it('detects lost, duplicated, unknown and changed-radiance orbit records', async () => {
   const canvas = document.createElement('canvas');
@@ -13,8 +17,12 @@ it('detects lost, duplicated, unknown and changed-radiance orbit records', async
   document.body.append(canvas);
   const state = createTestState();
   state.setSettings({
+    randomSeed: 42,
     multiview: { enabled: false, reprojectionCapacityScale: 2 },
-    reprojection: { secondaryPlanes: true, secondaryDepthResolution: 8 },
+    reprojection: {
+      secondaryPlanes: true,
+      secondaryDepthResolution: 8,
+    },
     gBuffer: { samples: 1, layers: 2, policy: SampleRetention.KeepFirst },
     gi: { enabled: false, samplesPerBounce: 1 },
   });
@@ -46,14 +54,29 @@ it('detects lost, duplicated, unknown and changed-radiance orbit records', async
       (r) => r.label === 'Sample history 0'
     ) as GPUBuffer;
     const raw = new Uint32Array(await renderer.readBuffer('Sample history 0'));
-    const fields = Object.fromEntries(
-      layout.sampleArrays.map((a) => [a.name, a.offset / 4])
-    );
+    const sparseLayout = sparseHistoryLayoutFromHeader(raw)!;
+    const capacity = viewportSampleCapacity(state.store);
+    let first = -1,
+      second = -1;
+    for (let slot = 0; slot < layout.slots; slot += capacity) {
+      const at = sparseHistoryAddress(sparseLayout, raw, slot);
+      if (at >= 0 && raw[at + 8] !== 0) {
+        first = at;
+        second = sparseHistoryAddress(sparseLayout, raw, slot + 1);
+        break;
+      }
+    }
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(second).toBeGreaterThanOrEqual(0);
+    const baseline = await validator.check(1);
+    expect(baseline.finite).toBeGreaterThan(0);
+    expect(baseline.background).toBe(0);
+    const fields = { births: first + 8, radiance: first + 4, positions: first };
     const assertClean = async () => {
       expect(await validator!.check(1)).toEqual({
-        total: 128,
+        total: baseline.total,
         finite: expect.any(Number),
-        background: expect.any(Number),
+        background: 0,
         unknown: 0,
         duplicates: 0,
         changedRadiance: 0,
@@ -64,29 +87,24 @@ it('detects lost, duplicated, unknown and changed-radiance orbit records', async
       gpu.device.queue.writeBuffer(primary, at * 4, words);
     await assertClean();
     expect(raw[fields.births]).toBe(1);
-    expect(raw[fields.births + 1]).toBe(0);
+    expect(raw[second + 8]).toBe(0);
 
     put(fields.births, new Uint32Array([0]));
-    expect(await validator.check(1)).toMatchObject({ total: 127, missing: 1 });
+    expect(await validator.check(1)).toMatchObject({
+      total: baseline.total - 1,
+      missing: 1,
+    });
     put(fields.births, raw.slice(fields.births, fields.births + 1));
     await assertClean();
 
     // Clone one valid observation into an unused grace slot.
-    for (const field of layout.sampleArrays) {
-      const at = field.offset / 4,
-        words = field.stride / 4;
-      put(at + words, raw.slice(at, at + words));
-    }
+    put(second, raw.slice(first, first + 10));
     expect(await validator.check(1)).toMatchObject({
-      total: 129,
+      total: baseline.total + 1,
       duplicates: 1,
       missing: 0,
     });
-    for (const field of layout.sampleArrays) {
-      const at = field.offset / 4,
-        words = field.stride / 4;
-      put(at + words, raw.slice(at + words, at + 2 * words));
-    }
+    put(second, raw.slice(second, second + 10));
     await assertClean();
 
     put(fields.radiance, new Uint32Array([raw[fields.radiance] ^ 1]));

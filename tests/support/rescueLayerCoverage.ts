@@ -1,5 +1,9 @@
 import type { createRenderer } from '../../src/render';
 import { sampleHistoryLayout } from '../../src/shaders/sampleHistory';
+import {
+  sparseHistoryAddress,
+  sparseHistoryLayoutFromHeader,
+} from '../../src/sparseHistory';
 
 /** Opt-in readback, outside measured frames. Measures a hypothetical prefix of
  * storage layers against the same retained population and visibility results.
@@ -21,16 +25,11 @@ export async function rescueLayerCoverage(
   const secondary = new Uint32Array(
     await renderer.readBuffer('Secondary samples ' + (frame % 2))
   );
-  let secondarySlots = Math.floor(secondary.length / 10.03125);
-  while (
-    secondarySlots * 10 + Math.ceil(secondarySlots / 32) <
-    secondary.length
-  )
-    secondarySlots++;
-  if (secondarySlots * 10 + Math.ceil(secondarySlots / 32) !== secondary.length)
-    throw Error('Unexpected rescue layout');
+  const primaryLayout = sparseHistoryLayoutFromHeader(primary)!;
+  const secondaryLayout = sparseHistoryLayoutFromHeader(secondary)!;
+  const secondarySlots = secondaryLayout.cells * secondaryLayout.capacity;
   const scratch = new Uint32Array(
-    await renderer.readBuffer('Secondary gather and fallback scratch')
+    await renderer.readBuffer('Cell admission and presentation scratch')
   );
   const { device, resources } = renderer.debugGPU!;
   const geometry = [...resources].find(
@@ -84,10 +83,6 @@ export async function rescueLayerCoverage(
       }
     return false;
   };
-  const births =
-    layout.sampleArrays.find((a) => a.name === 'births')!.offset / 4;
-  const surfaces =
-    layout.sampleArrays.find((a) => a.name === 'surfaces')!.offset / 4;
   const retainedByLayer = Array(layers).fill(0) as number[];
   const visibleByPlaneLayer = Array.from(
     { length: 5 },
@@ -106,13 +101,15 @@ export async function rescueLayerCoverage(
       plane = 0,
       layer: number;
     if (source < layout.slots) {
-      birth = primary[births + source];
-      object = primary[surfaces + source * 2 + 1];
+      const at = sparseHistoryAddress(primaryLayout, primary, source);
+      birth = at < 0 ? 0 : primary[at + 8];
+      object = at < 0 ? 0 : primary[at + 7];
       layer = Math.floor(source / capacity / (width * height));
     } else {
       const slot = source - layout.slots;
-      birth = secondary[slot * 10 + 8];
-      object = secondary[slot * 10 + 7];
+      const at = sparseHistoryAddress(secondaryLayout, secondary, slot);
+      birth = at < 0 ? 0 : secondary[at + 8];
+      object = at < 0 ? 0 : secondary[at + 7];
       let cell = Math.floor(slot / capacity);
       for (const axis of [width, width, height, height]) {
         plane++;

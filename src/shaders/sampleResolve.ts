@@ -18,6 +18,12 @@ export default (
   ${sampleRetentionWGSL(viewportSampleCapacity(settings), settings.gBuffer.policy, settings.gBuffer.samples)}
 
   fn visibleSampleLayer(s: HistorySample, oldLayer: u32) -> u32 {
+    ${
+      secondary
+        ? `// Only current-frame primary misses participate in AA; none are retained.
+    if s.objectIdx==MISS_OBJECT{return select(0xffffffffu,0u,s.birth==counter+1u&&s.faceIdx==0u);}`
+        : ''
+    }
     // Static geometry and an unchanged camera cannot change visibility.
     ${multiview ? '' : `if frame.motion == 0u && s.birth <= counter && oldLayer < ${settings.gBuffer.layers}u { return oldLayer; }`}
     let background = s.objectIdx == MISS_OBJECT;
@@ -252,6 +258,15 @@ export default (
         }
         let s = HistorySample(position, face, contribution, object,
           counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,giTraceSunFlags)' : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
+        ${
+          secondary
+            ? `if !hit.hit{
+          // A primary miss may contribute to this frame's silhouette AA.
+          // Empty deeper peels produce neither observations nor cache records.
+          if layer==0u{rescueObserveFresh(idx,i,s);}continue;
+        }`
+            : ''
+        }
         ${multiview ? 'mvFresh(idx,s);' : ''}
         ${secondary ? 'rescueObserveFresh(idx,i,s);rescueRetainFresh(idx,&selected,&count,s);' : usesLegacyGI(settings) ? 'giRetainPrimary(&selected,&count,s);' : 'retainFreshSample(&selected, &count, s);'}
       }

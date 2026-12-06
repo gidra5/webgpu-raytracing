@@ -1169,3 +1169,121 @@ and initial power-state-dependent sweep), `.cache/cache-depth-steady/results.jso
 (repeated conditioned sweep). All cases report zero WebGPU validation errors;
 configured small-motion cases preserve radiance and have no duplicate/unknown
 records. These results do not establish performance for dense city geometry or GI.
+
+## Sparse deep-layer payloads (2026-12-06)
+
+The XY/rescue path now uses dense layer zero plus sparse deep buckets on all
+five planes. Allocation metadata is atomic; payloads and read-index lookups are
+plain loads/stores. Previous occupied cells receive workgroup-batched
+reservations, with lazy allocation for other destinations. Presentation reuses
+finished offer counters as occupied-layer masks, skipping gaps and terminating
+only when no deeper occupied bit remains. No presentation prepass is added.
+
+Reproduce the final probe with `benchmark:cache-depth`, `DEPTH_SIZES=512`,
+`DEPTH_LAYERS=8`, `DEPTH_FRAMES=8`, `DEPTH_WARM_MS=2000`,
+`DEPTH_MODE=configured`. Results and allocation breakdowns are in
+`.cache/cache-depth-sparse-final/results.json`.
+
+| Measure                                        |      Result |
+| ---------------------------------------------- | ----------: |
+| Total renderer allocations                     |  990.84 MiB |
+| Previous dense allocation for the same fixture | 1141.42 MiB |
+| Allocation reduction                           |       13.2% |
+| Stationary GPU passes, median                  |    12.25 ms |
+| Moving GPU passes, median                      |    33.95 ms |
+| Stationary frame wall time, median             |    21.45 ms |
+| Moving frame wall time, median                 |    51.00 ms |
+
+This is a short RTX 3070 diagnostic run on Chrome 158.0.8127.108, rather than a
+formal performance acceptance run. The older dense timing capture used more
+frames and Chrome 158.0.8127.107. Earlier captures in
+`.cache/cache-depth-sparse/` and `.cache/cache-depth-sparse-split/` were contended
+by a regular desktop Chrome GPU process and preceded the final bank-reservation
+and allocator batching fixes; do not use them as current performance results.
+
+The final probe retained exact radiance and provenance: zero duplicate, unknown,
+or changed-radiance records. Its initial population was 2,097,137 observations,
+including 419,765 finite points and 1,677,372 background directions. The small
+camera-motion sequence with fallback disabled ended at 2,081,120 observations;
+sparse storage does not eliminate the existing bounded-retention losses.
+
+At this measurement stage, geometry attachments, frame scratch, and worklists
+remained dense. Background directions still had a per-peel representation and
+largely populated deep XY buckets. The 40-byte sparse record also includes a
+priority word in every policy. These costs limited the total memory reduction
+despite sparse auxiliary payloads. Memory inspection separates allocation
+metadata, read indices, dense slots, and reserved deep slots.
+
+### Direct background presentation
+
+The XY/rescue path now retains only finite surfaces. Empty primary peels no
+longer create persistent background records or unassigned fallback entries.
+Presentation queries the environment directly behind native raster misses;
+current-frame primary misses may still participate in silhouette antialiasing.
+No directional-history buffer is allocated. Sky lookup does not launch surface
+lighting at rendering probability zero. Legacy single-view, GI, transport, and
+six-view backends retain their existing background behavior.
+
+The repeated 512×512/eight-layer probe is in
+`.cache/cache-depth-direct-background/results.json`, using the same command and
+Chrome version as the preceding sparse probe. Its initial population contains
+the same 419,765 finite observations, with zero background directions instead
+of 1,677,372. Total allocations fall from 990.84 to **750.67 MiB** (24.2%).
+The primary history pair falls from 349.29 to 109.13 MiB; the auxiliary pair
+remains at 109.13 MiB. Dense scratch, geometry attachments, worklists, and initial
+sparse reservations remain allocated.
+
+The small-motion sequence ends with 417,219 finite records, versus 417,216 in
+the preceding probe. It reports zero duplicate, unknown, changed-radiance, or
+WebGPU validation errors. Removing background history does not eliminate the
+remaining bounded-capacity/depth retention losses.
+
+This run was **contended**: another desktop GPU workload was active before
+launch (20% utilization, 6,159 MiB occupied). Current median GPU pass sums are
+5.24 ms stationary and 19.35 ms moving; median frame wall times are 12.70 and
+36.10 ms. These are diagnostic timings, not a controlled speedup comparison
+against the preceding uncontended run.
+
+## Separate cell groups and removal of unassigned fallback (2026-12-06)
+
+The rescue path now stores separate contiguous own, neighbor and grace groups,
+with independent counts packed into one word per cell. Capacities are absolute
+`gBuffer.samples`, `gBuffer.neighborSamples` and `gBuffer.graceSamples`; defaults
+are 1/1/1. Fresh observations can fill the two regular groups. Only inherited
+observations can use grace when their matching regular group is full. Points
+without an admissible cell are discarded. The fallback toggle, preservation/
+projection passes, two generic worklists, command buffer and unassigned bitsets
+are removed. Source/cell scratch required by admission and presentation remains.
+
+The 512×512/eight-layer allocation probes use `benchmark:cache-depth`,
+`DEPTH_FRAMES=4`, `DEPTH_WARM_MS=1000`, `DEPTH_MODE=configured`:
+
+| Quotas own/neighbor/grace                    | Total slots/cell | Renderer allocations |
+| -------------------------------------------- | ---------------: | -------------------: |
+| Previous shared two-slot layout              |                2 |           750.67 MiB |
+| 1/0/1 (`DEPTH_NEIGHBORS=0`, `DEPTH_GRACE=1`) |                2 |           673.66 MiB |
+| New default 1/1/1                            |                3 |           809.35 MiB |
+
+At equal total capacity, removing the worklists and bitsets saves **77.01 MiB**.
+The new default reserves an additional slot per cell and consequently allocates
+more than the old two-slot default. The complete source/cell scratch and initial
+sparse reservations still scale with configured capacity, not just live records.
+
+Artifacts: `.cache/cache-depth-separate-matched/results.json` and
+`.cache/cache-depth-separate-default/results.json`. They start with 419,561 and
+419,760 finite records and finish the small-motion sequence at 417,433 and
+418,737 respectively. Both report zero background records, duplicate/unknown
+records, radiance changes or GPU validation errors. The populations differ, so
+these are allocation comparisons, not equal-population quality/speed comparisons.
+Median GPU pass sums are 6.06/18.63 ms stationary/moving at two slots and
+6.44/22.32 ms at three. The machine had another GPU workload active before the
+probe (25% utilization, 1,560 MiB occupied); timings are contended diagnostics.
+
+Targeted regressions check the three group limits and packed ranges, prohibit
+fresh observations in grace, exercise zero neighbor/grace capacity, compare
+cached/inline presentation, and cover movement, backface visibility and sparse
+growth. The independent-owner comparison now freezes all three group counts and
+restores the destination after nested owner selection; its depth-range and quota
+checks pass. At footprint 2, the isolated-cube orbit preserves all 126 records.
+The room orbit attributes losses instead of relying on the removed archive;
+older full-population fallback retention claims no longer apply.

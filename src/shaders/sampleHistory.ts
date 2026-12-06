@@ -1,4 +1,8 @@
 import { SampleRetention } from '../store';
+import {
+  sparseSampleAccessors,
+  type SparseHistoryLayout,
+} from '../sparseHistory';
 
 export const LOGICAL_SAMPLE_BYTES = 48;
 export const STORED_SAMPLE_BYTES = 36;
@@ -218,7 +222,8 @@ export function sampleHistoryTypes(
   gi?: GIHistoryOptions,
   lens = false,
   readOnly = false,
-  reservoir = false
+  reservoir = false,
+  sparse?: SparseHistoryLayout
 ) {
   gi = transport ? undefined : gi;
   const word = readOnly ? 'u32' : 'atomic<u32>';
@@ -287,10 +292,12 @@ export function sampleHistoryTypes(
 
   struct SampleHistory {
     ${
-      transport
-        ? `samples:array<HistorySample,${pixels * capacity}>,
+      sparse
+        ? `allocation:array<${word},${sparse.lookup}>,values:array<u32>,`
+        : transport
+          ? `samples:array<HistorySample,${pixels * capacity}>,
     heads:array<${word},${pixels}>,links:array<u32,${pixels * capacity}>,`
-        : `
+          : `
     ${(() => {
       let end = 0;
       return sampleHistoryLayout(
@@ -369,8 +376,10 @@ export function sampleHistoryAccessors(
   lens: boolean,
   writable = true,
   reservoir = false,
-  multiview = false
+  multiview = false,
+  sparse?: SparseHistoryLayout
 ) {
+  if (sparse) return sparseSampleAccessors(sparse, writable);
   const ownership =
     gi && !transport
       ? /* wgsl */ `

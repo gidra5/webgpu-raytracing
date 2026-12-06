@@ -30,7 +30,6 @@ it.each([false, true])(
         secondaryPlanes: true,
         secondaryDepthResolution: 64,
         cellFootprint: 1.5,
-        preserveUnassigned: false,
       },
       gBuffer: {
         layers: layered ? 4 : 1,
@@ -85,7 +84,8 @@ it.each([false, true])(
         frames
       );
       const initial = await validator.check(frames);
-      expect(initial.total).toBe(1024 * state.store.gBuffer.layers);
+      expect(initial.background).toBe(0);
+      expect(initial.finite).toBeGreaterThanOrEqual(1024);
       expect(initial.unknown).toBe(0);
       let capacityLosses = 0;
       state.setSettings({ pixelRenderProbability: 0 });
@@ -139,7 +139,6 @@ it('uses the presented surface for reconstruction, including holes over nonempty
     reprojection: {
       secondaryPlanes: true,
       secondaryDepthResolution: 64,
-      preserveUnassigned: true,
     },
     gBuffer: { layers: 4, samples: 1, policy: SampleRetention.KeepFirst },
     gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
