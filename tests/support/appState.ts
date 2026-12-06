@@ -23,7 +23,6 @@ export const testSettings = {
   },
   multiview: {
     ...structuredClone(defaultSettings.multiview),
-    enabled: false,
     reprojectionCapacityScale: 1,
   },
   pixelRenderProbability: 1,

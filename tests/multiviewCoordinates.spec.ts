@@ -1,110 +1,90 @@
 import { expect, it } from 'vitest';
-import coordinates from '../src/shaders/multiviewCoordinates';
+import { viewBasisWGSL } from '../src/cacheViews';
 import { defaultMultiviewSettings } from '../src/multiview/types';
+import { resolveCache, type V3 } from '../src/multiview/projection';
 import {
-  resolveCache,
   ownerView,
   toView,
+  fromView,
   phi,
   inversePhi,
-  type V3,
-} from '../src/multiview/projection';
+} from './support/cacheCoordinates';
 
-it('agrees with native f32 GPU projection, seam ownership and logarithmic inversion', async () => {
+it('preserves exclusive view ownership and logarithmic coordinate round trips', () => {
+  const layout = resolveCache(
+    defaultMultiviewSettings(),
+    { fov: 1.7, fovOrientation: 0, projectionType: 2, near: 0.01, far: 1000 },
+    320,
+    180
+  );
+  for (const p of [
+    [1, 2, 3],
+    [-4, 2, -3],
+    [10, -5, 0.1],
+    [0, -2, 0.1],
+    [0, 0, -5],
+  ] as V3[]) {
+    const id = ownerView(p, layout.a, layout.b),
+      local = toView(p, id),
+      v = layout.views[id];
+    expect(local[2]).toBeGreaterThan(0);
+    const world = fromView(inversePhi(phi(local, v), v), id);
+    world.forEach((x, i) => expect(x).toBeCloseTo(p[i], 9));
+  }
+  expect(ownerView([1, 1, 1], 1, 1)).toBe(0);
+  expect(ownerView([1, 1, -1], 1, 1)).toBe(1);
+  expect(ownerView([2, 2, 1], 1, 1)).toBe(2);
+});
+
+it('agrees with the active GPU view basis and seam tie order', async () => {
   const adapter = await navigator.gpu.requestAdapter({
     powerPreference: 'high-performance',
   });
   expect(adapter).toBeTruthy();
   const device = await adapter!.requestDevice();
   device.pushErrorScope('validation');
-  const resources: GPUBuffer[] = [];
-  const buffer = (size: number, usage: number) => {
-    const b = device.createBuffer({ size, usage });
-    resources.push(b);
-    return b;
-  };
+  const points: V3[] = [
+    [1, 1, 1],
+    [-1, -1, -1],
+    [2, 2, 1],
+    [-2, 1, 0],
+    [0, 2, 1],
+    [0, -2, 1],
+    [0.5, 0.25, 4],
+  ];
+  const input = new Float32Array(points.flatMap((p) => [...p, 0]));
+  const storage = device.createBuffer({
+    size: input.byteLength,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(storage, 0, input);
+  const output = device.createBuffer({
+    size: input.byteLength,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+  });
+  const read = device.createBuffer({
+    size: input.byteLength,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
   try {
-    const layout = resolveCache(
-      defaultMultiviewSettings(),
-      { fov: 1.7, fovOrientation: 0, projectionType: 2, near: 0.01, far: 1000 },
-      320,
-      180,
-      1
-    );
-    const cfg = new Float32Array(160);
-    cfg.set([layout.a, layout.b, layout.near, layout.far], 44);
-    for (const v of layout.views)
-      cfg.set(
-        [
-          v.halfU,
-          v.halfV,
-          v.near,
-          v.far,
-          v.b,
-          v.logRange,
-          v.scale,
-          0,
-          v.axes.u,
-          v.axes.v,
-          v.axes.w,
-          0,
-          0,
-          0,
-          0,
-          0,
-        ],
-        64 + v.id * 16
-      );
-    const count = 1024,
-      input = new Float32Array(count * 4);
-    for (let i = 0; i < count; i++)
-      input.set(
-        [
-          Math.sin(i * 7.3 + 0.1) * 100,
-          Math.sin(i * 9.1 + 0.3) * 100,
-          Math.sin(i * 3.7 + 0.7) * 100,
-          0,
-        ],
-        i * 4
-      );
-    input.set([layout.a, layout.b, 1, 0], 0);
-    const params = buffer(
-        cfg.byteLength,
-        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-      ),
-      points = buffer(
-        input.byteLength,
-        GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-      ),
-      output = buffer(
-        count * 32,
-        GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-      ),
-      readback = buffer(
-        count * 32,
-        GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
-      );
-    device.queue.writeBuffer(params, 0, cfg);
-    device.queue.writeBuffer(points, 0, input);
-    const code = `struct MVParameters {c:array<vec4u,16>,views:array<vec4f,24>}
-      @group(0) @binding(0) var<uniform> mvParameters:MVParameters;
-      @group(0) @binding(1) var<storage,read> points:array<vec4f>;
-      @group(0) @binding(2) var<storage,read_write> output:array<vec4f>;
-      const viewMatrix=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));const viewInvMatrix=viewMatrix;
-      ${coordinates}
-      @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){if id.x>=${count}u{return;}
-      let point=points[id.x].xyz;let owner=mvViewOwner(point);let p=mvView(point,owner);let q=vec3f(p.xy/p.z,mvDepth(p.z,owner));let z=mvDepthInverse(q.z,owner);
-      output[id.x*2u]=vec4f(q,f32(owner));let cell=mvCell(q,vec4u(owner,0,0,32),vec4u(32,1,0,0));output[id.x*2u+1u]=vec4f(mvFromView(vec3f(q.xy*z,z),owner),f32(cell.x+cell.y*32));}`;
+    const module = device.createShaderModule({
+      code:
+        viewBasisWGSL +
+        `
+   @group(0) @binding(0) var<storage,read> input:array<vec4f>;
+   @group(0) @binding(1) var<storage,read_write> output:array<vec4f>;
+   @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) i:vec3u){
+    let p=input[i.x].xyz;let owner=cacheViewOwner(p,vec2f(1));let local=cacheViewPoint(p,owner);
+    output[i.x]=vec4f(cacheFromView(local,owner),f32(owner));
+   }`,
+    });
     const pipeline = device.createComputePipeline({
       layout: 'auto',
-      compute: {
-        module: device.createShaderModule({ code }),
-        entryPoint: 'main',
-      },
+      compute: { module, entryPoint: 'main' },
     });
     const group = device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
-      entries: [params, points, output].map((buffer, binding) => ({
+      entries: [storage, output].map((buffer, binding) => ({
         binding,
         resource: { buffer },
       })),
@@ -113,32 +93,22 @@ it('agrees with native f32 GPU projection, seam ownership and logarithmic invers
       pass = encoder.beginComputePass();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, group);
-    pass.dispatchWorkgroups(count / 64);
+    pass.dispatchWorkgroups(points.length);
     pass.end();
-    encoder.copyBufferToBuffer(output, 0, readback, 0, count * 32);
+    encoder.copyBufferToBuffer(output, 0, read, 0, input.byteLength);
     device.queue.submit([encoder.finish()]);
-    await readback.mapAsync(GPUMapMode.READ);
-    const result = new Float32Array(readback.getMappedRange());
-    expect(result[7]).toBe(1023);
-    for (let i = 0; i < count; i++) {
-      const p = Array.from(input.subarray(i * 4, i * 4 + 3)) as unknown as V3;
-      const owner = ownerView(p, Math.fround(layout.a), Math.fround(layout.b));
-      expect(result[i * 8 + 3]).toBe(owner);
-      const q = phi(toView(p, owner), layout.views[owner]);
-      q.forEach((v, k) =>
-        expect(Math.abs(result[i * 8 + k] - v)).toBeLessThan(2e-6)
-      );
-      p.forEach((v, k) =>
-        expect(Math.abs(result[i * 8 + 4 + k] - v)).toBeLessThan(0.001)
-      );
-      expect(inversePhi(q, layout.views[owner]).every(Number.isFinite)).toBe(
-        true
-      );
-    }
-    readback.unmap();
+    await read.mapAsync(GPUMapMode.READ);
+    const data = new Float32Array(read.getMappedRange());
+    points.forEach((p, i) => {
+      expect(Array.from(data.subarray(i * 4, i * 4 + 3))).toEqual(p);
+      expect(data[i * 4 + 3]).toBe(ownerView(p, 1, 1));
+    });
+    read.unmap();
     expect(await device.popErrorScope()).toBeNull();
   } finally {
-    for (const b of resources) b.destroy();
+    storage.destroy();
+    output.destroy();
+    read.destroy();
     device.destroy();
   }
 });

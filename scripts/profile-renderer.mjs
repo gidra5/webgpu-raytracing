@@ -35,19 +35,17 @@ for (const key of [
     throw Error('Invalid ' + key);
 }
 if (options.probability > 1) throw Error('Probability must be at most 1');
-if (!Number.isInteger(options.grace) || options.grace < 1 || options.grace > 64)
-  throw Error('Grace must be an integer from 1 to 64');
+if (!Number.isInteger(options.grace) || options.grace < 0 || options.grace > 64)
+  throw Error('Grace sample quota must be an integer from 0 to 64');
 const directory = process.env.PROFILE_OUTPUT ?? '.cache/renderer-profile';
 const selected = (process.env.PROFILE_CASES ?? '').split(',').filter(Boolean);
 const cases = [
   { name: 'single', enabled: false },
   { name: 'forward-five', enabled: true, forwardOnly: true },
   { name: 'six-cell', enabled: true },
-  { name: 'six-ray', enabled: true, selection: 1 },
   { name: 'six-keep', enabled: true, policy: 2 },
   { name: 'six-frozen', enabled: true, frozen: true },
   { name: 'single-gi', enabled: false, gi: true },
-  { name: 'six-gi', enabled: true, gi: true },
 ].filter((c) => !selected.length || selected.includes(c.name));
 if (!cases.length) throw Error('No matching PROFILE_CASES');
 await mkdir(directory, { recursive: true });
@@ -319,6 +317,7 @@ try {
           readback.unmap();
         }
       }
+      if (options.statistics) await t.renderer.cacheSnapshot();
       const mv = t.state.runtime.multiview;
       return {
         wallMs,
@@ -326,12 +325,7 @@ try {
         counters,
         stages,
         cache: {
-          retained: mv.retained,
-          geometryRays: mv.geometryRays,
-          capacityDropped: mv.capacityDropped,
-          separationDropped: mv.separationDropped,
-          outside: mv.outside,
-          invalid: mv.invalid,
+          retained: options.statistics ? mv.retained : null,
           bytes: mv.bytes,
         },
       };
@@ -356,6 +350,7 @@ try {
           sampling: { method: options.method },
           gBuffer: {
             samples: options.samples,
+            graceSamples: options.grace,
             layers: 2,
             policy: variant.policy ?? 0,
           },
@@ -370,11 +365,12 @@ try {
             layerProbability: 1,
             paused: false,
           },
+          reprojection: {
+            secondaryViews: !!variant.enabled && !variant.forwardOnly,
+            secondaryPlanes: !!variant.enabled,
+          },
           multiview: {
             ...defaults,
-            reprojectionCapacityScale: options.grace,
-            enabled: variant.enabled,
-            selection: variant.selection ?? 0,
             views: defaults.views.map((v, i) => ({
               ...v,
               enabled: variant.forwardOnly ? i === 0 : true,

@@ -3,7 +3,6 @@ import {
   sparseSampleAccessors,
   type SparseHistoryLayout,
 } from '../sparseHistory';
-
 export const LOGICAL_SAMPLE_BYTES = 48;
 export const STORED_SAMPLE_BYTES = 36;
 export const TRANSPORT_BYTES = 272;
@@ -15,7 +14,9 @@ export enum GISampleFlags {
   SunVisibilityKnown = 2,
   SunVisible = 4,
 }
-export type GIHistoryOptions = { cacheSize: number };
+export type GIHistoryOptions = {
+  cacheSize: number;
+};
 const sampleColumns = (gi: boolean, lens: boolean, reservoir: boolean) => [
   { name: 'births', stride: 4, type: 'u32', align: 4 },
   ...(reservoir
@@ -29,7 +30,6 @@ const sampleColumns = (gi: boolean, lens: boolean, reservoir: boolean) => [
 ];
 export const guideTileCount = (width: number, height: number, layers: number) =>
   Math.ceil(width / 8) * Math.ceil(height / 8) * layers;
-
 /** Ordinary history is columnar; experimental transport retains its rich records. */
 export function sampleHistoryLayout(
   pixels: number,
@@ -117,7 +117,6 @@ export function sampleHistoryLayout(
     giMetricsOffset,
   };
 }
-
 /** Preserve columnar viewport records when only its grace reservation changes.
  * Each dispatch owns one old/new slot pair; no CPU payload readback is needed.
  */
@@ -140,7 +139,7 @@ export function copyHistoryCapacity(
     .join('\n');
   const module = device.createShaderModule({
     label: 'Resize primary history grace',
-    code: /*wgsl*/ `
+    code: `
     @group(0) @binding(0) var<storage,read> oldHistory:array<u32>;
     @group(0) @binding(1) var<storage,read_write> newHistory:array<u32>;
     @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
@@ -172,7 +171,6 @@ export function copyHistoryCapacity(
     pass.end();
   });
 }
-
 /** Validate the complete history layout against the actual device limits. */
 export function validateSampleHistoryAllocation(
   width: number,
@@ -213,7 +211,6 @@ export function validateSampleHistoryAllocation(
   const totalBytes = 2 * (layout.bytes + pixels * 16);
   return { ...layout, totalBytes };
 }
-
 export function sampleHistoryTypes(
   pixels: number,
   capacity: number,
@@ -368,7 +365,6 @@ export function sampleHistoryTypes(
   }
   `;
 }
-
 /** Register-local records stay convenient; storage reads touch separate columns. */
 export function sampleHistoryAccessors(
   transport: boolean,
@@ -376,7 +372,6 @@ export function sampleHistoryAccessors(
   lens: boolean,
   writable = true,
   reservoir = false,
-  multiview = false,
   sparse?: SparseHistoryLayout
 ) {
   if (sparse) return sparseSampleAccessors(sparse, writable);
@@ -385,13 +380,13 @@ export function sampleHistoryAccessors(
       ? /* wgsl */ `
     ${writable ? 'var<private> giNodesReady:bool=false;' : ''}
     fn currentNodeSlot(slot:u32)->u32 {
-      ${multiview ? 'if mvArchived(slot){return mvCurrentOwner(slot);}' : ''}
+
       ${writable ? 'if !giNodesReady{return slot;}' : ''}
       let owner=currentHistory.states[slot].owner;
       return select(slot,owner-1u,owner>0u);
     }
     fn previousNodeSlot(slot:u32)->u32 {
-      ${multiview ? 'if mvArchived(slot){return slot;}' : ''}
+
       let owner=previousHistory.states[slot].owner;
       return select(slot,owner-1u,owner>0u);
     }
@@ -403,16 +398,16 @@ export function sampleHistoryAccessors(
       if (transport)
         return `fn load${name}Sample(slot:u32)->HistorySample{return ${history}.samples[slot];}`;
       return /* wgsl */ `
-    fn ${name.toLowerCase()}SampleBirth(slot:u32)->u32{${multiview ? 'if mvArchived(slot){return mvLoad(slot&MV_MASK).birth;}' : ''}return ${history}.births[slot];}
+    fn ${name.toLowerCase()}SampleBirth(slot:u32)->u32{return ${history}.births[slot];}
     fn loadRaw${name}Radiance(slot:u32)->vec3f {
-      ${multiview ? `if mvArchived(slot){return ${name === 'Current' ? 'mvCurrentSample(slot)' : 'mvLoad(slot&MV_MASK)'}.contribution;}` : ''}
+
       let p=${history}.radiance[slot];return vec3f(p.x,p.y,p.z);
     }
     fn load${name}Radiance(slot:u32)->vec3f {
       return loadRaw${name}Radiance(${gi ? `${name.toLowerCase()}NodeSlot(slot)` : 'slot'});
     }
     fn load${name}Geometry(slot:u32)->HistorySample {
-      ${multiview ? 'if mvArchived(slot){return mvLoad(slot&MV_MASK);}' : ''}
+
       var s:HistorySample;let surface=${history}.surfaces[slot];
       let p=${history}.positions[slot];s.position=vec3f(p.x,p.y,p.z);
       s.birth=${history}.births[slot];${reservoir ? `s.priority=${history}.priorities[slot];` : ''}s.faceIdx=surface.x;
@@ -422,7 +417,7 @@ export function sampleHistoryAccessors(
       return s;
     }
     fn load${name}Sample(slot:u32)->HistorySample {
-      ${multiview ? `if mvArchived(slot){return ${name === 'Current' ? 'mvCurrentSample(slot)' : 'mvLoad(slot&MV_MASK)'};}` : ''}
+
       var s=load${name}Geometry(slot);s.contribution=load${name}Radiance(slot);
       ${gi ? `let node=${name.toLowerCase()}NodeSlot(slot);s.gi=${history}.states[node];s.gi.flags=${history}.states[slot].flags;` : ''}
       return s;
@@ -457,7 +452,7 @@ export function sampleHistoryAccessors(
       ? `fn storeCurrentSample(slot:u32,s:HistorySample){currentHistory.samples[slot]=s;}`
       : /* wgsl */ `
     fn storeCurrentSample(slot:u32,s:HistorySample) {
-      ${multiview ? 'mvMark(slot,s);' : ''}
+
       currentHistory.births[slot]=s.birth;
       ${reservoir ? 'currentHistory.priorities[slot]=s.priority;' : ''}
       let object=select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==MISS_OBJECT);
@@ -473,7 +468,6 @@ export function sampleHistoryAccessors(
   `)
   );
 }
-
 /** Readback is explicit diagnostics only. Expand columns to the logical ABI on CPU. */
 export function unpackHistoryReadback(
   data: ArrayBuffer,
@@ -495,7 +489,13 @@ export function unpackHistoryReadback(
       offset += capacity * field.stride;
       return result;
     })
-  ) as Record<string, { offset: number; stride: number }>;
+  ) as Record<
+    string,
+    {
+      offset: number;
+      stride: number;
+    }
+  >;
   for (let i = 0; i < capacity; i++) {
     const out = (i * layout.logicalSampleBytes) / 4;
     const copy = (name: string, target: number, count: number) => {
@@ -518,7 +518,6 @@ export function unpackHistoryReadback(
   }
   return output;
 }
-
 export function sampleOrderWGSL(policy: SampleRetention, transport = false) {
   return /* wgsl */ `
   // Stable random priorities make selection independent of atomic list order.

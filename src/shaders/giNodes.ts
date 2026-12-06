@@ -1,14 +1,8 @@
 import type { RendererSettings } from '../store';
-import { multiviewActive } from '../multiview/resources';
-
 /** Exact oriented-surface keys select one owner among the frame's camera references.
  * Previous-frame geometry stays immutable until every retained node is remapped.
  */
-export default (
-  settings: RendererSettings,
-  neighbors: boolean,
-  multiview = multiviewActive(settings)
-) => {
+export default (settings: RendererSettings, neighbors: boolean) => {
   const stride = Math.max(1, settings.gi.cacheSize);
   return /* wgsl */ `
   const GI_HASH_SIZE=HISTORY_PIXELS*SAMPLE_CAPACITY*2u+1u;
@@ -34,18 +28,14 @@ export default (
     }return 0xffffffffu;
   }
   fn giFindPrevious(s:HistorySample)->u32 {
-    ${
-      multiview
-        ? 'let archived=mvFind(s,false);return select(0xffffffffu,archived|MV_FLAG,archived!=MV_NONE);'
-        : `
+
     if frame.counter==0u{return 0xffffffffu;}
     var cell=giPointHash(s)%GI_HASH_SIZE;
     for(var probe=0u;probe<GI_HASH_SIZE;probe++) {
       let entry=atomicLoad(&previousHistory.nodeHash[cell]);if entry==0u{return 0xffffffffu;}
       if giSamePoint(s,loadPreviousGeometry(entry-1u)){return entry-1u;}
       cell=(cell+1u)%GI_HASH_SIZE;
-    }return 0xffffffffu;`
-    }
+    }return 0xffffffffu;
   }
   fn giInvocationSlot(id:vec3u)->u32 {
     let pixel=id.xy+frame.offset;if any(pixel>=viewport){return 0xffffffffu;}
@@ -78,10 +68,10 @@ export default (
     if previous!=0xffffffffu {
       if slot==owner {
         storeCurrentRadiance(owner,loadPreviousRadiance(previous));
-        let old=${multiview ? 'mvState(previous&MV_MASK)' : 'previousHistory.states[previousNodeSlot(previous)]'};
+        let old=previousHistory.states[previousNodeSlot(previous)];
         currentHistory.states[owner].updates=old.updates;
         currentHistory.states[owner].lastUpdate=old.lastUpdate;
-        ${neighbors && !multiview ? `previousHistory.giRemap[previous]=owner+1u;` : ''}
+        ${neighbors ? `previousHistory.giRemap[previous]=owner+1u;` : ''}
       }
     }else{
       // Initial finite-depth seeds initialize a new node only. Feeding them
@@ -98,7 +88,7 @@ export default (
     if slot==owner {
       for(var n=0u;n<${stride}u;n++) {
         var entry=GINeighbor(0u,0u);
-        if previous!=0xffffffffu${multiview ? '' : '&&frame.inheritNeighbors!=0u'}{entry=${multiview ? 'mvNeighbor(previous,n)' : `previousHistory.giNeighbors[previous*${stride}u+n]`};}
+        if previous!=0xffffffffu&&frame.inheritNeighbors!=0u{entry=previousHistory.giNeighbors[previous*${stride}u+n];}
         currentHistory.giNeighbors[owner*${stride}u+n]=entry;
       }
     }`

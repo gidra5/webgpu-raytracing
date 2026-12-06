@@ -4,7 +4,7 @@ Each pixel in each depth layer retains individual path samples instead of carryi
 
 **Secondary views** is a separate toggle under **Render → Reprojection**. It extends the GPU rescue cache to the enabled Back, Right, Left, Up and Down directions. **Secondary rescue planes** independently adds XZ±/YZ± planes to each enabled direction; with that toggle off, the additional directions use XY only. Secondary directions preserve viewport observations and launch no independent lighting paths.
 
-For this GPU path, **Multiview cache** configures enabled directions, base axis resolutions and a single layer count per additional view. Forward keeps the viewport resolution, camera peels and secondary depth resolution. All directions share the own/neighbor/grace quotas. Per-plane customization, deep resolution/capacity scaling and selection modes belong to the older multiview backend and are hidden for this path. The GPU view extension currently requires diffuse, perspective, pinhole rendering with GI and transport disabled.
+For this GPU path, **Multiview cache** configures enabled directions, base axis resolutions and a single layer count per additional view. Forward keeps the viewport resolution, camera peels and secondary depth resolution. All directions share the own/neighbor/grace quotas. The former CPU multiview backend, per-plane customization, deep scaling and selection modes have been removed. The GPU view extension currently requires diffuse, perspective, pinhole rendering with GI and transport disabled.
 
 This document describes the default renderer with GI accumulation and sample movement disabled. Optional [GI accumulation](gi-accumulation.md) adds a separate 16-byte state column and separates primary reconstruction samples from secondary GI nodes. The separate [sample transport experiment](sample-transport.md) uses 320-byte records and integration measures. Insertion policy and refinement are separate in both modes.
 
@@ -80,7 +80,7 @@ Keeping positions does not by itself provide an unbiased estimator across arbitr
 
 `gBuffer.samples` accepts integer capacities from 1 to 64. `gBuffer.layers` remains the geometric depth-layer count. `gBuffer.policy` selects `SampleRetention.ReplaceOldest`, `UniformReservoir`, or `KeepFirst`. `reprojection.enabled` controls cross-view reuse. The old buffered-frame count and color-filter/correction controls were removed; two buffer ownership slots are fixed, and there is no averaged geometry to correct. The older filter's regression reference remains in test support.
 
-The legacy single-view buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace`. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. The rescue path instead uses the sparse 40-byte records and three quotas described below. GI/transport retain their existing viewport workset layouts; the separate multiview cache owns its own grace storage. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
+The legacy single-view buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace`. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. The rescue path instead uses the sparse 40-byte records and three quotas described below. GI/transport retain their existing viewport workset layouts. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
 
 `renderer.inspectSamples(x, y, layer)` returns original records, normalization-weight sum, reconstructed mean, and luminance sample variance for one history pixel. Coordinates use the renderer's bottom-left film convention; image captures have top-left row order. Readback is explicit and is not part of ordinary rendering. Capture JSON now includes a center-pixel `retainedSampleProbe` alongside settings/camera/timings.
 
@@ -98,8 +98,7 @@ occupied or predicted occupied cells instead of every deep grid cell.
 Positions, radiance, and read-index lookups use ordinary loads,
 with atomics confined to allocation metadata. Capacity is still
 `N + N_neighbors + N_grace` per occupied bucket, and the ordinary retention policies are unchanged.
-The legacy single-view, GI, transport, and separate six-view paths retain their
-existing formats.
+Ordinary single-view, GI and transport histories retain their existing formats.
 
 Sparse records currently use the auxiliary cache's 40-byte format on all five
 planes, including an explicit priority word. Each bank reserves an initial
@@ -137,7 +136,7 @@ An unsampled opaque surface still blocks the sky and remains empty at rendering
 probability zero. Plain/disabled backgrounds retain their existing black camera
 background. Environment lighting reached by traced surface paths is unchanged.
 No separate directional-history buffer is allocated. The legacy single-view,
-GI, transport, and six-view paths keep their existing background behavior.
+GI and transport paths keep their existing background behavior.
 
 Presentation records occupied-layer bits for every grid coordinate, reusing
 finished offer counters during its existing classification pass. All five
@@ -149,8 +148,7 @@ layers, without an arbitrary depth cutoff.
 
 Enable **Render → Reprojection → Secondary rescue planes** to supplement the
 ordinary primary history with XZ± and YZ± stores. This focused path currently
-supports diffuse perspective rendering without GI or lens blur, with the separate
-multiview cache disabled. It can be toggled for comparison with the original renderer.
+supports diffuse perspective rendering without GI or lens blur. It can be toggled for comparison with the original renderer.
 The primary camera-ray peels remain in place. A shared backward gather handles
 the primary and all four auxiliary planes, across every cache layer.
 
@@ -206,8 +204,7 @@ Presentation skips own observations in neighboring current XY cells and neighbor
 observations in the target XY cell; grace and auxiliary planes retain exact
 projection and visibility checks.
 
-`multiview.reprojectionCapacityScale` remains the separate legacy/six-view
-capacity control; it no longer sizes rescue buckets. The three rescue quota
+`multiview.reprojectionCapacityScale` controls only ordinary single-view history without rescue cells; it does not size rescue buckets. The three rescue quota
 controls are under **Render → Reprojection → Viewport observations and sample
 retention**. Quota edits recreate resources and reset history.
 

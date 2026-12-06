@@ -22,7 +22,6 @@ it.each([false, true])(
       randomSeed: 42,
       camera: { jitterStrength: layered ? 1 : 0, near: 0.01, far: 50 },
       multiview: {
-        enabled: false,
         reprojectionCapacityScale: layered ? 2 : 4,
         linearRange: 1,
       },
@@ -135,7 +134,7 @@ it('uses the presented surface for reconstruction, including holes over nonempty
   const state = createTestState();
   state.setSettings({
     randomSeed: 42,
-    multiview: { enabled: false, reprojectionCapacityScale: 2 },
+    multiview: { reprojectionCapacityScale: 2 },
     reprojection: {
       secondaryPlanes: true,
       secondaryDepthResolution: 64,

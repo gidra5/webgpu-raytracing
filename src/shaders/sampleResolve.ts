@@ -11,7 +11,6 @@ import { SamplingPass, SampleDimension } from '../sampling/types';
 /** Backward gather of immutable records, followed by sampling/reconstruction. */
 export default (
   settings: RendererSettings,
-  multiview = false,
   secondary = false,
   raster = false
 ) => /* wgsl */ `
@@ -25,7 +24,7 @@ export default (
         : ''
     }
     // Static geometry and an unchanged camera cannot change visibility.
-    ${multiview ? '' : `if frame.motion == 0u && s.birth <= counter && oldLayer < ${settings.gBuffer.layers}u { return oldLayer; }`}
+    if frame.motion == 0u && s.birth <= counter && oldLayer < ${settings.gBuffer.layers}u { return oldLayer; }
     let background = s.objectIdx == MISS_OBJECT;
     let lens=${settings.camera.circleOfConfusion > 0 ? `s.lens*${settings.camera.circleOfConfusion}` : 'vec2f(0)'};
     var origin = (viewMatrix * vec4f(lens+jitter / viewportf, 0, 1)).xyz;
@@ -50,7 +49,7 @@ export default (
     for (var l = 0u; l < ${settings.gBuffer.layers}u; l++) {
       let hit = primaryScene(ray, interval);
       if !hit.hit {
-        ${multiview ? 'if background && l <= oldLayer { return oldLayer; }' : 'if background && l <= s.faceIdx { return s.faceIdx; }'}
+        if background && l <= s.faceIdx { return s.faceIdx; }
         return 0xffffffffu;
       }
       if !background && hit.objectIdx == s.objectIdx && hit.faceIdx == s.faceIdx {
@@ -139,16 +138,14 @@ export default (
     let idx = pixel.x + pixel.y * viewport.x + layer * viewport.x * viewport.y;
     var selected: array<HistorySample, ${viewportSampleCapacity(settings)}>;
     var count = 0u;
-    ${multiview ? 'var cacheFull=false;' : ''}
+
     rng_state = seed + idx;
     ${usesLegacyGI(settings) ? 'var visibleHistory=0u;' : ''}
 
     ${
       secondary
         ? 'rescueLoadPrimary(idx,&selected,&count);'
-        : multiview
-          ? `cacheFull=mvGatherPrimary(pixel,layer,&selected,&count);${usesLegacyGI(settings) ? 'visibleHistory=count;' : ''}`
-          : `    // Static buckets retain their own records without projection or visibility work.
+        : `    // Static buckets retain their own records without projection or visibility work.
     if counter > 0u {
       if frame.motion==0u {
         for(var i=0u;i<SAMPLE_CAPACITY;i++) {
@@ -240,7 +237,7 @@ export default (
     if pixelRenders(pixel)&&!${settings.reprojection.debug} ${usesLegacyGI(settings) ? '&& (giParameters.paused==0u||counter==0u||frame.motion!=0u)' : ''} {
       for (var i = 0u; i < ${settings.gi.samplesPerBounce}u; i++) {
         ${usesLegacyGI(settings) && settings.camera.jitterStrength === 0 && settings.camera.circleOfConfusion === 0 ? 'if counter>0u&&frame.motion==0u&&giHasPrimary(&selected,count){break;}' : ''}
-        ${settings.gBuffer.policy === SampleRetention.KeepFirst ? (multiview ? 'if cacheFull{break;}' : `${secondary ? `if rescueCoreSelected(idx,&selected,count)>=${settings.gBuffer.samples}u` : `if count >= ${settings.gBuffer.samples}u`} ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }`) : ''}
+        ${settings.gBuffer.policy === SampleRetention.KeepFirst ? `${secondary ? `if rescueCoreSelected(idx,&selected,count)>=${settings.gBuffer.samples}u` : `if count >= ${settings.gBuffer.samples}u`} ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }` : ''}
         beginSampling(pixel,layer,${SamplingPass.Camera}u,i);
         let film = vec2f(pixel) + vec2f(0.5) + (sample2D(${SampleDimension.Film}u) - 0.5) * ${settings.camera.jitterStrength};
         let ray = cameraRay(film, viewMatrix);
@@ -267,7 +264,7 @@ export default (
         }`
             : ''
         }
-        ${multiview ? 'mvFresh(idx,s);' : ''}
+
         ${secondary ? 'rescueObserveFresh(idx,i,s);rescueRetainFresh(idx,&selected,&count,s);' : usesLegacyGI(settings) ? 'giRetainPrimary(&selected,&count,s);' : 'retainFreshSample(&selected, &count, s);'}
       }
     }

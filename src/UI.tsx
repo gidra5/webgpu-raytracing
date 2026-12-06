@@ -29,7 +29,7 @@ import type { SceneCamera } from './scene/gltf';
 import './ui.css';
 import MemoryReport from './MemoryReport';
 import { MultiviewSettingsPanel, MultiviewPreview } from './MultiviewSettings';
-import type { CacheSnapshot } from './multiview/cache';
+import type { CacheSnapshot } from './multiview/inspection';
 import { samplingNotices } from './sampling/notices';
 import { secondaryCacheActive } from './secondaryCache';
 import { sampleHistoryLayout, guideTileCount } from './shaders/sampleHistory';

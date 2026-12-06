@@ -6,7 +6,6 @@ import {
 import giMath, { giAtomicWGSL } from './giMath';
 import giNodes from './giNodes';
 import { SamplingPass } from '../sampling/types';
-import { multiviewActive } from '../multiview/resources';
 export const GI_WORKGROUP_SIZE = 8;
 export const GI_MAX_WALK = 16;
 export const usesGINeighbors = (settings: RendererSettings) =>
@@ -63,10 +62,7 @@ export const GI_STAGES = [
   },
 ] as const;
 /** Original-path GI, with progressive cached gathering or independent path references. */
-export default (
-  settings: RendererSettings,
-  multiview = multiviewActive(settings)
-) => {
+export default (settings: RendererSettings) => {
   const cache = settings.gi.cacheSize,
     stride = Math.max(1, cache),
     neighbors = usesGINeighbors(settings),
@@ -92,7 +88,7 @@ export default (
     return GIRecordSurface(hit,ray,surface,normal,s.gi.flags,s.position);
   }
   fn giValid(slot:u32)->bool {
-    ${multiview ? 'if mvArchived(slot){let s=mvCurrentSample(slot);return s.birth!=0u&&s.objectIdx!=MISS_OBJECT&&all(abs(s.contribution)<vec3f(3.402823e38))&&((s.gi.flags&GI_SECONDARY)==0u||s.gi.lastUpdate!=0u);}' : ''}
+
     if slot>=HISTORY_PIXELS*SAMPLE_CAPACITY{return false;}
     if currentSampleBirth(slot)==0u||currentHistory.surfaces[slot].y==0xffffffffu{return false;}
     let state=currentHistory.states[currentNodeSlot(slot)];
@@ -165,7 +161,7 @@ export default (
         let offset=slot*${stride}u+k;var entry=currentHistory.giNeighbors[offset];
         if entry.valid==0u{continue;}
         let old=entry.slot;
-        ${multiview ? 'if mvArchived(old){if (old&MV_MASK)<mvParameters.c[0].x{entry.slot=mvCurrentOwner(old);}else{entry.valid=0u;}currentHistory.giNeighbors[offset]=entry;continue;}' : ''}
+
         if old>=HISTORY_PIXELS*SAMPLE_CAPACITY{entry.valid=0u;currentHistory.giNeighbors[offset]=entry;continue;}
         let mapped=previousHistory.giRemap[old];
         if mapped==0u{entry.valid=0u;}
@@ -175,7 +171,7 @@ export default (
     }
   }
   ${giAtomicWGSL}
-  ${giNodes(settings, neighbors, multiview)}
+  ${giNodes(settings, neighbors)}
   fn giAdmissionFull(bucket:u32)->bool {
     ${
       settings.gBuffer.policy === SampleRetention.KeepFirst
@@ -188,19 +184,7 @@ export default (
   }
   fn giQueue(s0:HistorySample,radiance:vec3f) {
     if s0.objectIdx==MISS_OBJECT || !all(abs(radiance)<vec3f(3.402823e38)){return;}
-    ${
-      multiview
-        ? `
-    let archived=mvFind(s0,false);
-    if giNodesReady {
-      var node=giFindCurrent(s0);if node==MV_NONE&&archived!=MV_NONE{node=archived|MV_FLAG;}
-      if node!=MV_NONE{if giParameters.paused==0u{let old=loadCurrentSample(node);giPublishSelected(node,giAlpha(old.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(radiance-old.contribution));}return;}
-    }else if archived!=MV_NONE{return;}
-    var s=s0;s.birth=counter+1u;s.contribution=radiance;s.weight=1.0;
-    s.priority=${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'};
-    s.gi=GIState(0u,counter+1u,0u,s0.gi.flags|GI_SECONDARY);mvObserve(s);return;
-    `
-        : `
+
     let projected=projectHistorySample(s0);
     if projected.z<=0.0||any(projected.xy<vec2f(0))||any(projected.xy>=viewportf){return;}
     let pixel=vec2u(projected.xy);let pixelIndex=pixel.x+pixel.y*viewport.x;
@@ -227,8 +211,7 @@ export default (
       s.contribution=radiance;s.weight=1.0;s.gi=GIState(0u,0u,0u,s0.gi.flags|GI_SECONDARY);
       currentHistory.giCandidates[bucket].sample=packCandidate(s);
     }
-    `
-    }
+
   }
   fn giVisible(first:u32,second:u32)->bool {
     if currentNodeSlot(first)==currentNodeSlot(second)||!giValid(second){return false;}
@@ -241,20 +224,20 @@ export default (
     return !sceneAnyHit(Ray(origin,edge/extent),max(min_dist,extent-0.0001));
   }
   fn giRemember(source:u32,observed:u32) {
-    ${multiview ? 'if mvArchived(source){mvPut(mvParameters.c[6].w+mvOwner(source&MV_MASK),currentNodeSlot(observed)+1u);return;}' : ''}
+
     atomicStore(&currentHistory.giAccum[currentNodeSlot(source)].values[4],currentNodeSlot(observed)+1u);
   }
-  ${multiview ? 'fn giNeighbor(source:u32,n:u32)->GINeighbor{if mvArchived(source){return mvNeighbor(source,n);}return currentHistory.giNeighbors[source*' + stride + 'u+n];}' : ''}
+
   fn giConnection(sourceRecord:u32,pixel:vec2u,remember:bool)->u32 {
     let source=currentNodeSlot(sourceRecord);
     ${
       neighbors
         ? `
     if random_1()>=0.1 {
-      var count=0u;for(var k=0u;k<${cache}u;k++){if ${multiview ? 'giNeighbor(source,k)' : `currentHistory.giNeighbors[source*${stride}u+k]`}.valid!=0u{count++;}}
+      var count=0u;for(var k=0u;k<${cache}u;k++){if currentHistory.giNeighbors[source*${stride}u+k].valid!=0u{count++;}}
       if count>0u {
         var selected=min(u32(random_1()*f32(count)),count-1u);
-        for(var k=0u;k<${cache}u;k++) {let entry=${multiview ? 'giNeighbor(source,k)' : `currentHistory.giNeighbors[source*${stride}u+k]`};
+        for(var k=0u;k<${cache}u;k++) {let entry=currentHistory.giNeighbors[source*${stride}u+k];
           if entry.valid==0u{continue;}if selected==0u{atomicAdd(&currentHistory.giMetrics[5],1u);return entry.slot;}selected--;
         }
       }
@@ -269,7 +252,7 @@ export default (
         let depth=min(u32(random_1()*${settings.gBuffer.layers}.0),${settings.gBuffer.layers - 1}u);
         slot=(p.x+p.y*viewport.x+depth*viewport.x*viewport.y)*SAMPLE_CAPACITY+min(u32(random_1()*f32(SAMPLE_CAPACITY)),SAMPLE_CAPACITY-1u);
       }
-      ${multiview ? 'if mvParameters.c[0].x>0u&&random_1()<0.25{slot=min(u32(random_1()*f32(mvParameters.c[0].x)),mvParameters.c[0].x-1u)|MV_FLAG;}' : ''}
+
       if giVisible(source,slot){if remember{giRemember(source,slot);}atomicAdd(&currentHistory.giMetrics[7],1u);return slot;}
     }return 0xffffffffu;
   }
@@ -277,7 +260,7 @@ export default (
   struct GILookup {slot:u32,reason:u32}
   fn giLookupResult(hit:BVHIntersectionResult,ray:Ray)->GILookup {
     if !hit.hit{return GILookup(0xffffffffu,2u);}
-    ${multiview ? 'let archived=mvLookup(hit,ray);if archived!=MV_NONE&&giValid(archived){return GILookup(currentNodeSlot(archived),0u);}' : ''}
+
     var point:HistorySample;point.position=ray.pos+ray.dir*hit.barycentric.x;point.objectIdx=hit.objectIdx;
     let projected=projectHistorySample(point);
     if projected.z<=0.0||any(projected.xy<vec2f(0))||any(projected.xy>=viewportf){return GILookup(0xffffffffu,1u);}
@@ -297,18 +280,18 @@ export default (
     return giLookupResult(hit,ray).slot;
   }
   fn giSlotRenders(slot:u32)->bool {
-    ${multiview ? 'if mvArchived(slot){return true;}' : ''}
+
     return pixelRenders(giPixel(slot));
   }
   fn giPixel(slot:u32)->vec2u {
-    ${multiview ? 'if mvArchived(slot){let h=mvHash(mvLoad(slot&MV_MASK),false);return vec2u(h%viewport.x,(h/viewport.x)%viewport.y);}' : ''}
+
     let xy=(slot/SAMPLE_CAPACITY)%(viewport.x*viewport.y);
     return vec2u(xy%viewport.x,xy/viewport.x);
   }
   fn giPublishSelected(slot:u32,delta:vec3f) {
-    ${multiview ? 'if mvArchived(slot){let owner=currentNodeSlot(slot);if mvArchived(owner){mvPublish(owner,delta);}else{giPublish(owner,delta);}return;}' : ''}
+
     if slot>=HISTORY_PIXELS*SAMPLE_CAPACITY||!all(abs(delta)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);return;}
-    ${multiview ? '' : 'if !giSlotRenders(slot){return;}'}
+    if !giSlotRenders(slot){return;}
     giPublish(currentNodeSlot(slot),delta);
   }
   fn giRoot(pixel:vec2u)->u32 {

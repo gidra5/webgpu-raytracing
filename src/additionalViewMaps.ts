@@ -107,9 +107,7 @@ export function createAdditionalViewMaps(
       const views = layout.cache.views
         .filter((v) => v.id > 0 && state.store.multiview.views[v.id].enabled)
         .map((v) => {
-          const layers = Math.max(
-              ...state.store.multiview.views[v.id].planes.map((p) => p.layers)
-            ),
+          const layers = state.store.multiview.views[v.id].layers,
             { u: w, v: h, w: d } = v.axes,
             atlasHeight =
               h + (state.store.reprojection.secondaryPlanes ? 4 * d : 0);

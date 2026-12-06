@@ -114,7 +114,6 @@ try {
           randomSeed: 42,
           sampling: { method: settings.SamplingMethod.FAST },
           multiview: {
-            enabled: false,
             reprojectionCapacityScale: 2,
             linearRange: 1,
           },

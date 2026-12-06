@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import type { GPUContext, PipelineBuilder } from './gpu';
 import {
   ProjectionType,
@@ -13,7 +13,11 @@ import {
 import secondaryShader from './shaders/secondaryCache';
 import { rescueViewLayout } from './cacheViews';
 import { emptyMultiviewMetrics } from './multiview/types';
-import type { CacheSnapshot, CacheRecord, Fragment } from './multiview/cache';
+import type {
+  CacheSnapshot,
+  CacheRecord,
+  Fragment,
+} from './multiview/inspection';
 import { trianglePlane, type SurfaceLookup } from './multiview/surfaces';
 import {
   createSparseHistory,
@@ -27,7 +31,6 @@ export function secondaryCacheActive(s: AppState['store']) {
   return (
     (s.reprojection.secondaryPlanes || usesSixViewRescue(s)) &&
     s.reprojection.enabled &&
-    (!s.multiview.enabled || usesSixViewRescue(s)) &&
     s.shadingModel === ShadingModel.Diffuse &&
     !usesLegacyGI(s) &&
     !usesTransportHistory(s) &&
@@ -110,6 +113,10 @@ export function createSecondaryCache(
   surface?: SurfaceLookup
 ) {
   const { device } = gpu;
+  createEffect(() => {
+    if (!usesSixViewRescue(state.store))
+      state.setRuntime('multiview', emptyMultiviewMetrics());
+  });
   // Explicit development capture; no counters or snapshot storage in ordinary frames.
   const diagnostics =
     import.meta.env.DEV &&
@@ -482,10 +489,6 @@ export function createSecondaryCache(
               side: packed >>> 31,
               birth: words[at + 8],
               priority: words[at + 9],
-              updates: 0,
-              lastUpdate: 0,
-              flags: 0,
-              lens: [0, 0],
             });
           }
           if (samples.length) {
@@ -514,13 +517,6 @@ export function createSecondaryCache(
       },
       records,
       fragments,
-      neighbors: new Uint32Array(),
-      owners: new Uint32Array(),
-      backgroundGroups: [],
-      capacityDropped: 0,
-      separationDropped: 0,
-      outside: 0,
-      invalid: 0,
     };
     const bytes = gpu.memoryReport.categories
       .filter((c) => c.id === 'history' || c.id === 'multiview')

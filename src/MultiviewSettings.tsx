@@ -2,42 +2,38 @@ import { createSignal, createEffect, For, Show, type JSX } from 'solid-js';
 import { supportsSixViewRescue, type AppState } from './store';
 import {
   CacheResolution,
-  PlaneSelection,
   viewNames,
   planeNames,
   validateMultiview,
   type MultiviewSettings,
 } from './multiview/types';
-import type { CacheSnapshot } from './multiview/cache';
+import type { CacheSnapshot } from './multiview/inspection';
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
-
-/** Layout edits stay local until Apply; disclosure elements remain mounted. */
+/** Layout edits are staged until Apply. Shared retention controls stay immediate. */
 export function MultiviewSettingsPanel(props: {
   state: AppState;
   defaults: () => MultiviewSettings;
 }) {
-  const native = () => supportsSixViewRescue(props.state.store);
   const [draft, setDraft] = createSignal(clone(props.state.store.multiview));
   const [error, setError] = createSignal('');
   let previous = clone(props.state.store.multiview);
-  const layoutOnly = (settings: MultiviewSettings) => {
+  const layoutOnly = (s: MultiviewSettings) => {
     const {
       linearRange: _linear,
       reprojectionCapacityScale: _grace,
       ...layout
-    } = settings;
+    } = s;
     return JSON.stringify(layout);
   };
   createEffect(() => {
     const next = clone(props.state.store.multiview);
-    if (layoutOnly(next) === layoutOnly(previous)) {
-      // Shared reprojection controls are immediate; keep unapplied view edits.
+    if (layoutOnly(next) === layoutOnly(previous))
       setDraft((current) => ({
         ...current,
         linearRange: next.linearRange,
         reprojectionCapacityScale: next.reprojectionCapacityScale,
       }));
-    } else setDraft(next);
+    else setDraft(next);
     previous = next;
   });
   const edit = (change: (s: MultiviewSettings) => void) => {
@@ -88,12 +84,6 @@ export function MultiviewSettingsPanel(props: {
           props.state.store.multiview.reprojectionCapacityScale,
       };
       validateMultiview(next);
-      if (
-        props.state.runtime.error.startsWith(
-          'Multiview layout could not be applied'
-        )
-      )
-        props.state.setRuntime('error', '');
       props.state.setSettings({ multiview: next });
       setError('');
     } catch (e) {
@@ -104,41 +94,11 @@ export function MultiviewSettingsPanel(props: {
     <details class="settings-group">
       <summary>Multiview cache</summary>
       <div class="group-body">
-        <Show when={!native()}>
-          {field(
-            'Enable six-view cache',
-            <input
-              type="checkbox"
-              checked={draft().enabled}
-              onChange={(e) =>
-                edit((s) => (s.enabled = e.currentTarget.checked))
-              }
-            />
-          )}
-        </Show>
         <p class="hint">
-          Only viewport rays and GI walks trace lighting. Other views retain
-          observations outside the viewport. Empty pixels refill at the selected
-          rendering probability.
+          Enable Secondary views under Reprojection. These views retain viewport
+          observations without tracing additional lighting paths. Secondary
+          rescue planes independently adds four auxiliary planes per view.
         </p>
-        <Show when={!native()}>
-          {field(
-            'Plane selection',
-            <select
-              value={draft().selection}
-              onChange={(e) =>
-                edit((s) => (s.selection = +e.currentTarget.value))
-              }
-            >
-              <option value={PlaneSelection.TransformedCell}>
-                Transformed cell metric
-              </option>
-              <option value={PlaneSelection.WorldRay}>
-                World-ray alignment
-              </option>
-            </select>
-          )}
-        </Show>
         {numeric(
           'Depth axis D',
           () => draft().depthResolution,
@@ -156,39 +116,11 @@ export function MultiviewSettingsPanel(props: {
             }
           />
         )}
-        <Show when={!native() && draft().selection === PlaneSelection.WorldRay}>
-          {numeric(
-            'World alignment p',
-            () => draft().worldThreshold,
-            (n) => edit((s) => (s.worldThreshold = n)),
-            0,
-            1,
-            0.01
-          )}
-        </Show>
-        <Show
-          when={
-            !native() && draft().selection === PlaneSelection.TransformedCell
-          }
-        >
-          {numeric(
-            'Cell alignment τ',
-            () => draft().cellThreshold,
-            (n) => edit((s) => (s.cellThreshold = n)),
-            0,
-            1,
-            0.01
-          )}
-        </Show>
-        <Show when={native()}>
-          <p class="hint">
-            GPU rescue views share the primary own/neighbor/grace quotas and
-            owner ranking. Enable Secondary views under Reprojection. Each
-            additional view has a base grid and one peel count. Secondary rescue
-            planes independently adds its four auxiliary planes. Per-plane
-            settings and deep-layer scaling are inactive on this path.
-          </p>
-        </Show>
+        <p class="hint">
+          All views share the own, neighbor and grace quotas under Reprojection.
+          Each additional view uses a base grid and one layer count for every
+          enabled plane.
+        </p>
         <For each={viewNames}>
           {(name, i) => {
             const v = () => draft().views[i()];
@@ -200,12 +132,12 @@ export function MultiviewSettingsPanel(props: {
                 <summary>{name}</summary>
                 <div class="group-body">
                   <Show
-                    when={!native() || i() > 0}
+                    when={i() > 0}
                     fallback={
                       <p class="hint">
-                        Forward uses the current viewport resolution, camera-ray
-                        peels, secondary depth resolution, and
-                        own/neighbor/grace settings under Reprojection.
+                        Forward uses the viewport resolution, camera-ray peels,
+                        secondary depth resolution and retention quotas under
+                        Reprojection.
                       </p>
                     }
                   >
@@ -269,92 +201,13 @@ export function MultiviewSettingsPanel(props: {
                       Side U/V factors use the shorter viewport dimension. W
                       factors use D. Back factors use the primary axes.
                     </p>
-                    <Show when={!native()}>
-                      {numeric(
-                        'Samples per cell (0 = base N)',
-                        () => v().capacity,
-                        (n) => change((v) => (v.capacity = n)),
-                        0,
-                        64
-                      )}
-                      {field(
-                        'Deep resolution factor',
-                        <select
-                          value={v().resolutionScale}
-                          onChange={(e) =>
-                            change(
-                              (v) =>
-                                (v.resolutionScale = +e.currentTarget.value)
-                            )
-                          }
-                        >
-                          <For each={[1, 0.5, 0.25, 0.125, 0.0625]}>
-                            {(n) => <option value={n}>{n}</option>}
-                          </For>
-                        </select>
-                      )}
-                      {numeric(
-                        'Deep capacity factor',
-                        () => v().capacityScale,
-                        (n) => change((v) => (v.capacityScale = n)),
-                        0,
-                        1,
-                        0.05
-                      )}
-                      {numeric(
-                        'Deep occupancy reservation factor',
-                        () => v().occupancyScale,
-                        (n) => change((v) => (v.occupancyScale = n)),
-                        0,
-                        1,
-                        0.05
-                      )}
-                      <p class="hint">
-                        Factors apply once per layer. Occupancy reserves space
-                        and grows automatically.
-                      </p>
-                    </Show>
-                    <Show
-                      when={!native()}
-                      fallback={numeric(
-                        'Layers per view',
-                        () => Math.max(...v().planes.map((p) => p.layers)),
-                        (n) =>
-                          change((v) =>
-                            v.planes.forEach((p) => (p.layers = n))
-                          ),
-                        1,
-                        16
-                      )}
-                    >
-                      <For each={planeNames}>
-                        {(name, j) => (
-                          <div class="cache-plane-row">
-                            <label>
-                              <input
-                                type="checkbox"
-                                checked={v().planes[j()].enabled}
-                                onChange={(e) =>
-                                  change(
-                                    (v) =>
-                                      (v.planes[j()].enabled =
-                                        e.currentTarget.checked)
-                                  )
-                                }
-                              />
-                              {name}
-                            </label>
-                            {numeric(
-                              'Cache layers',
-                              () => v().planes[j()].layers,
-                              (n) => change((v) => (v.planes[j()].layers = n)),
-                              1,
-                              16
-                            )}
-                          </div>
-                        )}
-                      </For>{' '}
-                    </Show>
+                    {numeric(
+                      'Layers per view',
+                      () => v().layers,
+                      (n) => change((v) => (v.layers = n)),
+                      1,
+                      16
+                    )}
                   </Show>
                 </div>
               </details>
@@ -381,35 +234,20 @@ export function MultiviewSettingsPanel(props: {
         <Show when={error()}>
           <p role="alert">{error()}</p>
         </Show>
-        <Show when={!props.state.runtime.multiview.active}>
+        <Show when={!props.state.store.reprojection.secondaryViews}>
+          <p class="hint">Secondary views are disabled under Reprojection.</p>
+        </Show>
+        <Show when={!supportsSixViewRescue(props.state.store)}>
           <p class="hint">
-            {props.state.runtime.multiview.reason ||
-              'Cache activates after the next diffuse frame.'}
+            Secondary views require diffuse perspective rendering without GI,
+            sample transport or lens blur.
           </p>
         </Show>
         <p class="hint">
-          {props.state.runtime.multiview.retained} retained /{' '}
-          {props.state.runtime.multiview.allocatedSamples} allocated sample
-          slots · {(props.state.runtime.multiview.bytes / 1048576).toFixed(1)}{' '}
-          MiB · capacity drops {props.state.runtime.multiview.capacityDropped} ·
-          separation drops {props.state.runtime.multiview.separationDropped} ·
-          outside volume {props.state.runtime.multiview.outside} · invalid{' '}
-          {props.state.runtime.multiview.invalid}
+          Refresh the Debug cache preview to inspect retained samples and
+          per-layer occupancy. GPU allocations are shown in Memory.
         </p>
-        <p class="hint">
-          Geometry update {props.state.runtime.multiview.geometryMs.toFixed(1)}{' '}
-          ms · sparse migration{' '}
-          {props.state.runtime.multiview.migrationMs.toFixed(1)} ms
-        </p>
-        <Show
-          when={props.state.store.debugCacheStatistics}
-          fallback={
-            <p class="hint">
-              Enable Detailed cache statistics in Debug for per-layer occupancy
-              and memory. Collecting them adds CPU work.
-            </p>
-          }
-        >
+        <Show when={props.state.store.debugCacheStatistics}>
           <details>
             <summary>Occupancy and memory by layer</summary>
             <div class="group-body">
@@ -431,7 +269,6 @@ export function MultiviewSettingsPanel(props: {
     </details>
   );
 }
-
 export function MultiviewPreview(props: {
   snapshot?: () => Promise<CacheSnapshot | undefined>;
 }) {

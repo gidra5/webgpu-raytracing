@@ -18,7 +18,7 @@ it('detects lost, duplicated, unknown and changed-radiance orbit records', async
   const state = createTestState();
   state.setSettings({
     randomSeed: 42,
-    multiview: { enabled: false, reprojectionCapacityScale: 2 },
+    multiview: { reprojectionCapacityScale: 2 },
     reprojection: {
       secondaryPlanes: true,
       secondaryDepthResolution: 8,

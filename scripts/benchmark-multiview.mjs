@@ -31,14 +31,22 @@ try {
     timeout: 90000,
   });
   const results = [];
-  for (const [name, enabled, selection] of [
-    ['single-view', false, 0],
-    ['transformed-cell', true, 0],
-    ['world-ray', true, 1],
+  for (const [name, secondaryViews, secondaryPlanes] of [
+    ['single-view', false, false],
+    ['forward-rescue', false, true],
+    ['secondary-views', true, true],
   ]) {
     console.log('Measuring ' + name);
     const result = await page.evaluate(
-      async ({ name, enabled, selection, frames, moving, wallMs, policy }) => {
+      async ({
+        name,
+        secondaryViews,
+        secondaryPlanes,
+        frames,
+        moving,
+        wallMs,
+        policy,
+      }) => {
         const { state, renderer } = window.rendererTest;
         state.setSettings({
           resolutionScale: 0.5,
@@ -47,7 +55,7 @@ try {
           sampling: { method: 4 },
           gBuffer: { samples: 1, layers: 2, policy },
           gi: { enabled: false, bouncesDepth: 2, samplesPerBounce: 1 },
-          multiview: { enabled, selection },
+          reprojection: { secondaryViews, secondaryPlanes },
         });
         const pose = {
           p: Array.from(state.runtime.position),
@@ -101,6 +109,7 @@ try {
         do {
           await measure('wall-budget', timedFrames++);
         } while (performance.now() - timedStart < wallMs);
+        const timedWallMs = performance.now() - timedStart;
         const linear = await renderer.captureLinear();
         let empty = 0;
         for (let i = 3; i < linear.pixels.length; i += 4) {
@@ -112,10 +121,14 @@ try {
           )
             throw Error('Nonfinite display radiance');
         }
+        const cache = await renderer.cacheSnapshot();
         const memory = renderer.memoryReport;
         state.setCamera(pose.p, pose.q);
         return {
           name,
+          cache: cache
+            ? { retained: cache.records.length, layers: cache.layout.layers }
+            : null,
           firstFrameMs,
           observations,
           emptyPixels: empty,
@@ -126,10 +139,10 @@ try {
           stationary,
           moved,
           timedFrames,
-          timedWallMs: performance.now() - timedStart,
+          timedWallMs,
         };
       },
-      { name, enabled, selection, frames, moving, wallMs, policy }
+      { name, secondaryViews, secondaryPlanes, frames, moving, wallMs, policy }
     );
     for (const phase of ['stationary', 'moved']) {
       const frame = result[phase],

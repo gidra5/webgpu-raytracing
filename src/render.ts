@@ -61,12 +61,10 @@ import { motionTracingShader } from './shaders/motionTracing';
 import { bloomReprojectionTypes } from './shaders/bloomReprojection';
 import { createAperture } from './aperture';
 import { bloomLayout } from './shaders/bloom';
-import {
-  createMultiviewResources,
-  multiviewActive,
-} from './multiview/resources';
-import multiviewWGSL from './shaders/multiview';
-import type { CacheSnapshot } from './multiview/cache';
+import type {
+  CacheSnapshot,
+  CacheCellInspection,
+} from './multiview/inspection';
 import tonemapping from './shaders/tonemapping';
 import { loadSkybox } from './scene/environment';
 import { createSceneUploader } from './scene/upload';
@@ -332,15 +330,6 @@ function createFramePipeline(
   } = state;
   const sampling = createSamplingResources(gpu, state);
   const aperture = createAperture(gpu, store, state.resetCounter);
-  const multiview = createMultiviewResources(
-    gpu,
-    state,
-    sceneGPU.surfaceTriangle
-  );
-  const cacheEnabled = () =>
-    multiviewActive(store) &&
-    device.limits.maxStorageBuffersPerShaderStage >= 16;
-  onCleanup(() => multiview.dispose());
   let frameTiles:
     | (() => {
         buffer: GPUBuffer;
@@ -387,7 +376,6 @@ function createFramePipeline(
       args[2],
       args[3],
       args[4],
-      args[5],
       sparsePrimary()?.layout
     );
   createEffect(() => {
@@ -1380,48 +1368,7 @@ function createFramePipeline(
     ${x.bindStorageTexture('imageTexture', 'write-only', imageTextureArray(), true)}
     ${x.bindVarBuffer('storage', 'currentHistory:SampleHistory', geometryBuffer())}
     ${x.bindVarBuffer('storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
-    ${sampleHistoryAccessors(usesTransportHistory(store), usesLegacyGI(store), store.camera.circleOfConfusion > 0, true, store.gBuffer.policy === SampleRetention.UniformReservoir, cacheEnabled())}
-    ${
-      cacheEnabled()
-        ? [
-            ...multiview.buffers.samples.buffers.map((b, i) =>
-              x.bindVarBuffer(
-                'read-only-storage',
-                'mvSamples' + (i || '') + ':MVWords',
-                b
-              )
-            ),
-            ...multiview.buffers.index.buffers.map((b, i) =>
-              x.bindVarBuffer(
-                'read-only-storage',
-                'mvIndex' + (i || '') + ':MVWords',
-                b
-              )
-            ),
-            ...multiview.buffers.work.buffers.map((b, i) =>
-              x.bindVarBuffer(
-                'storage',
-                'mvWork' + (i || '') + ':MVAtomicWords',
-                b
-              )
-            ),
-            x.bindVarBuffer(
-              'uniform',
-              'mvParameters:MVParameters',
-              multiview.buffers.parameters
-            ),
-            multiviewWGSL(
-              store,
-              device.limits.maxComputeWorkgroupsPerDimension,
-              [
-                multiview.buffers.samples,
-                multiview.buffers.index,
-                multiview.buffers.work,
-              ].map((p) => p.size > p.pageWords * 4)
-            ),
-          ].join('\n')
-        : ''
-    }
+    ${sampleHistoryAccessors(usesTransportHistory(store), usesLegacyGI(store), store.camera.circleOfConfusion > 0, true, store.gBuffer.policy === SampleRetention.UniformReservoir)}
     ${geometryMaps.shader(x)}
     ${additionalViewMaps.shader(x)}
     ${secondaryCache.shader(x)}
@@ -1465,38 +1412,38 @@ function createFramePipeline(
     ${reproject(store)}
     ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
     ${utils}
-    ${!usesTransportHistory(store) ? sampleResolve(store, cacheEnabled(), secondaryEnabled(), geometryMaps.active()) : transportResolve(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
-    ${usesLegacyGI(store) ? giAccumulation(store, cacheEnabled()) : ''}
+    ${!usesTransportHistory(store) ? sampleResolve(store, secondaryEnabled(), geometryMaps.active()) : transportResolve(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
+    ${usesLegacyGI(store) ? giAccumulation(store) : ''}
   `;
   const computePipeline = reactiveComputePipeline({
     shader: computeShader,
     entryPoint: 'main',
   });
-  const multiviewPipelines = new Map<
+  const rescuePipelines = new Map<
     string,
     ReturnType<GPUContext['computePipeline']>
   >();
   let cacheIndirectArguments: GPUBuffer | undefined;
   onCleanup(() => cacheIndirectArguments?.destroy());
   createEffect(() => {
-    if (!cacheEnabled() && !secondaryEnabled()) {
+    if (!secondaryEnabled()) {
       cacheIndirectArguments?.destroy();
       cacheIndirectArguments = undefined;
     }
   });
-  const dispatchMultiview = (
+  const dispatchRescue = (
     entryPoint: string,
     encoder: GPUCommandEncoder,
     groups: number | { buffer: GPUBuffer; offset: number }
   ) => {
     if (!groups) return;
     const endBindings = gpu.profiling.scope('cache.pipelineBindings');
-    const previous = multiviewPipelines.get(entryPoint);
+    const previous = rescuePipelines.get(entryPoint);
     const next = gpu.computePipeline(
       { shader: computeShader, entryPoint },
       previous?.pipeline
     );
-    multiviewPipelines.set(entryPoint, next);
+    rescuePipelines.set(entryPoint, next);
     endBindings();
     if (typeof groups !== 'number') {
       cacheIndirectArguments ??= gpu.tagResource(
@@ -2018,16 +1965,6 @@ function createFramePipeline(
     const transportHistory = runtime.counter > 0;
     const resetBloom = bloomInvalid || (runtime.counter === 0 && !motion);
     sampling.update();
-    const sharedCache = await gpu.profiling.async('cache.prepare', () =>
-      multiview.prepare(
-        runtime.view[0],
-        runtime.view[1],
-        viewInvMatrix(),
-        sampling.clock.frame,
-        dispatchMultiview
-      )
-    );
-    if (sharedCache === undefined) return;
     const endEncode = gpu.profiling.scope('render.encode');
     writeUint32Buffer(
       seedUniformBuffer,
@@ -2042,9 +1979,7 @@ function createFramePipeline(
       tiles.data[(tile * tiles.stride) / 4 + 8] = Number(
         lastNeighborHistory === prevGeometryData()
       );
-      tiles.data[(tile * tiles.stride) / 4] = sharedCache
-        ? sampling.clock.frame
-        : runtime.counter;
+      tiles.data[(tile * tiles.stride) / 4] = runtime.counter;
       tiles.data[(tile * tiles.stride) / 4 + 1] = motion ? 1 : 0;
       tiles.data[(tile * tiles.stride) / 4 + 4] = store.transport.paused
         ? 1
@@ -2085,13 +2020,12 @@ function createFramePipeline(
     // Transport uses forward lists; rescue stores only assigned cell samples.
     // Assigned ordinary/rescue records gather from the previous cache arrays.
     const layout = historyLayout();
-    if (sharedCache) multiview.encodeBegin(encoder, dispatchMultiview);
     const primaryGeometryChanged = geometryMaps.encode(encoder);
     const otherGeometryChanged = additionalViewMaps.encode(encoder);
     const geometryChanged =
       primaryGeometryChanged || otherGeometryChanged || retryGeometry;
     if (secondaryEnabled())
-      secondaryCache.begin(encoder, dispatchMultiview, geometryChanged);
+      secondaryCache.begin(encoder, dispatchRescue, geometryChanged);
     if (usesLegacyGI(store)) {
       encoder.clearBuffer(
         geometryBuffer(),
@@ -2355,11 +2289,7 @@ function createFramePipeline(
     }
     await finishStage('path tracing');
     if (disposed || !gpu.isCurrent) return;
-    if (secondaryEnabled()) secondaryCache.end(encoder, dispatchMultiview);
-    if (sharedCache) {
-      multiview.encodeCompose(encoder, dispatchMultiview);
-      multiview.encodeExport(encoder, dispatchMultiview);
-    }
+    if (secondaryEnabled()) secondaryCache.end(encoder, dispatchRescue);
     const anchors = anchorPipeline();
     if (anchors)
       computePass(encoder, {}, (pass) => {
@@ -2513,8 +2443,6 @@ function createFramePipeline(
       return renderFrameImpl(now, capture, exposure, geometryChanged);
     }
     incrementHistoryIndex();
-    if (sharedCache)
-      await gpu.profiling.async('cache.finish', () => multiview.finish());
     if (secondaryEnabled()) secondaryCache.finish();
     setRenderJSTime(performance.now() - now);
     setPrevView(view);
@@ -2553,7 +2481,7 @@ function createFramePipeline(
     resize,
     inspectCache: async (view = 0, plane = 0, layer = 0, x = 0, y = 0) => {
       const s = await secondaryCache.snapshot();
-      if (!s) return multiview.inspect(view, plane, layer, x, y);
+      if (!s) return { capacity: 0, reprojectionCapacity: 0, samples: [] };
       const d = s.layout.layers.find(
         (d) => d.view === view && d.plane === plane && d.layer === layer
       );
@@ -2567,14 +2495,12 @@ function createFramePipeline(
         samples: f?.samples.map((i) => s.records[i]) ?? [],
       };
     },
-    cacheSnapshot: async () =>
-      (await secondaryCache.snapshot()) ?? multiview.snapshot,
+    cacheSnapshot: () => secondaryCache.snapshot(),
     inspectSecondary: () => secondaryCache.inspect(),
     inspectSecondaryMetrics: () => secondaryCache.metrics(),
     inspectSecondaryFailures: () => secondaryCache.failures(),
     invalidateCache: () => {
       bloomInvalid = true;
-      multiview.invalidate();
     },
     async captureLinear(layer = 0): Promise<CapturedLinearFrame> {
       if (!lastHistory || !geometryData().includes(lastHistory))
@@ -2737,36 +2663,9 @@ function createFramePipeline(
         layer >= store.gBuffer.layers
       )
         throw new Error('Sample coordinates are outside the history buffer.');
-      const capacity = cacheEnabled()
-        ? multiview.inspect(0, 0, layer, x, y).capacity
-        : viewportSampleCapacity(store);
+      const capacity = viewportSampleCapacity(store);
       const samples: RetainedSample[] = [];
-      if (cacheEnabled()) {
-        for (const s of multiview.inspect(0, 0, layer, x, y).samples)
-          samples.push({
-            position: [...s.position],
-            contribution: [...s.radiance],
-            faceIdx: s.face,
-            objectIdx: s.object,
-            birth: s.birth,
-            priority: s.priority,
-            frontFace: s.side,
-            weight: 1,
-            ...(usesLegacyGI(store)
-              ? {
-                  gi: {
-                    updates: s.updates,
-                    lastUpdate: s.lastUpdate,
-                    primary: (s.flags & GISampleFlags.Secondary) === 0,
-                    nodeSlot: 0,
-                  },
-                }
-              : {}),
-            ...(store.camera.circleOfConfusion > 0
-              ? { lens: [...s.lens] }
-              : {}),
-          });
-      } else if (lastHistory && geometryData().includes(lastHistory)) {
+      if (lastHistory && geometryData().includes(lastHistory)) {
         const index =
           x + y * runtime.view[0] + layer * runtime.view[0] * runtime.view[1];
         const layout = historyLayout();
@@ -3098,9 +2997,7 @@ export async function createRenderer(
           layer?: number,
           x?: number,
           y?: number
-        ) => Promise<
-          ReturnType<ReturnType<typeof createMultiviewResources>['inspect']>
-        >;
+        ) => Promise<CacheCellInspection>;
         cacheSnapshot: () => Promise<CacheSnapshot | undefined>;
         inspectSecondary: ReturnType<typeof createSecondaryCache>['inspect'];
         inspectSecondaryMetrics: ReturnType<

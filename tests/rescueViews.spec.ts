@@ -7,7 +7,6 @@ import { CacheResolution } from '../src/multiview/types';
 import { rescueViewLayout } from '../src/cacheViews';
 import { usesSixViewRescue } from '../src/store';
 import { secondaryCacheActive } from '../src/secondaryCache';
-import { multiviewActive } from '../src/multiview/resources';
 
 it('resolves a forward-preserving rescue layout without deep/per-plane customization', () => {
   const state = createTestState();
@@ -15,7 +14,7 @@ it('resolves a forward-preserving rescue layout without deep/per-plane customiza
     state.setSettings({
       gBuffer: { layers: 3 },
       reprojection: { secondaryPlanes: true, secondaryDepthResolution: 32 },
-      multiview: { enabled: true, depthResolution: 32 },
+      multiview: { depthResolution: 32 },
     });
     const r = rescueViewLayout(state.store, 80, 48);
     expect(r.planes).toHaveLength(29);
@@ -45,7 +44,7 @@ it('resolves a forward-preserving rescue layout without deep/per-plane customiza
   }
 });
 
-it('keeps secondary views and planes independent of the legacy backend', () => {
+it('keeps secondary views and planes independent', () => {
   const state = createTestState();
   try {
     expect(usesSixViewRescue(state.store)).toBe(false);
@@ -54,7 +53,6 @@ it('keeps secondary views and planes independent of the legacy backend', () => {
     });
     expect(usesSixViewRescue(state.store)).toBe(true);
     expect(secondaryCacheActive(state.store)).toBe(true);
-    expect(multiviewActive(state.store)).toBe(false);
     const xy = rescueViewLayout(state.store, 80, 48);
     expect(xy.planes).toHaveLength(5);
     expect(xy.planes.every((p) => p.kind === 0 && p.view > 0)).toBe(true);
@@ -84,12 +82,12 @@ it('rasterizes and retains the same observations through side/back views without
     v.enabled = true;
     v.resolutionMode = CacheResolution.Absolute;
     v.resolution = { u: 16, v: 16, w: 32 };
-    v.planes.forEach((p) => (p.layers = 3));
+    v.layers = 3;
   });
   state.setSettings({
     randomSeed: 42,
     pixelRenderProbability: 1,
-    multiview: { enabled: true, views },
+    multiview: { views },
     reprojection: {
       secondaryViews: true,
       secondaryPlanes: true,
@@ -167,10 +165,10 @@ it('supports XY secondary views with rescue planes disabled', async () => {
     v.enabled = i === 1;
     v.resolutionMode = CacheResolution.Absolute;
     v.resolution = { u: 8, v: 8, w: 8 };
-    v.planes.forEach((p) => (p.layers = 2));
+    v.layers = 2;
   });
   state.setSettings({
-    multiview: { enabled: false, views },
+    multiview: { views },
     reprojection: {
       secondaryViews: true,
       secondaryPlanes: false,

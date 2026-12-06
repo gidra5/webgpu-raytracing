@@ -513,12 +513,11 @@ export function usesLegacyGI(settings: RendererSettings) {
   return settings.gi.enabled && !usesTransportHistory(settings);
 }
 /** Ordinary viewport history separates inherited capacity from fresh N.
- * GI/transport retain their existing workset layouts; multiview owns its grace.
+ * GI/transport retain their existing worksets; rescue cells use three quotas.
  */
 export function viewportSampleCapacity(settings: RendererSettings) {
   return settings.reprojection.enabled &&
     settings.shadingModel === ShadingModel.Diffuse &&
-    (!settings.multiview.enabled || usesSixViewRescue(settings)) &&
     !usesLegacyGI(settings) &&
     !usesTransportHistory(settings)
     ? (settings.reprojection.secondaryPlanes || usesSixViewRescue(settings)) &&
@@ -560,6 +559,35 @@ export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
   // Old capture files may contain the retired application allocation caps.
   for (const name of ['textureMaxSize', 'textureBudgetMiB', 'historyBudgetMiB'])
     delete next[name];
+  // Read older captures without retaining the removed multiview backend's controls.
+  if (next.multiview) {
+    const mv = { ...next.multiview };
+    if ('enabled' in mv && !('secondaryViews' in (next.reprojection ?? {})))
+      next.reprojection = { ...next.reprojection, secondaryViews: mv.enabled };
+    for (const name of [
+      'enabled',
+      'selection',
+      'worldThreshold',
+      'cellThreshold',
+    ])
+      delete mv[name];
+    if (mv.views)
+      mv.views = mv.views.map((view: any) => {
+        const v = { ...view };
+        if (v.layers === undefined && Array.isArray(v.planes))
+          v.layers = Math.max(...v.planes.map((p: any) => p.layers));
+        for (const name of [
+          'planes',
+          'capacity',
+          'resolutionScale',
+          'occupancyScale',
+          'capacityScale',
+        ])
+          delete v[name];
+        return v;
+      });
+    next.multiview = mv;
+  }
   // Retired capture-only flag: there is no unassigned population or fallback mode.
   if (next.reprojection && 'preserveUnassigned' in next.reprojection) {
     next.reprojection = { ...next.reprojection };

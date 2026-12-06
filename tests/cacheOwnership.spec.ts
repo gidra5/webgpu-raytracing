@@ -33,7 +33,6 @@ it.each([
         policy: SampleRetention.KeepFirst,
       },
       multiview: {
-        enabled: false,
         reprojectionCapacityScale: grace,
         linearRange: 1,
       },

@@ -1,5 +1,7 @@
 # Renderer profiling
 
+The CPU-managed multiview backend and its experimental GPU builders were removed. Dated measurements below remain historical evidence. The current runner profiles GPU rescue planes/secondary views; the old CPU grace-replay command has been retired.
+
 Run `npm run profile:renderer` with other GPU workloads paused. The runner starts
 its own development server and headless Chrome, uses the reference scene, and
 writes results under `.cache/renderer-profile`.
@@ -12,7 +14,7 @@ default resolutions and layer counts. The forward-only variant disables the
 other five views. Cases explicitly enable or disable multiview without changing
 the application's defaults.
 
-Measurements exclude startup and shader-compilation warmup. Each case runs three
+Measurements exclude startup and shader-compilation warmup. With PROFILE_STATISTICS=1, explicit cache inspection runs after each timed frame; normal frames do not read back sample payloads. Each case runs three
 separate measurements for stationary and moving cameras:
 
 - **Ordinary frame times:** eight frames with opt-in wall-time scopes, upload and
@@ -45,25 +47,24 @@ is outside the recorded renderer frame time.
 
 Use environment variables to adjust the workload:
 
-| Variable                          | Default                   | Meaning                                    |
-| --------------------------------- | ------------------------- | ------------------------------------------ |
-| `PROFILE_WIDTH`, `PROFILE_HEIGHT` | 160, 90                   | Actual viewport and render dimensions      |
-| `PROFILE_WARMUP`                  | 12                        | Frames before measurement                  |
-| `PROFILE_FRAMES`                  | 8                         | Ordinary timing frames per phase           |
-| `PROFILE_GPU_FRAMES`              | 3                         | GPU timing frames per phase                |
-| `PROFILE_CPU_FRAMES`              | 6                         | CPU sampling frames per phase              |
-| `PROFILE_PROBABILITY`             | 0.25                      | Probability of new pixel work              |
-| `PROFILE_SAMPLES`                 | 1                         | Base sample capacity per cell              |
-| `PROFILE_GRACE`                   | 2                         | Reprojection capacity multiplier, 1–64     |
-| `PROFILE_SAMPLER`                 | 0                         | Sampler enum; 0 is FAST                    |
-| `PROFILE_SCOPES`                  | 1                         | Set 0 to check wall-scope overhead         |
-| `PROFILE_STATISTICS`              | 0                         | Set 1 to collect detailed layer statistics |
-| `PROFILE_OUTPUT`                  | `.cache/renderer-profile` | Output directory                           |
-| `PROFILE_CASES`                   | all                       | Comma-separated case names                 |
-| `CHROME_CHANNEL`                  | `chrome`                  | Playwright browser channel                 |
+| Variable                          | Default                   | Meaning                                        |
+| --------------------------------- | ------------------------- | ---------------------------------------------- |
+| `PROFILE_WIDTH`, `PROFILE_HEIGHT` | 160, 90                   | Actual viewport and render dimensions          |
+| `PROFILE_WARMUP`                  | 12                        | Frames before measurement                      |
+| `PROFILE_FRAMES`                  | 8                         | Ordinary timing frames per phase               |
+| `PROFILE_GPU_FRAMES`              | 3                         | GPU timing frames per phase                    |
+| `PROFILE_CPU_FRAMES`              | 6                         | CPU sampling frames per phase                  |
+| `PROFILE_PROBABILITY`             | 0.25                      | Probability of new pixel work                  |
+| `PROFILE_SAMPLES`                 | 1                         | Base sample capacity per cell                  |
+| `PROFILE_GRACE`                   | 2                         | Reprojection-only grace samples per cell, 0–64 |
+| `PROFILE_SAMPLER`                 | 0                         | Sampler enum; 0 is FAST                        |
+| `PROFILE_SCOPES`                  | 1                         | Set 0 to check wall-scope overhead             |
+| `PROFILE_STATISTICS`              | 0                         | Set 1 to collect detailed layer statistics     |
+| `PROFILE_OUTPUT`                  | `.cache/renderer-profile` | Output directory                               |
+| `PROFILE_CASES`                   | all                       | Comma-separated case names                     |
+| `CHROME_CHANNEL`                  | `chrome`                  | Playwright browser channel                     |
 
-Cases are `single`, `forward-five`, `six-cell`, `six-ray`, `six-keep`,
-`six-frozen`, `single-gi` and `six-gi`. Replace oldest is used except for
+Cases are single, forward-five, six-cell, six-keep, six-frozen and single-gi. Replace oldest is used except for
 `six-keep`. `six-frozen` populates the cache, sets rendering probability to zero,
 and flushes dirty uploads before measuring. It isolates reuse/migration without
 new lighting observations; it is not a lighting-convergence comparison.
@@ -275,7 +276,7 @@ readbacks remain major costs; this is not a completed GPU cache migration.
 
 ### Retention capacity sweep
 
-Run `npm run benchmark:cache-grace` to replay capacities against identical initial
+Run `retired benchmark:cache-grace CPU replay` to replay capacities against identical initial
 records and raw geometry maps. The existing CPU bucket/retention implementation
 replays each multiplier without new lighting; the strict-cap replay must match
 the live renderer at every step. These runs measure retention, not GPU timings
@@ -304,7 +305,7 @@ reserve 31 times the total payload memory; only occupied records allocate space.
 
 ### Turn angle versus update count
 
-Set `GRACE_MODE=angles` when running `npm run benchmark:cache-grace` to write an
+Set `GRACE_MODE=angles` when running `retired benchmark:cache-grace CPU replay` to write an
 angle sweep to `.cache/cache-angle-sweep/results.json`. `GRACE_OUTPUT` overrides
 either mode's output directory. The default `capacity` mode preserves the
 original eight-step trajectory, including its small correlated translation.
@@ -369,7 +370,7 @@ during a run reject the comparison; do not edit renderer/scripts while measuring
 or run another GPU test at the same time.
 
 For the forced zero-motion control, set `GRACE_DIAGNOSTICS=1` and run
-`npm run benchmark:cache-grace`. It writes per-rejected-record alternatives,
+`retired benchmark:cache-grace CPU replay`. It writes per-rejected-record alternatives,
 including destination cell and fragment bounds. Triangle-aware replay obtains
 canonical geometry from the renderer's diagnostic snapshot. The latest fix
 preserved all 24,281 initial records; the historical angle/capacity tables above

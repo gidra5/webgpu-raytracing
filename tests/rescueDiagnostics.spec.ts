@@ -16,7 +16,7 @@ it('captures GPU assignment failures separately from excluded domains and overfl
   document.body.append(canvas);
   const state = createTestState();
   state.setSettings({
-    multiview: { enabled: false, reprojectionCapacityScale: 1 },
+    multiview: { reprojectionCapacityScale: 1 },
     reprojection: { secondaryPlanes: true, secondaryDepthResolution: 16 },
     gBuffer: { layers: 2, samples: 1, policy: SampleRetention.KeepFirst },
     gi: { enabled: false, samplesPerBounce: 1 },

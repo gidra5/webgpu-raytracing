@@ -20,6 +20,51 @@ import {
   validateCameraProjection,
 } from '../src/store';
 describe('settings changes', () => {
+  it('migrates retired multiview controls without retaining backend switches', () => {
+    const state = createAppState();
+    try {
+      const oldViews = JSON.parse(
+        JSON.stringify(defaultSettings.multiview.views)
+      ).map((v: any) => {
+        delete v.layers;
+        return {
+          ...v,
+          capacity: 12,
+          resolutionScale: 0.5,
+          capacityScale: 0.5,
+          occupancyScale: 0.5,
+          planes: Array.from({ length: 5 }, (_, i) => ({
+            enabled: true,
+            layers: i === 0 ? 1 : 4,
+          })),
+        };
+      });
+      const input = {
+        multiview: {
+          enabled: true,
+          selection: 1,
+          worldThreshold: 0.7,
+          cellThreshold: 0.8,
+          views: oldViews,
+        },
+      };
+      state.setSettings(input as any);
+      expect(state.store.reprojection.secondaryViews).toBe(true);
+      expect(state.store.multiview).not.toHaveProperty('enabled');
+      expect(state.store.multiview).not.toHaveProperty('selection');
+      expect(state.store.multiview.views[1].layers).toBe(4);
+      expect(state.store.multiview.views[1]).not.toHaveProperty('planes');
+      expect(state.store.multiview.views[1]).not.toHaveProperty('capacity');
+      expect(input.multiview.views[1].planes).toHaveLength(5);
+      state.setSettings({
+        ...input,
+        reprojection: { secondaryViews: false },
+      } as any);
+      expect(state.store.reprojection.secondaryViews).toBe(false);
+    } finally {
+      state.disposeState();
+    }
+  });
   it('validates rescue-plane controls and resets their layout history', () => {
     const state = createAppState();
     try {

@@ -1,5 +1,7 @@
 # Renderer issues and implementation register
 
+The former CPU-managed multiview backend and experimental GPU cache builders have been removed. Entries and dated measurements describing them remain historical; the supported secondary-view path uses native raster geometry and GPU cache migration/retention. Its remaining sample-loss and performance issues still require validation.
+
 This is the canonical fix backlog. Evidence is in [profiling](profiling.md),
 [validation](validation.md), and reproducible `.cache` artifacts. Historical
 measurements are not claims about the latest implementation. Research notes are

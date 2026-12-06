@@ -155,7 +155,6 @@ try {
           randomSeed: 42,
           sampling: { method: SamplingMethod.FAST },
           multiview: {
-            enabled: false,
             linearRange,
           },
           reprojection: {

@@ -23,13 +23,7 @@ export function rescueViewLayout(
   width: number,
   height: number
 ): RescueViewLayout {
-  const cache = resolveCache(
-    s.multiview,
-    s.camera,
-    width,
-    height,
-    s.gBuffer.samples
-  );
+  const cache = resolveCache(s.multiview, s.camera, width, height);
   const planes: RescuePlane[] = [];
   let first = 0,
     chain = width * height;
@@ -65,9 +59,7 @@ export function rescueViewLayout(
   for (let view = 1; view < 6; view++)
     if (s.multiview.views[view].enabled) {
       const v = cache.views[view],
-        layers = Math.max(
-          ...s.multiview.views[view].planes.map((p) => p.layers)
-        );
+        layers = s.multiview.views[view].layers;
       for (
         let kind = 0;
         kind < (s.reprojection.secondaryPlanes ? 5 : 1);

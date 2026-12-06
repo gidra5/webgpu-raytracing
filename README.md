@@ -76,7 +76,7 @@ Prettier is configured for source, tests, scripts, and docs. The recommended VS 
 | `src/geometryMaps.ts`      | Shared native primary/auxiliary depth peeling, cached render bundles and geometry-map ownership                   |
 | `src/gpu.ts`               | Device creation, tracked resource ownership, bindings/pipeline helpers, timestamps                                |
 | `src/scene/`               | Catalog, reference preset, independent glTF loading, texture uploads, CPU deformation, mesh/instance acceleration |
-| `src/multiview/`           | Six-view coordinate mapping, conservative fragments, sparse tiles, retention, paged allocation and diagnostics    |
+| `src/multiview/`           | Secondary-view layout, coordinate mapping, settings and inspection types                                          |
 | `src/shaders/`             | WGSL functions for materials, lighting, traversal, sample retention, reprojection, and reconstruction             |
 | `scripts/`                 | Reproducible acquisition/conversion, asset serving, captures, end-to-end verification                             |
 | `tests/`                   | GPU fixtures, independent references, animation/settings/UI checks                                                |
@@ -104,7 +104,7 @@ Each frame evaluates animation, updates affected geometry/normals and bounds, ga
 
 The ordinary pinhole perspective path builds primary geometry maps with native raster depth peeling, including backfaces and alpha cutouts. Rescue planes share that raster implementation. Cached maps provide geometric anchors; exact jittered lighting observations and per-sample presentation visibility still use ray tracing. Lens/custom-projection, GI and separate six-view/transport paths keep their existing geometry-query fallback. See [primary raster geometry and disocclusion](docs/sample-history.md#primary-raster-geometry-and-disocclusion).
 
-Diffuse sample reprojection supports perspective, orthographic, fisheye, and Panini cameras, including aperture sampling. Lens records retain their original aperture coordinates. Projection uses native WGSL `f32` vectors and matrices. Camera settings are grouped under `camera`; path depth and samples per frame are `gi.bouncesDepth` and `gi.samplesPerBounce`. Older flat capture JSON is migrated at the settings boundary. Changing samples per frame or pixel rendering probability preserves history. The multiview cache reprojects stored positions through the current projection and retained aperture coordinates; the original renderer clears incompatible history when projection/lens settings change. The separate transport experiment retains its pinhole perspective/orthographic restriction.
+Diffuse sample reprojection supports perspective, orthographic, fisheye, and Panini cameras, including aperture sampling. Lens records retain their original aperture coordinates. Projection uses native WGSL `f32` vectors and matrices. Camera settings are grouped under `camera`; path depth and samples per frame are `gi.bouncesDepth` and `gi.samplesPerBounce`. Older flat capture JSON is migrated at the settings boundary. Changing samples per frame or pixel rendering probability preserves history. Secondary views require diffuse pinhole perspective rendering with GI and transport disabled. Other camera modes use ordinary viewport history, clearing incompatible history when projection/lens settings change. The separate transport experiment retains its pinhole perspective/orthographic restriction.
 
 Mesh BLAS data is shared by instances and static topology is cached in a separate, checksummed binary sidecar during preparation. Scene downloads are checked against prepared-file hashes. Instance transforms carry world/inverse matrices; local ray directions keep their original length so intersection distances remain world-space distances. Animation refits stable mesh/TLAS topology instead of rebuilding static geometry.
 
@@ -126,46 +126,16 @@ Put scene conversion and animation in `src/scene`, reusable shader logic in `src
 
 Original related work: [gnikoloff/webgpu-raytracer](https://github.com/gnikoloff/webgpu-raytracer).
 
-## Six-view scene cache
+## Secondary-view scene cache
 
-The diffuse renderer retains finite surface observations in six exclusive camera-relative angular domains. Each has XY, XZ± and YZ± planes. Auxiliary rays only discover geometry, with the same BVH and alpha-cutout rules as ordinary tracing. Viewport camera rays, configured camera peels and existing GI walks supply all lighting observations. GI observations can populate offscreen cache regions; secondary views never launch their own lighting paths.
+Enable **Secondary views** under **Render → Reprojection** to retain observations in Back, Right, Left, Up and Down camera-relative directions. **Secondary rescue planes** independently adds XZ± and YZ± planes to each enabled direction. Native raster passes generate geometry peels; viewport camera rays supply lighting observations. The extension currently supports diffuse, perspective, pinhole rendering without GI or sample transport. Other modes use their existing viewport renderer.
 
-Each retained point has one storage bucket. Geometry fragments have conservative depth intervals over transformed cells; separated surfaces cannot be combined to make room. Layer zero has dense addressing, deeper layers use 8×8 occupancy masks and compact cell records, and payloads are allocated from occupied-record pools. The viewport and GI use transient dense worksets. Two pages per cache pool respect device buffer limits; allocations and replacements are staged between frames. A recoverable layout failure keeps the previous usable cache. The shared route requires 16 storage bindings per compute stage and reports a fallback explanation on smaller devices.
+Every point owns one cache cell. Cells keep separate own, neighbor and inherited-only grace groups. Layer zero uses dense addressing; deeper layers use sparse occupancy and allocated records. Migration, admission, retention and presentation run on the GPU. The former CPU-managed multiview backend and experimental GPU builders have been removed.
 
-Retained observations have a reprojection grace capacity of **2N** per cell by
-default. Fresh observations cannot grow a cell beyond its nominal N; replacement
-policies can refresh a full or overfull cell without increasing its count. Set
-the reprojection capacity multiplier to 1 for the strict-cap comparison. Grace
-payloads allocate on demand and may increase memory and processing cost. Geometry
-and layer-separation rules still apply to every observation.
+**Render → Multiview cache** configures enabled directions, relative or absolute base resolutions, and layers per additional view. Forward keeps the viewport and rescue-plane settings. Default D is 128, limited to the shorter viewport dimension; Back uses half the primary axes, and sides use quarter-resolution square XY grids. All directions share the quotas under Reprojection. Layout changes require **Apply cache layout**.
 
-Final assembly uses count/scan/scatter/gather worklists and exact point projections into half-open viewport pixels. It checks visibility along each retained point’s actual display-camera ray; a cache layer is not a visible camera layer. Fragment footprints do not spread radiance into neighbors. With coarse cache grids, Keep first, or zero rendering probability, persistent holes are possible and are left empty. Existing optional reconstruction filters remain a separate display operation.
+Presentation classifies each point's exact display pixel and visibility, then gathers samples using compute passes. Storage overlap does not spread colors into neighboring display pixels. Finite capacities, coarse grids and limited layers can discard samples; with rendering probability zero, genuine empty pixels stay empty. Debug's cache preview reads retained observations on demand. See [sample storage and frame flow](docs/sample-history.md).
 
-Viewport classification rejects clipped points before reading radiance or GI
-state and shares each finite point's exact visibility result across gather and
-composition. Resolved layout descriptors are reused until configuration changes;
-geometry discovery updates descriptors without rebuilding or repacking samples.
-Sample migration still runs when the camera-relative bins change.
+Run `npm run benchmark:multiview` to compare primary-only history, Forward rescue planes and secondary views. It writes captures, frame measurements and memory reports to `.cache/multiview`. Controls include `BENCH_FRAMES`, `BENCH_MOVING`, `BENCH_WALL_MS`, `BENCH_POLICY` and `BENCH_OUTPUT`. First-frame measurements include shader compilation.
 
-**Render → Multiview cache** holds nested view disclosures and plane rows. New view-layout edits require **Apply cache layout**. The existing camera-ray peel count is independent of each plane’s cache layers. Base N defaults to **1**; per-view capacity 0 inherits it. The default depth axis is D=128, limited to the shorter viewport dimension; b=4 world units. Back axes use half the forward resolution, and side XY buffers are square at one quarter of the shorter viewport dimension. Depth layers scale resolution, capacity and initial occupancy reservations by 0.5 per layer. Occupancy estimates grow when exceeded; capacities and layer counts are hard limits. Debug offers view/plane/layer radiance and depth previews, and the panel reports occupancy, retained counts, rejection reasons and allocation by layer. Scene switches preserve the chosen controls and disclosures.
-
-The transformed-cell normal metric is the default. World-ray alignment is available for comparison. Both try XY when accepted, then ranked finite auxiliary projections, with a best-finite fallback. Cached GI state is shared by exact position, triangle and oriented side; neighbor references are remapped when records move. The viewport working set schedules updates independently of cache capacity, cycling among retained points so larger per-view caches can fill and continue learning. PBR and sample transport use their existing renderer and report that the shared cache is inactive.
-
-This first implementation keeps sparse allocation and retention management on the CPU, with compact GPU readbacks. Visibility, exact-pixel worklists, lighting and GI evaluation remain on the GPU. CPU migration and rebuilding currently dominate frame time in the reference benchmark, especially during movement. It is a correctness implementation, not a performance replacement for the original route.
-
-Run the reproducible comparison with:
-
-```sh
-npm run benchmark:multiview
-```
-
-It writes stationary/moving PNGs, fixed-frame and warmed wall-time comparisons for both normal metrics and the original renderer, GPU identification, per-layer occupancy, persistent empty-pixel counts and memory reports to `.cache/multiview`. Set `BENCH_FRAMES`, `BENCH_MOVING`, `BENCH_WALL_MS`, `BENCH_POLICY` (0 Replace oldest, 2 Keep first), or `BENCH_OUTPUT` to customize it. First-frame times include shader compilation and should be interpreted separately from warmed measurements. End-to-end wall time includes CPU migration and readbacks; the frame GPU interval excludes geometry preparation. The existing pass profiler can include cache passes with `BENCH_MULTIVIEW=1`; its default remains the original single-view renderer.
-
-Run `npm run profile:renderer` for separate CPU sampling, per-pass GPU timestamps,
-and nested cache wall-time scopes. See [profiling workloads and interpretation](docs/profiling.md).
-Detailed per-layer cache statistics are opt-in under Debug → Diagnostic views.
-
-The [renderer issue register](docs/renderer-issues.md) tracks confirmed defects,
-reported problems, dependencies and validation. `npm run benchmark:renderer`
-runs the fixed three-browser forward-five-plane acceptance workload and reports
-failed performance/readback gates explicitly.
+Run `npm run profile:renderer` for CPU sampling, GPU pass timestamps and wall-time scopes; see [profiling](docs/profiling.md). [Earlier measurements and the issue register](docs/renderer-issues.md) retain the history of the removed backend.

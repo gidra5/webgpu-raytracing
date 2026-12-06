@@ -26,7 +26,6 @@ it.each([1.5, 2])(
       randomSeed: 42,
       camera: { near: 0.01, far: 50 },
       multiview: {
-        enabled: false,
         reprojectionCapacityScale: 2,
         linearRange: 1,
       },
@@ -232,7 +231,7 @@ it.each([SampleRetention.ReplaceOldest, SampleRetention.UniformReservoir])(
     const state = createTestState();
     state.setSettings({
       randomSeed: 42,
-      multiview: { enabled: false, reprojectionCapacityScale: 1 },
+      multiview: { reprojectionCapacityScale: 1 },
       reprojection: {
         secondaryPlanes: true,
         secondaryDepthResolution: 16,
