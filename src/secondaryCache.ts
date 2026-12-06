@@ -46,7 +46,9 @@ export function validateSecondaryAllocation(
   const cells = 2 * (width + height) * depth * layers,
     slots = cells * retainedCapacity,
     primary = width * height * layers * viewportSampleCapacity(s),
-    pixels = width * height;
+    pixels = width * height,
+    fresh = pixels * layers * s.gi.samplesPerBounce,
+    sources = primary + slots + fresh;
   const limit = Math.min(
     limits.maxBufferSize,
     limits.maxStorageBufferBindingSize
@@ -54,19 +56,21 @@ export function validateSecondaryAllocation(
   if (
     ![cells, slots, primary].every(Number.isSafeInteger) ||
     slots >= 0xffffffff ||
-    primary + slots >= 0xffffffff ||
+    sources >= 0x3fffffff ||
     Math.max(
       slots * 40 + Math.ceil(slots / 32) * 4,
-      (20 +
-        2 * (primary + slots) +
+      // Header, counters and conservative WGSL array-alignment padding.
+      (24 +
+        2 * sources +
+        fresh * 10 +
         primary +
-        3 * (pixels * layers + cells) +
+        5 * (pixels * layers + cells) +
         primary +
         slots) *
         4
     ) > limit ||
     Math.max(
-      17 + primary + slots * 2,
+      17 + sources + slots,
       9 + 3 * pixels + slots + 2 * Math.ceil(pixels / 256)
     ) *
       4 >
@@ -97,6 +101,12 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
   const independentOwners =
     import.meta.env.DEV &&
     new URLSearchParams(location.search).get('rescueOwners') === 'independent';
+  const backwardOnly =
+    import.meta.env.DEV &&
+    new URLSearchParams(location.search).get('rescueOwners') === 'backward';
+  const sharedNeighbors =
+    import.meta.env.DEV &&
+    new URLSearchParams(location.search).get('rescueNeighbors') === 'shared';
   const inlineVisibility =
     import.meta.env.DEV &&
     new URLSearchParams(location.search).get('rescuePresentation') === 'inline';
@@ -177,14 +187,20 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
     // their immutable sources so tracing can release records it replaces. After
     // tracing that column holds display counts, then the displayed source IDs
     // consumed by reconstruction; storage-cell geometry is not display geometry.
-    const ownerWords = 4 + (primarySlots + slots) * 2;
+    const freshSlots =
+      width * height * layers * state.store.gi.samplesPerBounce;
+    const sourceSlots = primarySlots + slots + freshSlots;
+    const ownerWords = 4 + sourceSlots * 2;
     const inverseWord = Math.ceil(ownerWords / 4) * 4;
     const countCells = width * height * layers + cells;
     const countWord = inverseWord + primarySlots;
     const offerWord = countWord + countCells * 2;
     const offerCountWord = offerWord + primarySlots + slots;
-    const metadataWords =
+    const intervalBase =
       offerCountWord + countCells + (independentOwners ? countCells : 0);
+    const intervalWord = Math.ceil(intervalBase / 2) * 2;
+    const freshWord = intervalWord + countCells * 2;
+    const metadataWords = freshWord + freshSlots * 10;
     const statsWord = Math.ceil(metadataWords / 4) * 4;
     const inputWords = statsWord + 12;
     const diagnosticCapacity = diagnostics ? primarySlots : 0;
@@ -227,11 +243,11 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
           0,
           0,
           0,
-          primarySlots + slots,
+          sourceSlots,
           0,
           0,
           0,
-          primarySlots + slots * 2,
+          sourceSlots + slots,
           0,
           0,
           0,
@@ -242,7 +258,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         // Only two classes remain: unmatched sources and vacant fallback slots.
         // Assigned cells use backward gather, not this count/scan/scatter index.
         2,
-        primarySlots + slots * 2,
+        sourceSlots + slots,
         {
           tag: (r) => gpu.tagResource(r, 'multiview'),
           indirect: true,
@@ -272,7 +288,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         linear,
         logRange,
         state.store.reprojection.pointAccuracy,
-        0,
+        state.store.reprojection.cellFootprint,
       ]);
       parametersData.set([width, height, depth, layers], 8);
       planeWidths.forEach((w, i) =>
@@ -347,6 +363,11 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         slots,
         primarySlots,
         inputWords,
+        freshSlots,
+        sourceSlots,
+        freshWord,
+        intervalWord,
+        intervalBase,
         ownerWords,
         inverseWord,
         countWord,
@@ -356,10 +377,15 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         metadataWords,
         statsWord,
         independentOwners,
+        backwardOnly,
+        neighborCapacity: sharedNeighbors
+          ? capacity
+          : capacity - state.store.gBuffer.samples,
         inlineVisibility,
         retentionDiagnostics,
         rebuildFallback: true,
         rebuildCounts: preserved,
+        rebuildIntervals: true,
         diagnosticCapacity,
         diagnosticCounters,
         diagnosticRecords,
@@ -416,6 +442,11 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
           let source=presentedCacheWords[${r.inverseWord}u+pixel];
           var s:HistorySample;if source==0xffffffffu{return s;}
           if source<${r.primarySlots}u{return loadCurrentGeometry(source);}
+          if source>=${r.primarySlots + r.slots}u{
+            let at=${r.freshWord}u+(source-${r.primarySlots + r.slots}u)*10u;
+            s.position=bitcast<vec3f>(vec3u(presentedCacheWords[at],presentedCacheWords[at+1u],presentedCacheWords[at+2u]));s.faceIdx=presentedCacheWords[at+3u];
+            let object=presentedCacheWords[at+7u];s.objectIdx=select(object&0x7fffffffu,MISS_OBJECT,object==MISS_OBJECT);s.frontFace=select(object>>31u,0u,object==MISS_OBJECT);s.birth=presentedCacheWords[at+8u];return s;
+          }
           let at=(source-${r.primarySlots}u)*10u;
           s.position=bitcast<vec3f>(vec3u(presentedAuxiliaryWords[at],presentedAuxiliaryWords[at+1u],presentedAuxiliaryWords[at+2u]));
           s.faceIdx=presentedAuxiliaryWords[at+3u];let object=presentedAuxiliaryWords[at+7u];
@@ -435,7 +466,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         ${x.bindVarBuffer('read-only-storage', 'rescuePrevious:RescueWords', r.histories[bank()])}
         ${x.bindVarBuffer('storage', 'rescueCurrent:RescuePayload', r.histories[1 - bank()])}
         struct CacheAnchor{point:vec4u,normal:vec4f}
-        struct RescueInput{values:array<u32,${4 + r.primarySlots + r.slots}>,owners:array<atomic<u32>,${r.primarySlots + r.slots}>,${r.inverseWord - r.ownerWords ? `padding:array<u32,${r.inverseWord - r.ownerWords}>,` : ''}inverse:array<atomic<u32>,${r.primarySlots}>,cellCounts:array<u32,${r.countCells * 2}>,offers:array<atomic<u32>,${r.primarySlots + r.slots}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.width * r.height * r.layers + r.cells}>,` : ''}${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,12>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>` : ''}}
+        struct RescueInput{values:array<u32,${4 + r.sourceSlots}>,owners:array<atomic<u32>,${r.sourceSlots}>,${r.inverseWord - r.ownerWords ? `padding:array<u32,${r.inverseWord - r.ownerWords}>,` : ''}inverse:array<atomic<u32>,${r.primarySlots}>,cellCounts:array<u32,${r.countCells * 2}>,offers:array<atomic<u32>,${r.primarySlots + r.slots}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.width * r.height * r.layers + r.cells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * 10}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,12>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>` : ''}}
         ${x.bindVarBuffer('storage', 'rescueInput:RescueInput', r.input)}
         ${r.migration.pages.buffers.map((b, i) => x.bindVarBuffer('storage', `rescueMigration${i || ''}:RescueAtomicWords`, b)).join('\n')}
         ${r.projection.pages.buffers.map((b, i) => x.bindVarBuffer('storage', `rescueProjection${i || ''}:RescueAtomicWords`, b)).join('\n')}
@@ -470,6 +501,8 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       // Bank selection is uniform data: embedding it in WGSL would rebuild
       // every compute pipeline each time the histories swap.
       r.parametersData[13] = bank();
+      r.parametersData[14] = Number(r.rebuildIntervals || changed);
+      r.rebuildIntervals = false;
       device.queue.writeBuffer(r.parameters, 0, r.parametersData);
       if (frameFallback) {
         if (r.rebuildFallback) {
@@ -496,11 +529,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         dispatch('rescueRebuildCounts', encoder, Math.ceil(r.countCells / 64));
         r.rebuildCounts = false;
       }
-      dispatch(
-        'rescueInitialize',
-        encoder,
-        Math.ceil((r.primarySlots + r.slots) / 64)
-      );
+      dispatch('rescueInitialize', encoder, Math.ceil(r.sourceSlots / 64));
       encoder.clearBuffer(
         r.histories[1 - bank()],
         r.slots * 40,
@@ -509,7 +538,8 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
       dispatch('rescueCopyStatic', encoder, Math.ceil(r.countCells / 64));
       const offers =
         state.store.gBuffer.policy === SampleRetention.KeepFirst &&
-        !r.independentOwners;
+        !r.independentOwners &&
+        !r.backwardOnly;
       for (
         let round = 0;
         round <
@@ -520,7 +550,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
           : 1);
         round++
       ) {
-        if (offers)
+        if (offers && round === 0)
           encoder.clearBuffer(
             r.input,
             r.offerWord * 4,
@@ -536,7 +566,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
           dispatch(
             'rescueSelectOwners',
             encoder,
-            Math.ceil((r.primarySlots + r.slots) / 64)
+            Math.ceil(r.sourceSlots / 64)
           );
         dispatch(
           offers ? 'rescueGatherOffers' : 'rescueGatherCells',
@@ -548,37 +578,41 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
     end(encoder: GPUCommandEncoder, dispatch: Dispatch) {
       const r = resources();
       if (!r) return;
-      // Tracing has consumed fresh-space reservations. Old observations may
-      // now inherit the remaining grace slots without increasing fresh growth.
+      // Assign pending fresh observations and retry displaced records after tracing.
+      // Own-footprint counts, not temporary reservations, protect nominal slots.
       if (
-        state.store.gBuffer.policy === SampleRetention.KeepFirst &&
-        !r.independentOwners &&
-        r.capacity > state.store.gBuffer.samples &&
         state.store.pixelRenderProbability > 0 &&
         !state.store.reprojection.debug
       ) {
-        encoder.clearBuffer(
-          r.input,
-          r.offerWord * 4,
-          (r.primarySlots + r.slots + r.countCells) * 4
-        );
-        dispatch(
-          'rescueSelectOwners',
-          encoder,
-          Math.ceil((r.primarySlots + r.slots) / 64)
-        );
-        dispatch('rescueGatherOffers', encoder, Math.ceil(r.countCells / 64));
+        for (
+          let round = 0;
+          round < Math.min(4, Math.max(2, r.layers));
+          round++
+        ) {
+          if (round === 0)
+            encoder.clearBuffer(
+              r.input,
+              r.offerWord * 4,
+              (r.primarySlots + r.slots + r.countCells) * 4
+            );
+          dispatch('rescueSelectFresh', encoder, Math.ceil(r.freshSlots / 64));
+          dispatch(
+            state.store.gBuffer.policy === SampleRetention.KeepFirst &&
+              !r.independentOwners &&
+              !r.backwardOnly
+              ? 'rescueGatherOffers'
+              : 'rescueGatherCells',
+            encoder,
+            Math.ceil(r.countCells / 64)
+          );
+        }
       }
       if (r.diagnosticCapacity) {
-        dispatch(
-          'rescueDiagnose',
-          encoder,
-          Math.ceil((r.primarySlots + r.slots) / 64)
-        );
+        dispatch('rescueDiagnose', encoder, Math.ceil(r.sourceSlots / 64));
         dispatch(
           'rescueDiagnoseOccupancy',
           encoder,
-          Math.ceil((r.width * r.height * r.layers) / 64)
+          Math.ceil(r.countCells / 64)
         );
       }
       // Cell assignment is an index, not permission to destroy an observation.
@@ -588,7 +622,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         dispatch(
           'rescueOverflowCandidates',
           encoder,
-          Math.ceil((r.primarySlots + r.slots) / 64)
+          Math.ceil(r.sourceSlots / 64)
         );
         dispatch('rescueOverflowSlots', encoder, Math.ceil(r.slots / 64));
         encoder.copyBufferToBuffer(r.commands, 32, r.input, 0, 4);
@@ -614,7 +648,7 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
         dispatch(
           'rescueClassifyPresentation',
           encoder,
-          Math.ceil((r.primarySlots + r.slots) / 64)
+          Math.ceil(r.sourceSlots / 64)
         );
       dispatch(
         'rescueCompose',
@@ -675,10 +709,16 @@ export function createSecondaryCache(gpu: GPUContext, state: AppState) {
           inDomainBackground: u[10],
         };
         const placement = r.retentionDiagnostics
-          ? { noCapacity: u[11], unreachable: u[12], competition: u[13] }
+          ? {
+              noCapacity: u[11],
+              unreachable: u[12],
+              competition: u[13],
+              noDepthRange: u[14],
+            }
           : undefined;
+        const freshUnretained = u[15];
         read.unmap();
-        return { ...result, unmatched, placement };
+        return { ...result, unmatched, placement, freshUnretained };
       } finally {
         read.destroy();
       }

@@ -104,6 +104,35 @@ it('classifies visibility once per sample, matches inline presentation, and disa
           visibility.push(probe.counters[16]);
           if (mode === 'cached')
             expect(probe.counters[16]).toBeLessThanOrEqual(512);
+          if (mode === 'cached') {
+            // A fallback index must be a bijection over the physical unassigned
+            // records. Accepted-source flags previously raced with these reused
+            // mapping words and could silently replace a slot index with 1.
+            const capacity = viewportSampleCapacity(state.store),
+              primarySlots = 512 * capacity,
+              auxiliarySlots = 4 * 16 * 32 * 2 * capacity,
+              sourceSlots = primarySlots + auxiliarySlots + 512;
+            const scratch = new Uint32Array(
+              await renderer.readBuffer('Secondary gather and fallback scratch')
+            );
+            const count = scratch[0],
+              start = 4 + sourceSlots + primarySlots,
+              mappings = Array.from(scratch.subarray(start, start + count));
+            const auxiliary = new Uint32Array(
+              await renderer.readBuffer('Secondary samples ' + (frames % 2))
+            );
+            const flagged = new Set<number>();
+            for (let slot = 0; slot < auxiliarySlots; slot++)
+              if (
+                auxiliary[auxiliarySlots * 10 + Math.floor(slot / 32)] &
+                (1 << slot % 32)
+              ) {
+                expect(auxiliary[slot * 10 + 8]).toBeGreaterThan(0);
+                flagged.add(slot);
+              }
+            expect(mappings.length).toBe(flagged.size);
+            expect(new Set(mappings)).toEqual(flagged);
+          }
           for (let layer = 0; layer < 2; layer++) {
             const image = await renderer.captureLinear(layer);
             expect(Array.from(image.pixels).every(Number.isFinite)).toBe(true);

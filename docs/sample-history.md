@@ -97,9 +97,23 @@ in the perspective/log-depth coordinates, not exact triangle/cell clipping. Thes
 passes discover geometry only; they launch no lighting paths. Static maps are
 reused until the camera or geometry changes.
 
-Each current cell reconstructs a geometric anchor and queries neighboring cells
-in the previous cache's coordinate system, on all five planes and all layers.
-Previous retained fragments supply additional anchors when raster coverage misses.
+Each finite cell has a cached depth interval derived from its raster fragment's
+geometric triangle plane over the expanded cell footprint. XY uses perspective
+depth; auxiliary planes include the logarithmic depth mapping and unequal axis
+resolutions. Admission checks this interval on all five planes, without requiring
+the same triangle identity. Singular projections defer to another cell/plane.
+Ranges are not clipped at layer-center midpoints: that would exclude valid parts
+of sloped surfaces at silhouettes. Separate cell ranges can overlap; colors are
+never merged to widen a range. Current camera visibility remains a reuse rule.
+
+Backward gathering projects the destination cell's footprint and depth interval
+into the previous grids, including clipping against the previous near plane.
+The resulting search bounds include source cells' overlap, replacing the fixed
+neighbor radius for finite migration. Previous retained fragments supply
+additional search hints; admission still needs a compatible current depth range.
+A raster coverage gap can therefore leave no assigned cell, counted separately
+from capacity. Searches remain bounded by the
+configured grids and layer count, without walking indefinitely through surfaces.
 At a cell footprint of 1.5 pixels, half-open owner regions overlap by .25
 pixel on each side. Mixed surfaces may share a cell; triangle/normal identity is
 not a storage rejection rule. Distance to the anchor and normal agreement rank
@@ -108,10 +122,34 @@ each retry round. A source has only one canonical owner; no racing atomic claim
 arbitrates ownership. Retries can use remaining capacity on other layers/planes.
 The previous sample bank remains immutable throughout gathering.
 
+Own-footprint observations and neighbor-owned observations share a compact prefix.
+Its count word packs the total and own-footprint counts into two 16-bit fields.
+Neighbor observations may consume at most `C-N` slots, where `C=N*grace`; the
+nominal N slots remain available to own-footprint observations. Own observations
+inherited through reprojection can use all C slots. This protects coverage but
+can reject a neighbor even when a nominal slot is empty. Such losses are reported
+as capacity limits, separately from missing depth intervals and discovery failures.
+
 Development captures can compare per-round precomputed winners with independent
 evaluation of the same rule in each gather (`rescueOwners=independent`). Winners
-are never reused across moving frames. Primary camera tracing then adds fresh
-observations through the existing sampling/retention rules.
+are never reused across moving frames. `rescueOwners=backward` compares the
+backward-query backend; Keep first normally uses bounded per-cell offers.
+`rescueNeighbors=shared` is a diagnostic comparison that allows neighbors to use
+nominal capacity too, without changing the allocated memory.
+
+Primary camera tracing stages each fresh observation before retention. At an AA
+edge, a jittered ray's geometric peel can differ from the center-ray raster peel.
+An observation outside its originating cell's depth interval tries compatible
+neighbors, deeper configured layers and auxiliary planes. Transfers can use
+grace; fresh growth in the originating camera cell remains capped at N. A valid
+fresh observation rejected by retention can contribute to the current image
+without becoming temporal history. Policy-rejected proposals are display-only,
+so redistribution cannot bypass Replace oldest or Reservoir decisions.
+
+Scratch storage adds eight bytes per geometric cell for cached intervals and
+40 bytes per possible fresh observation for staging. Interval maps rebuild with
+camera, geometry or layout changes. Only staging birth words need clearing each
+frame. Count and ownership columns are reused for presentation, as described below.
 
 Presentation gathers current neighboring cells on every plane and layer before
 normalization. Auxiliary queries bound the projected pixel's depth span using
@@ -184,11 +222,13 @@ known to belong to that output have been found. The existing bounded neighbor
 recovery remains for nonempty outputs whose samples have not yet been found.
 This neither adds observations nor relaxes exact pixel/visibility ownership.
 
-Ownership also checks backward discoverability: an eligible destination must
+On backward-query backends, ownership also checks discoverability: a destination must
 actually be able to visit the source through its geometric anchor or retained-
 fragment hint. Ranking an unreachable cell used to strand observations despite
 available, reachable alternatives. The same deterministic rule is used by
-precomputed and independent ownership evaluation.
+precomputed and independent ownership evaluation. Keep-first's bounded offers
+deliver the selected source directly to the cell; they do not need this previous-
+grid discovery check. Both backends use the same presentation eligibility rules.
 
 After presentation consumes the count column, it stores a source-record index
 there for the displayed pixel/peel. Reconstruction reads that record from primary
@@ -251,8 +291,9 @@ their backward query path.
 Both frame banks keep a count per cell. Assigned records occupy a packed prefix;
 queries read only that prefix, and capacity checks are constant-time. Compatible
 grace increases rebuild counts once from the GPU-copied payloads. Counts exclude
-unassigned records. Candidate indices/counts are scratch, cleared each placement
-round. Auxiliary payloads use ordinary reads/writes because each cell has one
+unassigned records. Candidate indices/counts are scratch, initialized at the
+start of a placement stage and consumed/cleared by each cell's gather. Auxiliary
+payloads use ordinary reads/writes because each cell has one
 writer; only shared candidate IDs, flags and counters use atomics. The 40-byte
 auxiliary record format is unchanged.
 The count-bank selector is uniform data, so swapping frame banks reuses compiled
@@ -296,16 +337,14 @@ six-view/transport backends retain their existing fallback.
 Keep first previously treated storage occupancy as visible coverage. After an
 occlusion change, hidden or neighboring observations could fill a primary bucket
 and permanently stop fresh camera observations, leaving a noise-density silhouette
-of the old view even with reconstruction and motion blur off. Before migration,
-pixels selected by the unchanged stochastic rendering gate now compare retained
-points with the current primary surface. If their current surface is missing,
-the cell reserves room within nominal N for a fresh observation. Previous points
-are offered to other admissible cells; after tracing, one additional grace refill
-can use the now-released reservations. Capacity and Keep-first retention limits
-remain bounded. The reservation is transient metadata in the existing count word
-and is cleared at commit, without a new per-pixel buffer.
+of the old view even with reconstruction and motion blur off. The current rule
+checks the cell's depth interval and distinguishes own-footprint observations
+from neighbors occupying grace. Fresh camera work is capped by own-footprint N,
+not total bucket occupancy. The earlier transient fresh-space reservations are
+removed. Fresh edge observations that belong to another geometric peel are
+staged and routed to compatible cells after tracing, as described above.
 
-Zero rendering probability makes no fresh reservation and launches no new lighting
+Zero rendering probability stages no fresh observations and launches no new lighting
 paths. At low probabilities, newly exposed surfaces still refill gradually. The
 regression moves behind a foreground wall and back out: the old implementation
 left 100 of 1,024 displayed pixels permanently empty despite p=1. The corrected
@@ -326,7 +365,12 @@ Diffuse BRDF/PDF evaluation also avoids view-dependent half-vector calculations.
 
 The displayed Image view culls single-sided backs using the current primary raster
 normal and material sidedness, including when reconstruction or hole filling is
-enabled. Raw linear captures and geometry diagnostics retain the two-sided peels;
+enabled. It walks forward from the selected geometric peel to the first front-
+facing or explicitly double-sided surface (or background). A backface is skipped,
+not replaced with opaque black. Selection uses geometry rather than sample count:
+an unsampled front-facing surface still blocks deeper colors. Enough configured
+peels are required to represent the surface behind the culled backs.
+Raw linear captures and geometry diagnostics retain the two-sided peels;
 display culling does not delete their cached samples or reverse their lighting.
 
 This is separate from Keep-first fresh admission and from coverage after movement.

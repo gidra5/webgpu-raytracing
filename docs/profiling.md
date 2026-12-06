@@ -931,7 +931,7 @@ sizes), `.cache/retention-perf-off/results.json` (normal fallback-off performanc
 and `.cache/retention-complete-on/results.json` (equal original population with
 fallback). The previous comparison is `.cache/bottlenecks-current-512/results.json`.
 
-The new no-fallback cube-only test keeps all 126 finite observations through a
+The earlier no-fallback cube-only test kept all 126 finite observations through a
 64-step full orbit; its remaining losses are background directions, including
 172 in-domain capacity/contention losses. It also checks packed payload/count
 agreement. Stationary replacement tests ensure that Replace-oldest/Reservoir
@@ -939,3 +939,233 @@ retirement does not create unassigned history. Existing exact-pixel coverage
 and all-original retention benchmark gates remain unchanged: the corner runs
 above intentionally fail those stricter gates because domain exits are allowed
 and lost observations are not silently refilled.
+
+## Depth-bounded cells and useful layer reach (2026-12-06)
+
+The focused primary/rescue path now admits finite observations only inside a
+normal-derived cell depth interval, and limits neighboring observations to grace
+slots. Migration projects the cell's bounded volume into previous grids rather
+than choosing a fixed search radius. Fresh AA observations are staged so that a
+ray-peel/center-raster mismatch can move to another compatible cell or layer.
+This changes the representation relative to the unrestricted historical figures
+above; a full local bucket or absent geometric range can legitimately reject a
+record with fallback disabled. All-original benchmark gates remain strict.
+
+`RESCUE_LAYER_COVERAGE=1` adds an opt-in survey to `benchmark:rescue`.
+It requires `RESCUE_FALLBACK=0` and cached visibility classification.
+`RESCUE_LAYERS=1..16` sets the configured layer count. At checkpoints the survey
+reads the same frozen retained population and the existing visibility result,
+then counts observations and unique displayed pixels reachable through prefixes
+of one, two, four and all configured **storage** layers. This is hypothetical
+lookup truncation, not a rerun with less storage. It therefore isolates lookup
+coverage but does not measure a shorter lookup's GPU time or retention effects.
+Primary storage peels include backfaces; two storage layers do not mean two
+front-facing surfaces.
+
+The edge mask marks a pixel if its 3×3 raster neighborhood has a depth jump over
+`max(.1 world units, .1*depth)` or normal dot product below .8. It includes
+silhouettes and creases and is diagnostic only. Visibility is still checked at
+each observation's actual position. Survey readbacks run outside measured frames.
+
+Protocol: emissive cube in a corner, 60° FOV, near .01/far 1000, FAST seed 42,
+eight layers, N1/grace2/D128/b1, 1.5× footprints, no GI or reconstruction.
+Populate once at p=1, then use strict p=0 for 64 full-orbit steps of 5.625°.
+Checkpoints are 0, 30, 60 and 64. Sources preserve exact positions/radiance; no
+unknown, duplicated or changed-radiance records occur at these checkpoints.
+
+| Resolution / checkpoint | Edge pixels available with all layers | Missing with first layer | Missing with first two | Missing with first four | Missing with all eight |
+| ----------------------- | ------------------------------------: | -----------------------: | ---------------------: | ----------------------: | ---------------------: |
+| 64², initial            |                                   460 |                       11 |                      7 |                       0 |                      0 |
+| 256², initial           |                                 1,972 |                       56 |                     48 |                       0 |                      0 |
+| 64², orbit return       |                                   258 |                       10 |                      6 |                       0 |                      0 |
+| 256², orbit return      |                                   879 |                       29 |                     17 |                       0 |                      0 |
+
+The deepest currently visible observation is in storage layer **2** (zero based)
+at every sampled checkpoint in both runs. Finite hidden observations are stored
+as deep as layer 4 initially. Four-layer lookup recovers every visible retained
+observation in this fixture; eight adds none. This supports bounded lookup for
+the common case, without establishing a universal depth bound for other scenes.
+Most importantly, these percentages are relative to **surviving visible records**,
+not full image coverage. The returning image covers only 1,342/4,096 and
+13,143/65,536 pixels respectively after capacity/domain losses. Even the initial
+256² image has five exact-point holes; these are not implicitly reconstructed.
+
+Neighbor admission was also replayed with `RESCUE_NEIGHBORS=shared`, allowing
+neighbors to consume nominal slots in the same allocation:
+
+| Resolution | Final finite, grace-only neighbors | Final finite, shared slots | Final covered pixels, grace-only | Final covered pixels, shared |
+| ---------- | ---------------------------------: | -------------------------: | -------------------------------: | ---------------------------: |
+| 64²        |                              2,489 |                      2,512 |                            1,342 |                        1,353 |
+| 256²       |                             25,562 |                     25,745 |                           13,143 |                       13,229 |
+
+The modest gain does not currently justify a third neighbor pool or sacrificing
+nominal slots. Grace-only admission remains the default. In that run, in-domain
+losses are 2,103 capacity / 23 missing-range at 64² and 51,847 capacity / 59
+missing-range at 256², with zero discovery or retry-limit losses. Outside-domain
+losses are 28,153 / 446,819. Capacity means the bounded local candidate set is
+full or its neighbor quota is exhausted; this is not proof of a global optimum.
+
+The separate 32² cube-only regression now explicitly compares footprint widths:
+1.5× retains 119/126 finite observations (six capacity failures, one missing
+range); **2× retains all 126/126**, with the same four layers, N1/grace2/D128/b1.
+Both runs have zero discovery/retry failures, duplicates or changed radiance.
+Thus expanding the overlapping neighborhood resolves this case without deeper
+search or unassigned storage. Tests freeze the narrower footprint's loss bound
+and preserve the all-finite gate for 2×; they no longer call out-of-band storage
+successful reprojection. Flat-wall translation stays lossless; the layered,
+jittered translation fixture permits only explicitly attributed capacity losses.
+
+Timings are **GPU-contended**, as requested by the user; another renderer stayed
+running. Both variants include retention-counter readbacks and checkpoint surveys
+that perturb scheduling. Do not infer a speedup from their large timing difference:
+
+| Resolution | Grace-only stationary / moving median | Shared stationary / moving median | Renderer allocation, either variant |
+| ---------- | ------------------------------------: | --------------------------------: | ----------------------------------: |
+| 64²        |                      13.45 / 27.30 ms |                   6.90 / 16.70 ms |                           81.03 MiB |
+| 256²       |                      18.50 / 42.95 ms |                   9.20 / 23.15 ms |                          417.69 MiB |
+
+Memory is captured before validator/survey allocations and includes the renderer's
+geometry/history/staging resources. Allocation is the same in both variants.
+Artifacts: `.cache/cache-layer-reach/results.json` and
+`.cache/cache-layer-shared/results.json`. Set `RESCUE_CONTENDED=1` to record that
+timing context explicitly. Sample-based reconstruction remains a separate next
+step; this work does not fill exact-point holes or average across depth jumps.
+
+## Isolated depth-scaling profile (2026-12-06)
+
+Run `npm run benchmark:cache-depth` to separate presentation lookup depth from
+configured camera/cache depth. Controls are `DEPTH_SIZES` (256,512), `DEPTH_LAYERS`
+(1,2,4,8,16), `DEPTH_LOOKUP_LAYERS` (8), `DEPTH_FRAMES` (24), `DEPTH_MODE`
+(`lookup`, `configured`, `both`), `DEPTH_WARM_MS` and `DEPTH_OUTPUT`.
+
+The RTX 3070 was available without the other renderer running. The fixture is
+the same emissive cube/corner with FAST seed 42, 60° FOV, near .01/far 1000,
+N1/grace2, secondary depth resolution D128, b1 and 1.5× footprints. GI, bloom,
+motion blur, reconstruction and unassigned fallback are disabled. After one
+p=1 population frame, p stays zero: this measures cache maintenance, visibility
+and presentation, rather than new lighting paths.
+
+GPU columns below are **sums of timestamped compute/render pass durations**.
+They exclude buffer clears/copies, CPU encoding, scheduling and waits. Wall time
+is measured separately through frame completion; timestamp readback follows it.
+These are instrumented frames, not uninstrumented application FPS estimates.
+
+### Fixed population: presentation lookup
+
+One eight-layer renderer retains the same population while specialized compose
+pipelines vary only lookup depth, output peel count and optional support/neighbor
+recovery. The specialization constants exist only in development shaders and are
+absent from production builds; application defaults remain unchanged. All variants
+share resources and explicit pipeline layouts. Compilation and four settling
+frames are excluded. Three rounds alternate case order, collecting 24 frames per
+variant. Exact GPU validation confirms the frozen 512² population remains
+**2,097,137 records**, with zero missing/unknown/duplicated/changed-radiance records.
+
+| Lookup layers | Compose, all 8 output peels | Compose, main output only | Main output, recovery disabled | Main covered pixels, recovery enabled |
+| ------------- | --------------------------: | ------------------------: | -----------------------------: | ------------------------------------: |
+| 1             |                    6.815 ms |                   .907 ms |                        .284 ms |                               262,021 |
+| 2             |                    4.190 ms |                   .912 ms |                        .317 ms |                               262,031 |
+| 4             |                    2.238 ms |                   .466 ms |                        .390 ms |                               262,135 |
+| 8             |                    2.562 ms |                   .603 ms |                        .483 ms |                               262,135 |
+
+Only the compose kernel changes. Global classification still processes every
+record and costs approximately **2.94 ms** in each variant. At lookup depth four,
+classification plus composition costs about 5.17 ms for all eight outputs or
+3.40 ms for the main output. The latter is an experimental viewport-only assembly,
+not a production optimization; other renderer passes still process their usual
+layers, and debug/deep output correctness would need to be handled before shipping.
+
+The uncapped four/eight-layer cases recover the same visible coverage in this
+fixture. With support/neighbor recovery disabled, four layers cover 262,123
+pixels: twelve fewer. Lower caps make the existing retry logic more expensive,
+because classification still counts records in layers the compose variant cannot
+visit. This is why a one-layer cap can be slower than an eight-layer cap. It is
+not an inherent inverse relationship between lookup depth and cost. A production
+bounded-search policy must define its completion/counting and retry rules together.
+
+Recovery means querying auxiliary projections using the current surface, an
+already found sample, and up to eight neighboring geometry anchors when initial
+searches underfill a pixel. These are existing-record lookups, separate from
+unassigned fallback and new lighting. The disabled variant removes support and
+neighbor-hint retries while keeping the initial camera-anchor auxiliary lookup.
+
+The classification prepass is separate from storage admission: it projects current
+records, determines visibility/camera peel, atomically counts each output pixel's
+eligible observations, and stores one destination ID per record in scratch space.
+Gathering checks that ID before fetching radiance; it does not project or trace
+visibility again in the cached path. Without counts a complete gather must exhaust
+its candidate neighborhoods. For all-peel presentation their union covers much
+of the cache, so the benefit is sharing projection across overlapping searches,
+sharing visibility across output peels, and count-based early completion. The
+prepass does not eliminate that work; assess **classification plus gathering**.
+Its current implementation still repeats visibility with an unchanged camera/scene.
+
+### Configured layer count: full renderer
+
+This sweep recreates the renderer at each layer count. It intentionally includes
+the extra allocation, observations, native geometry maps and cache passes.
+Stationary frames follow 32 settling frames. Moving frames use a reversible
+±.003-radian orbit perturbation: maximum step about **.045° per frame**, following
+twelve settling moves. All cases use 24 measured stationary and moving frames.
+Sample loss over these small moves stays below 1.5%; counts are recorded, rather
+than comparing a mostly depleted full-orbit cache with a populated stationary one.
+
+The first unconditioned one-layer stationary window ran at a lower GPU power
+state and was an outlier. The configured sweep was repeated with
+`DEPTH_WARM_MS=250`: synthetic GPU work completes before each measured phase to
+condition clocks. It never overlaps timed rendering and is excluded from the
+timings. Clocks are not locked. This separates idle power-state effects from the
+depth trend; CPU/driver timing variation remains visible in wall times.
+
+| Configured layers | 256² stationary GPU | 256² moving GPU | 512² stationary GPU | 512² moving GPU | 512² moving wall median | 512² allocation |
+| ----------------- | ------------------: | --------------: | ------------------: | --------------: | ----------------------: | --------------: |
+| 1                 |             .772 ms |         .971 ms |            1.754 ms |        2.244 ms |                 9.60 ms |      153.53 MiB |
+| 2                 |            1.320 ms |        1.801 ms |            3.079 ms |        4.290 ms |                11.40 ms |      294.66 MiB |
+| 4                 |            1.840 ms |        4.012 ms |            5.309 ms |       10.915 ms |                19.80 ms |      576.91 MiB |
+| 8                 |            3.331 ms |       11.568 ms |           10.860 ms |       35.559 ms |                50.20 ms |    1,141.42 MiB |
+| 16                |            8.551 ms |       25.743 ms |           28.463 ms |       85.682 ms |                99.55 ms |    2,270.43 MiB |
+
+Allocation is captured before validator and warmup buffers; it includes a constant
+96 KiB of profiler resources. The raw initial/unconditioned profile captured
+memory after allocating its validator, so its memory figures additionally include
+`48*population + 64` bytes. Use the repeated sweep for allocation comparisons.
+
+Moving owner/gather rounds are **4, 4, 8, 16, 16** respectively. Repeatedly scanning
+larger slot/cell tables explains much of the superlinear moving growth.
+At 512² the moving pass breakdown is:
+
+| Stage, mean GPU duration summed over its passes | 4 layers | 8 layers | 16 layers |
+| ----------------------------------------------- | -------: | -------: | --------: |
+| Owner selection                                 |  4.36 ms | 16.86 ms |  38.33 ms |
+| Retention gather                                |  1.76 ms |  7.58 ms |  13.94 ms |
+| Visibility classification                       |  1.48 ms |  3.11 ms |   6.20 ms |
+| Compose all output peels                        |  1.05 ms |  3.19 ms |  15.78 ms |
+| Native geometry raster passes                   |   .18 ms |   .34 ms |    .65 ms |
+
+Means in this breakdown need not sum to the median total above. At eight layers,
+owner selection plus retention consumes about **69%** of mean GPU pass time.
+Native raster geometry is a small part of this fixture's GPU cost.
+
+Population also grows unnecessarily for the visible task: at eight layers the
+initial 512² cache contains 419,765 finite observations and 1,677,372 background
+direction records; sixteen layers retains the same finite count but **3,774,524**
+background records. Empty camera peels still generate/store directions tied to
+their originating peel. They are not all identical samples, but adding these
+records does not add finite-surface coverage here, and classification/assembly
+continues processing them.
+
+Priorities supported by these measurements:
+
+1. Bound and skip unnecessary owner/retention work using existing cell counts or
+   occupancy, instead of sweeping all physical slots through every retry round.
+2. Assemble only required output peels, with explicit debug/deep-output handling.
+3. Avoid redundant per-empty-peel background storage/work.
+4. Reuse unchanged visibility/assembly when camera, scene and records permit.
+5. Tune lookup depth with its counting/recovery policy. Four layers suffice for
+   this fixture's visible retained observations; this is not a universal bound.
+
+Artifacts: `.cache/cache-depth-profile/results.json` (fixed-population variants
+and initial power-state-dependent sweep), `.cache/cache-depth-steady/results.json`
+(repeated conditioned sweep). All cases report zero WebGPU validation errors;
+configured small-motion cases preserve radiance and have no duplicate/unknown
+records. These results do not establish performance for dense city geometry or GI.

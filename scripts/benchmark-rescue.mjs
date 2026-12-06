@@ -18,12 +18,25 @@ const diagnostics = process.env.RESCUE_DIAGNOSTICS === '1';
 const retentionDiagnostics = process.env.RESCUE_RETENTION_DIAGNOSTICS === '1';
 const owners = process.env.RESCUE_OWNERS ?? 'precomputed';
 const fallback = process.env.RESCUE_FALLBACK !== '0';
+const neighbors = process.env.RESCUE_NEIGHBORS ?? 'grace';
+if (!['grace', 'shared'].includes(neighbors))
+  throw Error('RESCUE_NEIGHBORS must be grace or shared');
 const presentation = process.env.RESCUE_PRESENTATION ?? 'cached';
 if (!['cached', 'inline'].includes(presentation))
   throw Error('RESCUE_PRESENTATION must be cached or inline');
 const profileFrames = Number(process.env.RESCUE_PROFILE_FRAMES ?? 0);
-if (!['precomputed', 'independent'].includes(owners))
-  throw Error('RESCUE_OWNERS must be precomputed or independent');
+const layerCoverage = process.env.RESCUE_LAYER_COVERAGE === '1';
+if (layerCoverage && presentation === 'inline')
+  throw Error('Layer coverage requires cached visibility classification');
+if (layerCoverage && fallback)
+  throw Error(
+    'Layer coverage requires RESCUE_FALLBACK=0 (assigned cells only)'
+  );
+const layers = Number(process.env.RESCUE_LAYERS ?? 4);
+if (!Number.isInteger(layers) || layers < 1 || layers > 16)
+  throw Error('RESCUE_LAYERS must be an integer from 1 to 16');
+if (!['precomputed', 'independent', 'backward'].includes(owners))
+  throw Error('RESCUE_OWNERS must be precomputed, backward or independent');
 if (!Number.isInteger(profileFrames) || profileFrames < 0)
   throw Error('RESCUE_PROFILE_FRAMES must be a nonnegative integer');
 const directory = process.env.RESCUE_OUTPUT ?? '.cache/rescue-resolution';
@@ -77,6 +90,7 @@ try {
     page.on('pageerror', (e) => console.error(e.message));
     const query = new URLSearchParams({
       rescueOwners: owners,
+      rescueNeighbors: neighbors,
       rescuePresentation: presentation,
     });
     if (diagnostics) query.set('rescueDiagnostics', '');
@@ -94,6 +108,8 @@ try {
         grace,
         linearRange,
         cellFootprint,
+        layers,
+        layerCoverage,
         diagnostics,
         retentionDiagnostics,
         owners,
@@ -155,7 +171,7 @@ try {
             near: 0.01,
             far: 1000,
           },
-          gBuffer: { layers: 4, samples, policy: SampleRetention.KeepFirst },
+          gBuffer: { layers, samples, policy: SampleRetention.KeepFirst },
           gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: samples },
           reconstruction: ReconstructionFilter.None,
           reconstructionOptions: { emaEnabled: false, fillHoles: false },
@@ -214,7 +230,7 @@ try {
             pixels = 0;
           const layers = [],
             pixelCounts = [];
-          for (let layer = 0; layer < 4; layer++) {
+          for (let layer = 0; layer < state.store.gBuffer.layers; layer++) {
             const image = await renderer.captureLinear(layer);
             let observations = 0,
               empty = 0,
@@ -312,12 +328,32 @@ try {
           validator = await createRescueValidator(
             renderer,
             sampleHistoryLayout(
-              size * size * 4,
+              size * size * layers,
               viewportSampleCapacity(state.store)
             ),
             frames
           );
-          const checkpoints = [{ step: 0, ...(await validator.check(frames)) }];
+          const layerSurvey = layerCoverage
+            ? (await import(root + 'tests/support/rescueLayerCoverage.ts'))
+                .rescueLayerCoverage
+            : undefined;
+          const survey = async () =>
+            layerSurvey?.(
+              renderer,
+              frames,
+              size,
+              size,
+              layers,
+              viewportSampleCapacity(state.store),
+              depth
+            );
+          const checkpoints = [
+            {
+              step: 0,
+              ...(await validator.check(frames)),
+              layerCoverage: await survey(),
+            },
+          ];
           // Warm up the p=0 branch and stationary maps before collecting timings.
           for (let i = 0; i < 12; i++) await frame();
           const still = [];
@@ -332,6 +368,7 @@ try {
             noCapacity: 0,
             unreachable: 0,
             competition: 0,
+            noDepthRange: 0,
           };
           for (let i = 0; i < steps; i++) {
             pose(i === steps - 1 ? 0.5 : 0.5 + ((i + 1) * 2 * Math.PI) / steps);
@@ -359,6 +396,7 @@ try {
                 ...(await validator.check(frames)),
                 pool: await renderer.inspectSecondaryMetrics(),
                 placement,
+                layerCoverage: await survey(),
               });
               if (placement)
                 console.log(
@@ -399,6 +437,7 @@ try {
             size,
             depth,
             samples,
+            layers,
             grace,
             linearRange,
             cellFootprint,
@@ -468,6 +507,8 @@ try {
         grace,
         linearRange,
         cellFootprint,
+        layers,
+        layerCoverage,
         diagnostics,
         retentionDiagnostics,
         owners,
@@ -491,9 +532,16 @@ try {
           grace,
           linearRange,
           cellFootprint,
+          layers,
+          layerCoverage,
+          timingContext:
+            process.env.RESCUE_CONTENDED === '1'
+              ? 'GPU contended'
+              : 'unspecified',
           diagnostics,
           retentionDiagnostics,
           owners,
+          neighbors,
           fallback,
           presentation,
           profileFrames,

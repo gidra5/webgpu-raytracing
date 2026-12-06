@@ -8,9 +8,17 @@ export default (s: RendererSettings, r: SecondaryCacheLayout) =>
   r.diagnosticCapacity
     ? /*wgsl*/ `
   @compute @workgroup_size(64) fn rescueDiagnoseOccupancy(@builtin(global_invocation_id) id:vec3u){
-    let cell=rescueInvocation(id);if cell>=viewport.x*viewport.y*${s.gBuffer.layers}u{return;}
-    var count=0u;for(var k=0u;k<SAMPLE_CAPACITY;k++){count+=select(0u,1u,currentSampleBirth(cell*SAMPLE_CAPACITY+k)!=0u);}
-    rescueInput.occupancy[cell]=count;
+    let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+${r.cells}u{return;}
+    let count=cacheCount(cell);var neighbors=0u;var previous:HistorySample;var mixed=false;
+    for(var k=0u;k<count;k++){
+      let sample=cacheCurrent(cacheBase(cell)+k);neighbors+=u32(!cacheCore(sample,cell));
+      if !cacheContains(sample,cell){atomicAdd(&rescueInput.counters[20],1u);}
+      if k>0u{mixed=mixed||sample.objectIdx!=previous.objectIdx||sample.faceIdx!=previous.faceIdx;}previous=sample;
+    }
+    if neighbors>${r.neighborCapacity}u{atomicAdd(&rescueInput.counters[21],1u);}
+    atomicAdd(&rescueInput.counters[22],u32(mixed));atomicAdd(&rescueInput.counters[23],neighbors);
+    atomicAdd(&rescueInput.counters[24],u32(count>0u));
+    if cell<CACHE_PRIMARY_CELLS{rescueInput.occupancy[cell]=count;}
   }
   @compute @workgroup_size(64) fn rescueDiagnose(@builtin(global_invocation_id) id:vec3u){
     let i=rescueInvocation(id);if i>=${r.primarySlots + r.slots}u{return;}

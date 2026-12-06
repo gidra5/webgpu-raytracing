@@ -403,7 +403,7 @@ export const defaultSettings = {
   gBuffer: { layers: 3, samples: 1, policy: SampleRetention.KeepFirst },
   depthLayer: 0,
   resolutionScale: 1,
-  pixelRenderProbability: 1,
+  pixelRenderProbability: 0.01,
   gi: {
     enabled: false,
     progressive: true,

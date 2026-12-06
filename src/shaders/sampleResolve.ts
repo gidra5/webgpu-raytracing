@@ -234,7 +234,7 @@ export default (
     if pixelRenders(pixel)&&!${settings.reprojection.debug} ${usesLegacyGI(settings) ? '&& (giParameters.paused==0u||counter==0u||frame.motion!=0u)' : ''} {
       for (var i = 0u; i < ${settings.gi.samplesPerBounce}u; i++) {
         ${usesLegacyGI(settings) && settings.camera.jitterStrength === 0 && settings.camera.circleOfConfusion === 0 ? 'if counter>0u&&frame.motion==0u&&giHasPrimary(&selected,count){break;}' : ''}
-        ${settings.gBuffer.policy === SampleRetention.KeepFirst ? (multiview ? 'if cacheFull{break;}' : `if count >= ${settings.gBuffer.samples}u ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }`) : ''}
+        ${settings.gBuffer.policy === SampleRetention.KeepFirst ? (multiview ? 'if cacheFull{break;}' : `${secondary ? `if rescueCoreSelected(idx,&selected,count)>=${settings.gBuffer.samples}u` : `if count >= ${settings.gBuffer.samples}u`} ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }`) : ''}
         beginSampling(pixel,layer,${SamplingPass.Camera}u,i);
         let film = vec2f(pixel) + vec2f(0.5) + (sample2D(${SampleDimension.Film}u) - 0.5) * ${settings.camera.jitterStrength};
         let ray = cameraRay(film, viewMatrix);
@@ -253,7 +253,7 @@ export default (
         let s = HistorySample(position, face, contribution, object,
           counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,giTraceSunFlags)' : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
         ${multiview ? 'mvFresh(idx,s);' : ''}
-        ${usesLegacyGI(settings) ? 'giRetainPrimary(&selected,&count,s);' : 'retainFreshSample(&selected, &count, s);'}
+        ${secondary ? 'rescueObserveFresh(idx,i,s);rescueRetainFresh(idx,&selected,&count,s);' : usesLegacyGI(settings) ? 'giRetainPrimary(&selected,&count,s);' : 'retainFreshSample(&selected, &count, s);'}
       }
     }
 

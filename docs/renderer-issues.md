@@ -295,3 +295,48 @@ research/features. Existing assessments and experiments are preserved.
   the three-peel sideways cube/wall test finds no missing accepted observations or
   interior wall trail, while allowing true subpixel silhouette gaps. This does not
   establish that every reported reference-room trail has been eliminated.
+- R02/R05/R12 depth-range follow-up: all five focused cache planes now enforce
+  normal-derived cell depth intervals, allow mixed triangles inside those ranges,
+  and restrict neighbor-owned observations to grace. Backward migration bounds
+  come from projecting the whole bounded cell volume, including near clipping.
+  Transient fresh-space reservations are replaced by own/neighbor counts and
+  staged AA observations that can move between geometric peels. Fixed-seed edge
+  and sideways tests check interval ownership, nominal capacity and presentation
+  discovery with reconstruction/fallback off. The 32² cube orbit preserves every
+  finite observation with 2× footprints; 1.5× retains 119/126, with six capacity
+  losses and one missing range. This narrower case is explicitly bounded, not
+  reported as lossless. Larger forward-only corner orbits still lose many records
+  through domain exits and local capacity pressure.
+- Layer-reach measurement: in eight-layer 64²/256² corner runs, the deepest
+  currently visible observation at sampled checkpoints occupies storage layer 2.
+  Four-layer lookup covers every surviving visible observation; eight adds none.
+  Two-layer lookup misses 7/48 initial edge pixels. This is a useful common-case
+  bound, not a guarantee for arbitrarily stacked geometry or a full-image coverage
+  claim. Unrestricted neighbor admission gains little retention in these runs;
+  grace-only neighbors remain the default without a separate pool. Timings are
+  contended and unsuitable for speedup claims. Protocol, raw artifacts and
+  remaining losses are in the depth-bounded section of profiling. Sample-based
+  reconstruction remains deferred.
+- Isolated depth profiling: the 512² moving sweep takes 10.92 / 35.56 / 85.68 ms
+  of GPU pass time at 4 / 8 / 16 layers. Owner selection and retention account for
+  about 69% at eight layers; native raster maps take only .34 ms. Retry rounds
+  grow 4,4,8,16,16 for 1,2,4,8,16 layers, repeatedly scanning larger dense tables.
+  Extra empty peels also add background-direction records after finite coverage
+  saturates. Fixed-population presentation experiments separate lookup depth,
+  output-peel assembly, classification and neighbor recovery. See the isolated
+  depth-scaling section of profiling for timings, controls and next priorities.
+- Fallback-index validation exposed a metadata reuse race: marking an old
+  physical source accepted during preservation could overwrite another thread's
+  fallback slot mapping in the same scratch array. Only fresh-source tail flags
+  now need updating at that phase; they are disjoint from physical-slot mappings.
+  The presentation regression checks the mapping is a bijection over physical
+  unassigned records as well as comparing cached and inline output. The timing
+  sweeps above disable fallback and are unaffected by this repair.
+- Camera backface presentation repair: the final image's single-sided mask had
+  returned opaque black, which still obscured surfaces behind it. Image selection
+  now advances through culled geometric peels to the next facing surface or
+  background. Raw/cache peels retain both orientations; double-sided surfaces
+  remain opaque. Tests cover multiple foreground backs, camera movement and hole
+  filling in both primary-only and rescue paths. A visible front surface is chosen
+  by geometry even when it has no retained observations, preventing deeper-color
+  leakage through an unsampled occluder.

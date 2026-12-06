@@ -10,8 +10,6 @@ node electron webgpu rt
 
 ssrt
 
-Make sample storage soft capped - we generate up to n samples, but allow additional m, so that we can smoothly move camera without discarding overflowing samples. Ideally total is proportional to Jacobian determinant aka area of the surface under the pixel
-
 Random tournament selection for importance sampling. kindof like resampling importance sampling?
 
 what do these do
@@ -80,6 +78,9 @@ motion blur approximation works, but not the sampled one. on a static scene ther
 
 Ray time. Instead of generating whole scenes at specific time, we store time corresponding to the ray in it, and as we traverse the bvh interpolate the instances
 Flight time? 
+Postprocessing applies motion blur and bloom, but since they are camera effects, they should be done at camera raygen step
+
+backface presentation is implemented in a strange way.
 
 NEE for lights. And stokes theorem that allows to sample around the edge?
 
@@ -101,4 +102,11 @@ implement presentation gather as rasterization pass
 migrate primary view layers into rasterization passes
 how does depth peeling work currently?
 
-Describe current pipeline in stages, one per pass
+Describe in detail the current pipeline in stages
+
+migrate to ray based pipeline, instead of frame based. Currently we trace one ray for each pixel, but as we now have quite comprehensive scene representation, we can instead choose specific points directly and simply create new samples or improve old ones, prioritizing noisy surfaces directly. Potentially as we converge visible surfaces, we can move on to deeper obstructed layers.
+This also allows us to directly express ray budget instead of scaling it with resolution always. Additionally it allows us to avoid depth layers walking, we can simply pick it directly.
+
+stochastically collect all samples - randomly stop collecting before full count, as further samples stop helping
+
+train predicting masked samples?

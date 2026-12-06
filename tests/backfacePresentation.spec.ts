@@ -6,7 +6,7 @@ import { createTestState } from './support/appState';
 import { cube, wall } from './support/secondaryScene';
 
 it.each([false, true])(
-  'culls single-sided backs from the image without removing cached peels (rescue: %s)',
+  'reveals the front surface behind a culled back without removing cached peels (rescue: %s)',
   async (rescue) => {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'width:16px;height:16px';
@@ -60,17 +60,17 @@ it.each([false, true])(
       state.setCamera([0, 0, 5], [0, 0, 0, 1]);
       expect(await pixel()).toEqual([0, 255, 0, 255]);
       state.setSettings({ pixelRenderProbability: 0, depthLayer: 1 });
-      expect(await pixel()).toEqual([0, 0, 0, 255]);
+      expect(await pixel()).toEqual([255, 0, 0, 255]);
       // Culling affects the displayed image, not the surface's radiance cache.
       const rear = await renderer.captureLinear(1),
         i = (8 + 8 * 16) * 4;
       expect(rear.pixels[i + 1]).toBeCloseTo(1, 5);
       expect(rear.pixels[i + 3]).toBeGreaterThan(0);
       state.setSettings({ reconstructionOptions: { fillHoles: true } });
-      expect(await pixel()).toEqual([0, 0, 0, 255]);
+      expect(await pixel()).toEqual([255, 0, 0, 255]);
       state.setRuntime('position', vec3.fromValues(0.04, 0, 5));
       state.cameraMoved();
-      expect(await pixel()).toEqual([0, 0, 0, 255]);
+      expect(await pixel()).toEqual([255, 0, 0, 255]);
       state.setSettings({ depthLayer: 2 });
       expect(await pixel()).toEqual([255, 0, 0, 255]);
       // Explicitly double-sided materials remain visible on an exit peel.
@@ -80,6 +80,41 @@ it.each([false, true])(
       });
       state.setSettings({ pixelRenderProbability: 1, depthLayer: 1 });
       expect(await pixel()).toEqual([0, 255, 0, 255]);
+
+      // The ordinary image must also look through a back-facing foreground
+      // sheet at geometric layer zero, including more than one consecutive back.
+      const back = (z: number) => {
+        const model = wall([
+          [-8, -8, z],
+          [-8, 8, z],
+          [8, 8, z],
+          [8, -8, z],
+        ]);
+        for (const face of model.faces) face.materialIdx = 0;
+        return model;
+      };
+      await renderer.loadScene({
+        name: 'Back-facing foreground sheets',
+        models: [back(1), back(0), scene.models[1]],
+        materials: scene.materials,
+      });
+      state.setSettings({
+        depthLayer: 0,
+        reconstructionOptions: { fillHoles: false },
+      });
+      state.setCamera([0, 0, 5], [0, 0, 0, 1]);
+      expect(await pixel()).toEqual([255, 0, 0, 255]);
+      const frontCache = await renderer.captureLinear(0);
+      expect(frontCache.pixels[i + 1]).toBeCloseTo(1, 5);
+      expect(frontCache.pixels[i + 3]).toBeGreaterThan(0);
+      state.setSettings({
+        pixelRenderProbability: 0,
+        reconstructionOptions: { fillHoles: true },
+      });
+      expect(await pixel()).toEqual([255, 0, 0, 255]);
+      state.setRuntime('position', vec3.fromValues(0.04, 0, 5));
+      state.cameraMoved();
+      expect(await pixel()).toEqual([255, 0, 0, 255]);
     } finally {
       await renderer.dispose();
       state.disposeState();

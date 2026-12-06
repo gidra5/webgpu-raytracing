@@ -26,6 +26,7 @@
     "profile:renderer": "node scripts/profile-renderer.mjs",
     "benchmark:cache-grace": "node scripts/benchmark-cache-grace.mjs",
     "benchmark:rescue": "node scripts/benchmark-rescue.mjs",
+    "benchmark:cache-depth": "node scripts/benchmark-cache-depth.mjs",
     "benchmark:sampling": "node scripts/benchmark-sampling.mjs",
     "sampling:prepare": "node scripts/sampling-assets.mjs",
     "sampling:verify": "node scripts/sampling-assets.mjs --verify",

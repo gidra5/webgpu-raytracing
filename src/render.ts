@@ -937,7 +937,7 @@ function createFramePipeline(
       fn getColor(idx: u32, pos: vec2f) -> vec3f {
         let upos = vec2u(pos);
         let clampedLayer = clamp(${store.depthLayer}, 0, max(${store.gBuffer.layers} - 1, 0));
-        let layer = u32(clampedLayer);
+        var layer = u32(clampedLayer);
 
         ${
           usesTransportHistory(store)
@@ -964,11 +964,18 @@ function createFramePipeline(
         if ${store.blitView == BlitView.Image} {
           ${
             primaryGeometryActive(store)
-              ? `// Cache peels retain both orientations, but image presentation does
-          // not show a single-sided back. Use current geometry, including empty
-          // pixels, so reconstruction cannot fill a culled face back in.
-          let surface=primaryRasterSurface(upos,layer);
-          if surface.object!=MISS_OBJECT&&displayMaterials[faces[surface.face].materialIdx].doubleSided==0u&&dot(surface.normal,surface.position-viewMatrix[3].xyz)>=0.0{return vec3f(0);}`
+              ? `// Geometry/cache peels retain both orientations. A culled back
+          // is transparent to the displayed camera: continue to the next peel
+          // instead of drawing an opaque black replacement. Select by geometry,
+          // not sample count; an unsampled front surface still occludes deeper ones.
+          loop {
+            let surface=primaryRasterSurface(upos,layer);
+            if surface.object==MISS_OBJECT{break;}
+            let back=displayMaterials[faces[surface.face].materialIdx].doubleSided==0u&&dot(surface.normal,surface.position-viewMatrix[3].xyz)>=0.0;
+            if !back{break;}
+            layer++;
+            if layer>=${store.gBuffer.layers}u{return vec3f(0);}
+          }`
               : ''
           }
           let value = ${store.motionBlur.enabled ? 'textureLoad(motionBlurImage, upos, layer)' : store.reconstruction === ReconstructionFilter.None && !store.reconstructionOptions.fillHoles && !store.reconstructionOptions.emaEnabled ? 'textureLoad(imageTexture, upos, layer)' : 'vec4f(textureLoad(reconstructedImage, upos, layer).rgb, 1)'};
