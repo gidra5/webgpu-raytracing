@@ -99,3 +99,34 @@ it('extrapolates manual camera translation and rotation across the centered shut
   );
   expect(first.at(1)[12]).toBe(1);
 });
+
+it('samples camera-only shutter poses without uploading geometry or lights', () => {
+  const camera = { position: [0, 0, 0], orientation: [0, 0, 0, 1] };
+  const scene: SceneAsset = {
+    name: 'Camera tour',
+    models: [],
+    materials: [],
+    cameras: [{ name: 'Camera', ...camera }],
+    evaluate: (_clip, time) => {
+      scene.cameras![0].position = [time, 0, 0];
+      return 'camera';
+    },
+  };
+  const geometry = vi.fn(),
+    lights = vi.fn();
+  const exposure = createMotionExposure(
+    scene,
+    { clip: 0, time: 1, speed: 1, loop: false, followCamera: true },
+    camera,
+    undefined,
+    1 / 60,
+    60,
+    geometry,
+    lights
+  );
+  expect(exposure.at(0.01)[12]).toBeCloseTo(1.01);
+  exposure.restore();
+  expect(scene.cameras![0].position).toEqual([1, 0, 0]);
+  expect(geometry).not.toHaveBeenCalled();
+  expect(lights).not.toHaveBeenCalled();
+});

@@ -39,8 +39,8 @@ export function createMotionExposure(
   const interval = dt > 0 ? dt : 1 / frameRate;
   const evaluate = (time: number) => {
     const changed = scene.evaluate?.(animation.clip, time, animation.loop);
-    if (changed) {
-      uploadGeometry(changed === 'geometry');
+    if (changed && changed !== 'camera') {
+      if (changed !== 'lights') uploadGeometry(changed === 'geometry');
       uploadLights();
     }
   };

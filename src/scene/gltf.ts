@@ -50,7 +50,7 @@ export type SceneAsset = {
     clip: number,
     time: number,
     loop: boolean
-  ) => false | 'geometry' | 'transforms';
+  ) => false | 'geometry' | 'transforms' | 'lights' | 'camera';
 };
 
 function textureRef(
@@ -151,13 +151,22 @@ export function sceneFromDocument(
   scene.traverse((node) => nodes.push(node));
   const models: Model[] = [],
     cache = new Map<Primitive, Model>();
-  const rest = nodes.map((node) => ({
-    node,
-    translation: [...node.getTranslation()],
-    rotation: [...node.getRotation()],
-    scale: [...node.getScale()],
-    weights: [...node.getWeights()],
-  }));
+  const animatedNodes = new Set(
+    root
+      .listAnimations()
+      .flatMap((clip) =>
+        clip.listChannels().map((channel) => channel.getTargetNode())
+      )
+  );
+  const rest = nodes
+    .filter((node) => animatedNodes.has(node))
+    .map((node) => ({
+      node,
+      translation: [...node.getTranslation()],
+      rotation: [...node.getRotation()],
+      scale: [...node.getScale()],
+      weights: [...node.getWeights()],
+    }));
   const deformers: { node: Node; primitive: Primitive; model: Model }[] = [];
   const instances: { node: Node; model: Model }[] = [];
   const makeMesh = (primitive: Primitive): Model => {
@@ -266,9 +275,13 @@ export function sceneFromDocument(
         Number(a.getName() === 'Ambient motion')
     )
     .map((animation, index) => ({
-      camera: animation
-        .listChannels()
-        .some((c) => !!c.getTargetNode()?.getCamera()),
+      camera: animation.listChannels().some((c) => {
+        let camera = false;
+        c.getTargetNode()?.traverse((node) => {
+          camera ||= !!node.getCamera();
+        });
+        return camera;
+      }),
       name: animation.getName() || `Clip ${index + 1}`,
       duration: 0,
       tracks: animation.listChannels().map((channel) => {
@@ -478,6 +491,37 @@ export function sceneFromDocument(
     orientation: n.getWorldRotation(),
     yfov: n.getCamera()!.getYFov(),
   }));
+  // A camera or its ancestors may animate without changing the radiance field.
+  // Include parent transforms and skin joints so mixed clips remain invalidating.
+  const GEOMETRY = 1,
+    TRANSFORMS = 2,
+    LIGHTS = 4,
+    CAMERA = 8;
+  const effects = new Map<Node, number>();
+  const affect = (node: Node, kind: number) => {
+    for (
+      let ancestor: Node | null = node;
+      ancestor;
+      ancestor = ancestor.getParentNode()
+    )
+      effects.set(ancestor, (effects.get(ancestor) ?? 0) | kind);
+  };
+  for (const { node } of instances) affect(node, TRANSFORMS);
+  for (const { node } of deformers) {
+    if (node.getSkin()) {
+      affect(node, GEOMETRY);
+      for (const joint of node.getSkin()!.listJoints()) affect(joint, GEOMETRY);
+    }
+  }
+  for (const node of lightNodes) affect(node, LIGHTS);
+  for (const node of cameraNodes) affect(node, CAMERA);
+  const morphNodes = new Set(deformers.map(({ node }) => node));
+  const pose = (node: Node) => [
+    ...node.getTranslation(),
+    ...node.getRotation(),
+    ...node.getScale(),
+    ...node.getWeights(),
+  ];
   let signature = '';
   return {
     name,
@@ -500,6 +544,7 @@ export function sceneFromDocument(
           const next = `${clip}:${time}:${loop}`;
           if (next === signature) return false;
           signature = next;
+          const previousPoses = rest.map(({ node }) => pose(node));
           for (const r of rest) {
             r.node
               .setTranslation(r.translation as any)
@@ -508,14 +553,44 @@ export function sceneFromDocument(
               .setWeights(r.weights);
           }
           evaluateClip(clips[clip] ?? clips[0], time, loop);
-          deform();
-          cameraNodes.forEach((n, i) =>
-            Object.assign(cameras[i], {
-              position: n.getWorldTranslation(),
-              orientation: n.getWorldRotation(),
-            })
-          );
-          return deformers.length ? 'geometry' : 'transforms';
+          let changed = 0;
+          rest.forEach(({ node }, i) => {
+            const previous = previousPoses[i],
+              current = pose(node);
+            if (current.slice(0, 10).some((value, k) => value !== previous[k]))
+              changed |= effects.get(node) ?? 0;
+            if (
+              morphNodes.has(node) &&
+              (current.length !== previous.length ||
+                current
+                  .slice(10)
+                  .some((value, k) => value !== previous[k + 10]))
+            )
+              changed |= GEOMETRY;
+          });
+          if (changed & GEOMETRY) deform();
+          else {
+            if (changed & TRANSFORMS)
+              for (const { node, model } of instances)
+                model.matrix = node.getWorldMatrix();
+            if (changed & LIGHTS) updateLights();
+          }
+          if (changed & CAMERA)
+            cameraNodes.forEach((n, i) =>
+              Object.assign(cameras[i], {
+                position: n.getWorldTranslation(),
+                orientation: n.getWorldRotation(),
+              })
+            );
+          return changed & GEOMETRY
+            ? 'geometry'
+            : changed & TRANSFORMS
+              ? 'transforms'
+              : changed & LIGHTS
+                ? 'lights'
+                : changed & CAMERA
+                  ? 'camera'
+                  : false;
         }
       : undefined,
   };

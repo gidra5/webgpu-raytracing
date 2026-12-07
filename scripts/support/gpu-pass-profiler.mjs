@@ -15,12 +15,18 @@ export function createGpuPassProfiler(device) {
   });
   const names = new WeakMap();
   const originalCompute = device.createComputePipeline;
+  const originalComputeAsync = device.createComputePipelineAsync;
   const originalRender = device.createRenderPipeline;
   const originalEncoder = device.createCommandEncoder;
   let recording = false,
     records = [];
   device.createComputePipeline = function (descriptor) {
     const pipeline = originalCompute.call(this, descriptor);
+    names.set(pipeline, descriptor.compute.entryPoint ?? 'main');
+    return pipeline;
+  };
+  device.createComputePipelineAsync = async function (descriptor) {
+    const pipeline = await originalComputeAsync.call(this, descriptor);
     names.set(pipeline, descriptor.compute.entryPoint ?? 'main');
     return pipeline;
   };
@@ -101,6 +107,7 @@ export function createGpuPassProfiler(device) {
     },
     dispose() {
       device.createComputePipeline = originalCompute;
+      device.createComputePipelineAsync = originalComputeAsync;
       device.createRenderPipeline = originalRender;
       device.createCommandEncoder = originalEncoder;
       readback.destroy();

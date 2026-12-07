@@ -15,7 +15,7 @@ import {
   diffusePrepareShader,
   diffuseComposeShader,
 } from './shaders/reconstructionDiffuse';
-import { mat4, vec2 } from 'gl-matrix';
+import { mat4, vec2, vec3, quat } from 'gl-matrix';
 import {
   createMotionExposure,
   shutterSamples,
@@ -51,6 +51,7 @@ import {
   TransportCorrectness,
 } from './store';
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -3429,14 +3430,32 @@ export async function createRenderer(
             state.runtime.animation.time,
             animation.loop
           );
-          if (changed) {
+          if (changed && changed !== 'camera') {
             active.invalidateCache();
-            active.updateGeometry(changed === 'geometry');
+            if (changed !== 'lights')
+              active.updateGeometry(changed === 'geometry');
             active.updateLights();
             state.resetCounter();
-            if (animation.followCamera && active.input.cameras?.length) {
-              const camera = active.input.cameras[0];
-              state.setCamera(camera.position, camera.orientation);
+          }
+          if (animation.followCamera && active.input.cameras?.length) {
+            const camera = active.input.cameras[0];
+            const position = vec3.fromValues(
+              ...(camera.position as [number, number, number])
+            );
+            const orientation = quat.fromValues(
+              ...(camera.orientation as [number, number, number, number])
+            );
+            if (
+              !vec3.exactEquals(position, state.runtime.position) ||
+              !quat.exactEquals(orientation, state.runtime.orientation)
+            ) {
+              // A tour is camera movement, not a preset jump. Preserve sample
+              // identities, GI counters and the sampling clock through reprojection.
+              batch(() => {
+                state.setRuntime('position', position);
+                state.setRuntime('orientation', orientation);
+                state.cameraMoved();
+              });
             }
           }
         }
