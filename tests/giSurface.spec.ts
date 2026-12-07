@@ -88,11 +88,9 @@ it('keeps a lit exit peel from self-shadowing during progressive GI updates at p
     reprojection: { secondaryPlanes: true, secondaryDepthResolution: 8 },
     gi: {
       enabled: true,
-      progressive: true,
+
       bouncesDepth: 1,
-      walkDepth: 1,
-      cacheSize: 0,
-      referencesPerPath: 1,
+
       paused: true,
     },
   });

@@ -32,9 +32,6 @@ it.each([false, true])(
       gi: {
         enabled: true,
         bouncesDepth: 1,
-        walkDepth: 1,
-        cacheSize: 8,
-        referencesPerPath: 0,
       },
     });
     const receiver = wall([

@@ -46,10 +46,8 @@ it.each([
       multiview: { views },
       gi: {
         enabled: true,
-        progressive: true,
+
         bouncesDepth: 1,
-        walkDepth: 2,
-        cacheSize: 2,
       },
     });
     const front = wall([

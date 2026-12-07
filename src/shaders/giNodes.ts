@@ -1,9 +1,7 @@
-import type { RendererSettings } from '../store';
 /** Exact oriented-surface keys select one owner among the frame's camera references.
  * Previous-frame geometry stays immutable until every retained node is remapped.
  */
-export default (settings: RendererSettings, neighbors: boolean) => {
-  const stride = Math.max(1, settings.gi.cacheSize);
+export default () => {
   return /* wgsl */ `
   const GI_HASH_SIZE=HISTORY_PIXELS*SAMPLE_CAPACITY*2u+1u;
   fn giSamePoint(a:HistorySample,b:HistorySample)->bool {
@@ -71,7 +69,7 @@ export default (settings: RendererSettings, neighbors: boolean) => {
         let old=previousHistory.states[previousNodeSlot(previous)];
         currentHistory.states[owner].updates=old.updates;
         currentHistory.states[owner].lastUpdate=old.lastUpdate;
-        ${neighbors ? `previousHistory.giRemap[previous]=owner+1u;` : ''}
+
       }
     }else{
       // Initial finite-depth seeds initialize a new node only. Feeding them
@@ -82,18 +80,7 @@ export default (settings: RendererSettings, neighbors: boolean) => {
       atomicAdd(&currentHistory.giAccum[owner].values[3],count);
       if slot==owner{currentHistory.states[owner].updates=0u;}
     }
-    ${
-      neighbors
-        ? `
-    if slot==owner {
-      for(var n=0u;n<${stride}u;n++) {
-        var entry=GINeighbor(0u,0u);
-        if previous!=0xffffffffu&&frame.inheritNeighbors!=0u{entry=previousHistory.giNeighbors[previous*${stride}u+n];}
-        currentHistory.giNeighbors[owner*${stride}u+n]=entry;
-      }
-    }`
-        : ''
-    }
+
   }
   @compute @workgroup_size(16,16)
   fn giInitializeNodes(@builtin(global_invocation_id) id:vec3u) {
@@ -121,17 +108,7 @@ export default (settings: RendererSettings, neighbors: boolean) => {
       }else{atomicAdd(&currentHistory.giMetrics[13],1u);}
     }
     if any(loadRawCurrentRadiance(slot)<vec3f(-1e-6)){atomicAdd(&currentHistory.giMetrics[14],1u);}
-    ${
-      neighbors
-        ? `
-    let neighbor=atomicLoad(&currentHistory.giAccum[slot].values[4]);
-    if neighbor>0u {
-      var destination=frame.counter%${settings.gi.cacheSize}u;
-      for(var n=0u;n<${settings.gi.cacheSize}u;n++){let e=currentHistory.giNeighbors[slot*${stride}u+n];if e.valid==0u||e.slot==neighbor-1u{destination=n;break;}}
-      currentHistory.giNeighbors[slot*${stride}u+destination]=GINeighbor(neighbor-1u,1u);
-    }`
-        : ''
-    }
+
   }
   `;
 };

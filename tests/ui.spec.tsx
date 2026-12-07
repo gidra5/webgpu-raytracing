@@ -661,12 +661,9 @@ it('exposes conditional transport controls, restores rejected edits and resets t
     expect(appState.store.gi.enabled).toBe(true);
     expect(appState.store.transport.method).toBe(TransportMethod.Off);
     expect(label('Indirect coverage')).toBeUndefined();
-    expect(label('Layer connection probability')).toBeDefined();
-    expect(label('Visibility neighbors/sample')).toBeDefined();
-    const progressive = label(
-      'Progressive cached bounces (experimental)'
-    )!.querySelector('input')!;
-    expect(progressive.checked).toBe(true);
+    expect(label('Layer connection probability')).toBeUndefined();
+    expect(label('Visibility neighbors/sample')).toBeUndefined();
+    expect(label('Progressive cached bounces (experimental)')).toBeUndefined();
     appState.setSettings({ reprojection: { secondaryPlanes: true } });
     const warm = label('Warm start new GI points')!.querySelector('input')!;
     expect(warm.checked).toBe(true);
@@ -685,14 +682,6 @@ it('exposes conditional transport controls, restores rejected edits and resets t
     expect(appState.store.gi.coherentSampling).toBe(false);
     expect(appState.runtime.historyRevision).toBe(coherenceRevision);
     expect(label('Pair preconditioner strength')).toBeUndefined();
-    progressive.click();
-    expect(appState.store.gi.progressive).toBe(false);
-    expect(label('Coherent GI rays')).toBeUndefined();
-    expect(label('Pair preconditioner strength')).toBeDefined();
-    progressive.click();
-    expect(label('Coherent GI rays')!.querySelector('input')!.checked).toBe(
-      false
-    );
     expect(label('Verification probability')).toBeUndefined();
     const resolution = label('Resolution scale')!.querySelector('input')!;
     resolution.value = '0.25';
@@ -732,7 +721,7 @@ it('exposes conditional transport controls, restores rejected edits and resets t
     expect(label('Bounces')).toBeDefined();
     expect(label('Samples per frame')).toBeDefined();
     gi.click();
-    expect(label('Indirect coverage')).toBeDefined();
+    expect(label('Indirect coverage')).toBeUndefined();
     expect(label('Bounces')).toBeDefined();
     appState.setSettings({ gi: { enabled: true, bouncesDepth: 6 } });
     giSection.querySelector<HTMLButtonElement>('.reset')!.click();

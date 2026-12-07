@@ -1,9 +1,14 @@
 import type { GPUContext } from '../gpu';
 import type { TextureData } from './geometry';
+import {
+  fetchVerifiedBytes,
+  parseBlockDDS,
+  uploadBlockMip,
+} from './blockTexture';
 
 /** Small images stay small. Array/layer addresses fit the existing material word. */
 export function planTextureArrays(
-  images: { width: number; height: number }[],
+  images: { width: number; height: number; format?: GPUTextureFormat }[],
   limits: Pick<
     GPUSupportedLimits,
     | 'maxTextureDimension2D'
@@ -11,19 +16,26 @@ export function planTextureArrays(
     | 'maxSampledTexturesPerShaderStage'
   >
 ) {
-  const buckets = new Map<number, number[]>();
+  const buckets = new Map<
+    string,
+    { size: number; indices: number[]; format?: GPUTextureFormat }
+  >();
   images.forEach((image, index) => {
     const size = Math.min(
       limits.maxTextureDimension2D,
       2 ** Math.ceil(Math.log2(Math.max(1, image.width, image.height)))
     );
-    if (!buckets.has(size)) buckets.set(size, []);
-    buckets.get(size)!.push(index);
+    const key = `${image.format ?? 'rgba8unorm'}/${size}`;
+    if (!buckets.has(key))
+      buckets.set(key, {
+        size,
+        indices: [],
+        ...(image.format ? { format: image.format } : {}),
+      });
+    buckets.get(key)!.indices.push(index);
   });
-  if (!buckets.size) buckets.set(1, []);
-  const groups = [...buckets]
-    .sort((a, b) => a[0] - b[0])
-    .map(([size, indices]) => ({ size, indices }));
+  if (!buckets.size) buckets.set('rgba8unorm/1', { size: 1, indices: [] });
+  const groups = [...buckets.values()].sort((a, b) => a.size - b.size);
   // Reserve three environment bindings and one prepared sampling atlas. Merge the smallest
   // buckets if necessary; this preserves detail without imposing a byte budget.
   const maxArrays = Math.max(1, limits.maxSampledTexturesPerShaderStage - 4);
@@ -35,14 +47,19 @@ export function planTextureArrays(
       0
     );
   while (arrayCount() > maxArrays && groups.length > 1) {
-    groups[1].indices.push(...groups[0].indices);
-    groups.shift();
+    const from = groups.findIndex((g) => !g.format);
+    const to = groups.findIndex((g, i) => i > from && !g.format);
+    // Native blocks cannot be resized or promoted into a larger array at upload.
+    if (from < 0 || to < 0) break;
+    groups[to].indices.push(...groups[from].indices);
+    groups.splice(from, 1);
   }
   const arrays = groups.flatMap((group) =>
     Array.from(
       { length: Math.max(1, Math.ceil(group.indices.length / maxLayers)) },
       (_, i) => ({
         size: group.size,
+        ...(group.format ? { format: group.format } : {}),
         indices: group.indices.slice(i * maxLayers, (i + 1) * maxLayers),
       })
     )
@@ -64,11 +81,24 @@ export function planTextureArrays(
 export async function uploadTextures(
   gpu: GPUContext,
   images: TextureData[] = [],
-  progress?: (message: string) => void
+  progress?: (message: string) => void,
+  signal?: AbortSignal
 ) {
-  const dimensions: { width: number; height: number }[] = [];
+  const dimensions: {
+    width: number;
+    height: number;
+    format?: GPUTextureFormat;
+  }[] = [];
   for (const image of images) {
-    if (image.width && image.height)
+    if (image.native) {
+      if (!gpu.device.features.has('texture-compression-bc'))
+        throw Error('Prepared BC textures require texture-compression-bc.');
+      dimensions.push({
+        width: image.native.width,
+        height: image.native.height,
+        format: image.native.format,
+      });
+    } else if (image.width && image.height)
       dimensions.push({ width: image.width, height: image.height });
     else {
       const bitmap = await createImageBitmap(
@@ -97,11 +127,11 @@ export async function uploadTextures(
           label: 'Material texture array',
           size: [size, size, count],
           mipLevelCount,
-          format: 'rgba8unorm',
+          format: array.format ?? 'rgba8unorm',
           usage:
             GPUTextureUsage.TEXTURE_BINDING |
             GPUTextureUsage.COPY_DST |
-            GPUTextureUsage.RENDER_ATTACHMENT,
+            (array.format ? 0 : GPUTextureUsage.RENDER_ATTACHMENT),
         });
       } finally {
         validation = await gpu.device.popErrorScope();
@@ -118,8 +148,16 @@ export async function uploadTextures(
         ) {
           const half = Math.ceil(array.indices.length / 2);
           pending.unshift(
-            { size, indices: array.indices.slice(0, half) },
-            { size, indices: array.indices.slice(half) }
+            {
+              size,
+              indices: array.indices.slice(0, half),
+              ...(array.format ? { format: array.format } : {}),
+            },
+            {
+              size,
+              indices: array.indices.slice(half),
+              ...(array.format ? { format: array.format } : {}),
+            }
           );
           progress?.('Retrying texture allocation in smaller arrays…');
           continue;
@@ -137,6 +175,40 @@ export async function uploadTextures(
         const imageIndex = array.indices[layer],
           image = images[imageIndex];
         addresses[imageIndex] = (textures.length - 1) * 65536 + layer;
+        signal?.throwIfAborted();
+        if (image.native) {
+          progress?.(
+            `Uploading BC7 texture ${imageIndex + 1}/${images.length} · ${size} px`
+          );
+          const source = parseBlockDDS(
+            await fetchVerifiedBytes(
+              image.native.uri,
+              image.native.sha256,
+              signal
+            )
+          );
+          if (
+            source.format !== array.format ||
+            source.width !== image.native.width ||
+            source.height !== image.native.height
+          )
+            throw Error(
+              'Prepared texture does not match its manifest: ' + image.name
+            );
+          const first = source.mips.findIndex(
+            (m) => m.width === size && m.height === size
+          );
+          if (first < 0 || source.mips.length - first !== mipLevelCount)
+            throw Error(
+              'Prepared texture is missing its mip chain: ' + image.name
+            );
+          source.mips
+            .slice(first)
+            .forEach((mip, level) =>
+              uploadBlockMip(gpu.device, texture!, mip, level, layer)
+            );
+          continue;
+        }
         const blob = new Blob([new Uint8Array(image.bytes)], {
           type: image.mimeType,
         });

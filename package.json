@@ -35,7 +35,8 @@
     "verify:app": "node scripts/verify-app.mjs",
     "verify:worker-app": "node scripts/verify-worker-app.mjs",
     "verify:city-scenes": "node scripts/verify-city-scenes.mjs",
-    "test:unit": "vitest --run tests/animation.spec.ts tests/scene.spec.ts tests/settings.spec.ts tests/ui.spec.tsx tests/environment.spec.ts"
+    "test:unit": "vitest --run tests/animation.spec.ts tests/scene.spec.ts tests/settings.spec.ts tests/ui.spec.tsx tests/environment.spec.ts",
+    "assets:compress": "node scripts/assets.mjs compress"
   },
   "license": "MIT",
   "devDependencies": {

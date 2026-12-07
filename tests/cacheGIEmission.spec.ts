@@ -37,12 +37,8 @@ it('preserves emitter radiance when publishing BRDF path hits and refining progr
     multiview: { views },
     gi: {
       enabled: true,
-      progressive: false,
+
       bouncesDepth: 2,
-      walkDepth: 1,
-      cacheSize: 0,
-      layerProbability: 1,
-      referencesPerPath: 0,
     },
   });
   const front = wall([
@@ -137,7 +133,7 @@ it('preserves emitter radiance when publishing BRDF path hits and refining progr
     };
     await emitted();
     state.setSettings({
-      gi: { progressive: true, bouncesDepth: 1, referencesPerPath: 1 },
+      gi: { bouncesDepth: 1 },
     });
     previous.clear();
     let hits = 0;

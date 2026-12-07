@@ -27,6 +27,7 @@ import { sampleHistoryMemoryLayout } from './shaders/sampleHistoryMemory';
 import {
   createSparseHistory,
   gatherSparseSamples,
+  sparseRecordFields,
   validateSparseHistoryAllocation,
 } from './sparseHistory';
 import { createGPU, type GPUContext, type PipelineBuilder } from './gpu';
@@ -47,8 +48,6 @@ import {
   viewportSampleCapacity,
   usesSampleField,
   validateCameraProjection,
-  TransportCoverage,
-  TransportCorrectness,
 } from './store';
 import {
   batch,
@@ -121,7 +120,6 @@ import pixelSampling from './shaders/pixelSampling';
 import giAccumulation, {
   GI_STAGES,
   GI_WORKGROUP_SIZE,
-  usesGINeighbors,
 } from './shaders/giAccumulation';
 import transportResolve, {
   TRANSPORT_BATCH_SIZE,
@@ -213,14 +211,9 @@ export type GIMetrics = {
   closestQueries: number;
   shadowQueries: number;
   referencePaths: number;
-  pairUpdates: number;
   contributingPaths: number;
-  cacheHits: number;
-  visibilityQueries: number;
-  discoveredNeighbors: number;
   admittedHits: number;
   droppedHits: number;
-  preconditionerFallbacks: number;
   radianceCacheHits: number;
   uncachedEndpoints: number;
   invalidUpdates: number;
@@ -746,6 +739,7 @@ function createFramePipeline(
           .map((b) => b.size)
       ),
       layout: sparsePrimary()!.layout,
+      samples: sparsePrimary()!.sampleReservation,
     })
   );
   const additionalViewMaps = createAdditionalViewMaps(
@@ -853,6 +847,7 @@ function createFramePipeline(
     screenGeometry
   );
   type SkyboxData = {
+    scale: number;
     texture: GPUTexture;
     importanceSampleTexture: GPUTexture;
     backgroundTexture: GPUTexture;
@@ -913,45 +908,36 @@ function createFramePipeline(
     [{ name: 'Seed', type: 'u32', offset: 0, bytes: 4 }]
   );
   const giParametersBuffer = createUniformBuffer(
-    48,
+    32,
     'GI accumulation parameters'
   );
-  gpu.tagResource(giParametersBuffer, 'uniforms', [
-    ...[
+  gpu.tagResource(
+    giParametersBuffer,
+    'uniforms',
+    [
       'gain',
       'offset',
       'exponent',
-      'layerProbability',
-      'coupling',
-      'references',
-      'walkDepth',
       'paused',
       'warmStart',
-      'padding0',
+      'errorRate',
       'padding1',
       'padding2',
     ].map((name, i) => ({
       name,
-      type: i < 6 ? 'f32' : 'u32',
+      type: i < 3 || i === 5 ? 'f32' : 'u32',
       offset: i * 4,
       bytes: 4,
-    })),
-  ]);
+    }))
+  );
   createEffect(() => {
-    const data = new ArrayBuffer(48),
+    const data = new ArrayBuffer(32),
       values = new Float32Array(data),
       words = new Uint32Array(data);
-    values.set([
-      store.gi.gain,
-      store.gi.offset,
-      store.gi.exponent,
-      store.gi.layerProbability,
-      store.gi.coupling,
-      store.gi.referencesPerPath,
-    ]);
-    words[6] = store.gi.walkDepth;
-    words[7] = Number(store.gi.paused);
-    words[8] = Number(store.gi.warmStart);
+    values.set([store.gi.gain, store.gi.offset, store.gi.exponent]);
+    words[3] = Number(store.gi.paused);
+    words[4] = Number(store.gi.warmStart);
+    values[5] = store.gi.errorRate;
     gpu.writeBuffer(giParametersBuffer, 0, data);
   });
   createEffect(() => {
@@ -969,7 +955,7 @@ function createFramePipeline(
         @builtin(position) Position: vec4f,
         @location(0) uv: vec2f,
       }
-      
+
       @vertex
       fn main(@builtin(vertex_index) VertexIndex: u32) -> VertexOutput {
         var output: VertexOutput;
@@ -1191,7 +1177,7 @@ function createFramePipeline(
       fn backgroundTexel(p:vec2i)->vec3f {
         let size=vec2i(textureDimensions(skyboxBackground));
         let x=((p.x%size.x)+size.x)%size.x;
-        return textureLoad(skyboxBackground,vec2i(x,clamp(p.y,0,size.y-1)),0).rgb;
+        return textureLoad(skyboxBackground,vec2i(x,clamp(p.y,0,size.y-1)),0).rgb*f32(${skybox().scale});
       }
       fn sampleSkyboxBackground(direction:vec3f)->vec3f {
         let uv=vec2f((atan2(direction.z,direction.x)*INV_PI+1.0)*0.5,acos(clamp(direction.y,-1.0,1.0))*INV_PI);
@@ -1206,7 +1192,7 @@ function createFramePipeline(
       // Function to sample the skybox
       fn sampleSkyboxTexture(uv: vec2f) -> vec3f {
         let color = textureSampleLevel(skyboxTexture, textureSampler, uv, 0);
-        return color.xyz * lightingParameters.shading.x;
+        return color.xyz * lightingParameters.shading.x * f32(${skybox().scale});
       }
 
       // Function to sample the skybox
@@ -1217,12 +1203,12 @@ function createFramePipeline(
 
         return sampleSkyboxTexture(uv);
       }
-      
+
       fn environmentPDF(direction:vec3f)->f32 {
         let uv=vec2f((atan2(direction.z,direction.x)*INV_PI+1.0)*0.5,acos(clamp(direction.y,-1.0,1.0))*INV_PI);
-        let height=f32(textureDimensions(skyboxTexture).y);
+        let height=f32(textureDimensions(skyboxImportanceSampleTexture).y);
         let center=(min(floor(uv.y*height),height-1.0)+0.5)/height;
-        return textureSampleLevel(skyboxTexture,textureSampler,uv,0).a*sin(center*PI)/max(sin(uv.y*PI),1e-10);
+        return textureSampleLevel(skyboxImportanceSampleTexture,textureSampler,uv,0).b*sin(center*PI)/max(sin(uv.y*PI),1e-10);
       }
       fn importanceSampleSkybox(random: vec2f) -> vec3f {
         let size=textureDimensions(skyboxImportanceSampleTexture);
@@ -1245,7 +1231,7 @@ function createFramePipeline(
       // Function to convert UV coordinates to a 3D direction vector
       fn uv_to_direction(uv: vec2<f32>) -> vec3<f32> {
         // Inverse of the equirectangular projection
-        let phi = (uv.x * 2 - 1) * PI; 
+        let phi = (uv.x * 2 - 1) * PI;
         let theta = uv.y * PI;
 
         let sinTheta = sin(theta);
@@ -1325,7 +1311,7 @@ function createFramePipeline(
                   'retainedOnly',
                   'sampleOffset',
                   'renderProbability',
-                  'inheritNeighbors',
+                  'padding',
                 ].map((name, i) => ({
                   name,
                   type: i === 7 ? 'f32' : 'u32',
@@ -1429,7 +1415,7 @@ function createFramePipeline(
     ${visibilityCache.bindings(x)}
     ${lightingParameters.bindings(x)}
     ${usesLegacyGI(store) ? x.bindVarBuffer('uniform', 'giParameters:GIParameters', giParametersBuffer) : ''}
-    struct FrameParameters {counter:u32,motion:u32,offset:vec2u,paused:u32,retainedOnly:u32,sampleOffset:u32,renderProbability:f32,inheritNeighbors:u32}
+    struct FrameParameters {counter:u32,motion:u32,offset:vec2u,paused:u32,retainedOnly:u32,sampleOffset:u32,renderProbability:f32,padding:u32}
     ${x.bindGroup()}
     ${x.bindVarBuffer('uniform', 'frame:FrameParameters', frameTiles().buffer, { size: 40, dynamic: true })}
     var<private> counter:u32;
@@ -1885,17 +1871,11 @@ function createFramePipeline(
   type GIPipeline = TransportPipeline & { stage: (typeof GI_STAGES)[number] };
   const giPipelines = createMemo<GIPipeline[] | undefined>((previous) =>
     usesLegacyGI(store) && !secondaryEnabled()
-      ? GI_STAGES.filter(
-          (stage) =>
-            stage.entryPoint !== 'giRelocateNeighbors' || usesGINeighbors(store)
-        ).map((stage) => ({
+      ? GI_STAGES.map((stage) => ({
           ...gpu.computePipeline(
             {
               shader: computeShader,
-              entryPoint:
-                stage.entryPoint === 'giWalk' && store.gi.walkDepth === 1
-                  ? 'giUpdateRoot'
-                  : stage.entryPoint,
+              entryPoint: stage.entryPoint,
             },
             previous?.find((entry) => entry.stage === stage)?.pipeline
           ),
@@ -1910,9 +1890,7 @@ function createFramePipeline(
         ? ''
         : !store.gi.enabled
           ? 'Full-scene direct lighting'
-          : store.gi.coverage === TransportCoverage.FullScene
-            ? `Full scene · reference depth ${store.gi.bouncesDepth}`
-            : `Retained-surface transport · reference depth ${store.gi.bouncesDepth}`
+          : `Full scene · reference depth ${store.gi.bouncesDepth}`
     )
   );
   const { canTimestamp, querySet, submit } = getTimestampHandler((times) => {
@@ -1923,12 +1901,12 @@ function createFramePipeline(
       renderPipeline({
         vertexShader: (x) => /* wgsl */ `
         ${structs}
-  
+
         ${x.bindVarBuffer('read-only-storage', 'bvh: array<BoundingVolume>', bvhBuffer)}
         ${x.bindVarBuffer('uniform', 'viewProjMatrix: mat4x4f', viewProjBuffer)}
-  
+
         const EDGES_PER_CUBE = 12u;
-  
+
         @vertex
         fn main(
           @builtin(instance_index) instanceIndex: u32,
@@ -1943,7 +1921,7 @@ function createFramePipeline(
           // let aMax = vec3f(1, 1, 1);
           var pos: vec3f;
           let fVertexIndex = f32(vertexIndex);
-                        
+
             //      a7 _______________ a6
             //       / |             /|
             //      /  |            / |
@@ -1955,11 +1933,11 @@ function createFramePipeline(
             //    | /             | /
             //    |/______________|/
             //    a0              a1
-  
+
           let dx = aMax.x - aMin.x;
           let dy = aMax.y - aMin.y;
           let dz = aMax.z - aMin.z;
-          
+
           let a0 = aMin;
           let a1 = vec3f(aMin.x + dx, aMin.y,      aMin.z     );
           let a2 = vec3f(aMin.x + dx, aMin.y,      aMin.z + dz);
@@ -1968,7 +1946,7 @@ function createFramePipeline(
           let a5 = vec3f(aMin.x + dx, aMin.y + dy, aMin.z     );
           let a6 = aMax;
           let a7 = vec3f(aMin.x,      aMin.y + dy, aMin.z + dz);
-  
+
           if (lineInstanceIdx == 0) {
             pos = mix(a0, a1, fVertexIndex);
           } else if (lineInstanceIdx == 1) {
@@ -2001,7 +1979,7 @@ function createFramePipeline(
         @fragment
         fn main() -> @location(0) vec4f {
           return vec4f(0.01);
-          // return vec4f(0.2); 
+          // return vec4f(0.2);
           // return vec4f(1);
         }
       `,
@@ -2034,7 +2012,6 @@ function createFramePipeline(
     );
   });
   let lastHistory: GeometryData | undefined;
-  let lastNeighborHistory: GeometryData | undefined;
   let bloomInvalid = true;
   async function renderFrame(
     now: number,
@@ -2077,9 +2054,7 @@ function createFramePipeline(
     const tileFloats = new Float32Array(tiles.data.buffer);
     for (let tile = 0; tile < tiles.count * tiles.batches; tile++) {
       tileFloats[(tile * tiles.stride) / 4 + 7] = store.pixelRenderProbability;
-      tiles.data[(tile * tiles.stride) / 4 + 8] = Number(
-        lastNeighborHistory === prevGeometryData()
-      );
+
       tiles.data[(tile * tiles.stride) / 4] = runtime.counter;
       tiles.data[(tile * tiles.stride) / 4 + 1] = motion ? 1 : 0;
       tiles.data[(tile * tiles.stride) / 4 + 4] = store.transport.paused
@@ -2149,12 +2124,6 @@ function createFramePipeline(
         layout.nodeHashOffset,
         layout.nodeHashSlots * 4
       );
-      if (usesGINeighbors(store))
-        encoder.clearBuffer(
-          prevGeometryBuffer(),
-          layout.giRemapOffset,
-          layout.slots * 4
-        );
     }
     if (usesTransportHistory(store))
       encoder.clearBuffer(geometryBuffer(), layout.metricsOffset, 64);
@@ -2246,11 +2215,7 @@ function createFramePipeline(
       store.gi.samplesPerBounce +
       (usesLegacyGI(store) ? store.gBuffer.samples : 0);
     const batchSize = rayBatchSize(preparationPaths);
-    const graphChanges =
-      store.gi.enabled &&
-      store.gi.bouncesDepth > 1 &&
-      store.gi.coverage === TransportCoverage.RetainedLayers &&
-      store.transport.correctness === TransportCorrectness.FiniteCorrect;
+    const graphChanges = false;
     const sampleBatches =
       !usesTransportHistory(store) || store.reprojection.debug
         ? 1
@@ -2324,20 +2289,13 @@ function createFramePipeline(
     if (gi) {
       for (const pipeline of gi) {
         const batchSize = pipeline.stage.fence
-          ? rayBatchSize(
-              pipeline.stage.perSample
-                ? store.gBuffer.samples
-                : store.gi.walkDepth + 1
-            )
+          ? rayBatchSize(pipeline.stage.perSample ? store.gBuffer.samples : 2)
           : boundedSubmissions
             ? Math.min(tiles.count, 32)
             : tiles.count;
         for (let first = 0; first < tiles.count; first += batchSize) {
           if (pipeline.stage.fence)
-            await budgetRayBatch(
-              Math.min(batchSize, tiles.count - first),
-              store.gi.walkDepth + 1
-            );
+            await budgetRayBatch(Math.min(batchSize, tiles.count - first), 2);
           // Small city tiles share a pass within the bounded batch. Ordinary
           // scenes retain per-tile passes, which benchmark faster at 128px.
           const tilesPerPass = boundedSubmissions ? batchSize : 1;
@@ -2544,8 +2502,27 @@ function createFramePipeline(
       });
       await device.queue.onSubmittedWorkDone();
     });
-    const primaryFits = await sparsePrimary()?.finish(submittedIndex);
-    const secondaryFits = await secondaryCache.checkAllocation();
+    // Drain both status mappings even if one allocation fails. The immutable
+    // committed bank and sampling clock remain usable for a later retry.
+    let primaryFits: boolean | undefined,
+      secondaryFits: boolean | undefined,
+      failedAllocation: unknown;
+    // Growth uses device-wide error scopes, so drain these sequentially.
+    try {
+      primaryFits = await sparsePrimary()?.finish(submittedIndex);
+    } catch (error) {
+      failedAllocation = error;
+    }
+    try {
+      secondaryFits = await secondaryCache.checkAllocation();
+    } catch (error) {
+      failedAllocation ??= error;
+    }
+    if (failedAllocation) {
+      readback?.destroy();
+      setRuntime('counter', runtime.counter - 1);
+      throw failedAllocation;
+    }
     if (primaryFits === false || !secondaryFits) {
       readback?.destroy();
       setRuntime('counter', runtime.counter - 1);
@@ -2558,7 +2535,6 @@ function createFramePipeline(
     lastHistory = submittedHistory;
     bloomInvalid = false;
     sampling.clock.advance(store.gi.samplesPerBounce);
-    lastNeighborHistory = usesGINeighbors(store) ? submittedHistory : undefined;
     if (readback) {
       try {
         await readback.mapAsync(GPUMapMode.READ);
@@ -2682,14 +2658,14 @@ function createFramePipeline(
           'closestQueries',
           'shadowQueries',
           'referencePaths',
-          'pairUpdates',
+          null, // Retired GI walk metric.
           'contributingPaths',
-          'cacheHits',
-          'visibilityQueries',
-          'discoveredNeighbors',
+          null, // Retired GI walk metric.
+          null, // Retired GI walk metric.
+          null, // Retired GI walk metric.
           'admittedHits',
           'droppedHits',
-          'preconditionerFallbacks',
+          null, // Retired GI walk metric.
           'radianceCacheHits',
           'uncachedEndpoints',
           'invalidUpdates',
@@ -2833,9 +2809,14 @@ function createFramePipeline(
                 for (let i = 0; i < capacity; i++) {
                   const at = i * sparseLayout.recordWords;
                   const start = i * (usesLegacyGI(store) ? 16 : 12);
-                  result.set(raw.subarray(at, at + 10), start);
-                  if (usesLegacyGI(store))
-                    result.set(raw.subarray(at + 10, at + 14), start + 12);
+                  const fields = sparseRecordFields(sparseLayout.recordWords);
+                  result.set(raw.subarray(at, at + 9), start);
+                  if (fields.priority) result[start + 9] = raw[at + 9];
+                  if (fields.gi) {
+                    result[start + 12] = raw[at + fields.state];
+                    result[start + 13] = raw[at + fields.state + 1];
+                    result[start + 15] = raw[at + fields.flags];
+                  }
                   const object = result[start + 7];
                   result[start + 7] =
                     object === 0xffffffff ? object : object & 0x7fffffff;
@@ -3207,7 +3188,8 @@ export async function createRenderer(
           check();
           state.setRuntime('loadingTitle', message);
           publishMemory();
-        }
+        },
+        signal
       );
       check();
       const materials = await uploader.loadMaterialsToBuffers(
@@ -3488,6 +3470,9 @@ export async function createRenderer(
           releaseSettings();
         }
       });
+    },
+    get textureCompressionSupported() {
+      return gpu.device.features.has('texture-compression-bc');
     },
     get memoryBytes() {
       return gpu.memoryBytes;

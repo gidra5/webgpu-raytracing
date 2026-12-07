@@ -364,13 +364,10 @@ try {
           },
           gi: {
             enabled: !!variant.gi,
-            progressive: true,
+
             bouncesDepth: variant.gi ? 1 : 2,
             samplesPerBounce: 1,
-            walkDepth: 1,
-            referencesPerPath: 1,
-            cacheSize: 8,
-            layerProbability: 1,
+
             paused: false,
           },
           reprojection: {

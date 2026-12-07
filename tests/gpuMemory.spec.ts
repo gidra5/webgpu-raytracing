@@ -81,7 +81,7 @@ import { sampleHistoryMemoryLayout } from '../src/shaders/sampleHistoryMemory';
 
 it('reflects history sections and record strides for every active layout', () => {
   for (const transport of [false, true])
-    for (const gi of [undefined, { cacheSize: 3 }])
+    for (const gi of [undefined, {}])
       for (const lens of [false, true])
         for (const reservoir of [false, true]) {
           const layout = sampleHistoryLayout(

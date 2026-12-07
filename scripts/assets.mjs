@@ -27,8 +27,10 @@ const profile =
     : (process.env.ASSET_PROFILE ?? 'full');
 if (!['full', 'preview'].includes(profile))
   throw new Error('Asset profile must be full or preview.');
-if (!['fetch', 'prepare', 'list'].includes(command))
-  throw new Error('Usage: assets.mjs fetch|prepare|list [scene-id ... | all]');
+if (!['fetch', 'prepare', 'compress', 'list'].includes(command))
+  throw new Error(
+    'Usage: assets.mjs fetch|prepare|compress|list [scene-id ... | all]'
+  );
 const ids = requested.length ? requested : ['all'];
 const scenes = ids.includes('all')
   ? catalog.filter((s) => s.source)
@@ -171,6 +173,26 @@ async function blender() {
 const fetched = new Map();
 for (const scene of scenes) {
   if (!scene.source) continue;
+  if (command === 'compress') {
+    const path = join(
+      project,
+      '.cache/prepared/scenes',
+      scene.id,
+      profile === 'preview' ? 'preview' : '',
+      'scene.glb'
+    );
+    if (!(await exists(path)))
+      throw Error(
+        'Prepare the scene before compressing its textures: ' + scene.id
+      );
+    run(process.execPath, [
+      '--import',
+      'tsx',
+      join(project, 'scripts/compress-textures.ts'),
+      path,
+    ]);
+    continue;
+  }
   const source = lock.sources[scene.source];
   const path = fetched.get(scene.source) ?? (await sourceFile(scene.source));
   fetched.set(scene.source, path);
@@ -332,6 +354,13 @@ for (const scene of scenes) {
       )
     );
   }
+  if (process.platform === 'win32')
+    run(process.execPath, [
+      '--import',
+      'tsx',
+      join(project, 'scripts/compress-textures.ts'),
+      join(output, 'scene.glb'),
+    ]);
   console.log('Prepared', scene.id);
 }
 if (command === 'prepare') {

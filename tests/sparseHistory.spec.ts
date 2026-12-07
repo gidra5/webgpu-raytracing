@@ -8,7 +8,59 @@ import {
   gatherSparseSamples,
 } from '../src/sparseHistory';
 
-it.each([10, 22])(
+it('allocates no payload for empty quotas, including layer zero', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let dispose = () => {};
+  const arena = createRoot((stop) => {
+    dispose = stop;
+    return createSparseHistory(gpu, () => ({
+      grids: [{ width: 8, height: 8, layers: 8 }],
+      capacity: 64,
+      recordWords: 13,
+      label: 'Empty quota test',
+    }));
+  });
+  const r = arena()!,
+    source = r.buffers()[0];
+  const read = gpu.device.createBuffer({
+    size: source.size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  try {
+    // Even the initial page plus all cell handles is smaller than dense layer-zero payloads.
+    expect(source.size).toBeLessThan(8 * 8 * 64 * 13 * 4);
+    const pipeline = gpu.computePipeline({
+      shader: (x) => `
+      struct Words{values:array<atomic<u32>>}
+      ${x.bindVarBuffer('storage', 'current:Words', source)}
+      ${sparseHistoryWGSL('s', r.layout, 'current', 'current')}
+      @compute @workgroup_size(1)fn main(){var sample:array<u32,13>;sample[8]=1u;sStore(0u,sample);}
+    `,
+    });
+    const e = gpu.device.createCommandEncoder();
+    r.begin(e, 0, false);
+    const pass = e.beginComputePass();
+    pass.setPipeline(pipeline.pipeline);
+    pipeline.bindGroups.forEach((b, i) => pass.setBindGroup(i, b));
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    e.copyBufferToBuffer(source, read);
+    gpu.device.queue.submit([e.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const words = new Uint32Array(read.getMappedRange());
+    expect(words[14]).toBe(1);
+    expect(sparseHistoryAddress(r.layout, words, 0)).toBeGreaterThan(0);
+    for (let slot = 1; slot < 8 * 8 * 64 * 8; slot++)
+      expect(sparseHistoryAddress(r.layout, words, slot)).toBe(-1);
+    read.unmap();
+  } finally {
+    read.destroy();
+    dispose();
+    gpu.dispose();
+  }
+});
+
+it.each([10, 14])(
   'grows sparse payloads and preserves deep cells and GI metadata (%i words)',
   async (recordWords) => {
     const gpu = await createGPU(
@@ -47,7 +99,7 @@ it.each([10, 22])(
           let cell=id.x;if cell>=${layout.cells}u{return;}
           // A whole first deep layer is empty, but the following ones are live.
           let info=sCell(cell);if cell>=63u&&cell<126u{return;}
-          var words:array<u32,${recordWords}>;words[0]=cell;words[8]=cell+1u;${recordWords >= 14 ? 'words[10]=71u;words[11]=9u;words[13]=3u;words[14]=42u;' : ''}
+          var words:array<u32,${recordWords}>;words[0]=cell;words[8]=cell+1u;${recordWords >= 14 ? 'words[10]=71u;words[11]=9u;words[13]=3u;' : ''}
           sStore(cell*2u,words);words[0]^=123u;sStore(cell*2u+1u,words);
         }`,
         });
@@ -62,6 +114,27 @@ it.each([10, 22])(
         device.queue.submit([encoder.finish()]);
         r.mapStatus();
         attempts++;
+        if (attempts === 1) {
+          const previous = r.buffers().slice(),
+            samples = r.sampleReservation;
+          const create = device.createBuffer;
+          device.createBuffer = (descriptor) => {
+            if (descriptor.label === 'Sparse test 0')
+              throw Error('Injected allocation failure');
+            return create.call(device, descriptor);
+          };
+          try {
+            await expect(r.finish(0)).rejects.toThrow(
+              'previous cache is retained'
+            );
+            expect(r.buffers()).toEqual(previous);
+            expect(r.sampleReservation).toBe(samples);
+            expect(gpu.resources.has(previous[1])).toBe(true);
+          } finally {
+            device.createBuffer = create;
+          }
+          continue;
+        }
         if (await r.finish(0)) break;
         expect(attempts).toBeLessThan(8);
       }
@@ -86,8 +159,12 @@ it.each([10, 22])(
           expect(at).toBeGreaterThanOrEqual(layout.payload);
           expect(words[at]).toBe(cell);
           expect(words[at + 8]).toBe(cell + 1);
-          expect(words[at + recordWords]).toBe(cell ^ 123);
-          expect(words[at + recordWords + 8]).toBe(cell + 1);
+          expect(words[sparseHistoryAddress(layout, words, cell * 2 + 1)]).toBe(
+            cell ^ 123
+          );
+          expect(
+            words[sparseHistoryAddress(layout, words, cell * 2 + 1) + 8]
+          ).toBe(cell + 1);
         }
         read.unmap();
       } finally {
@@ -113,15 +190,18 @@ it.each([10, 22])(
             continue;
           }
           expect(words[at]).toBe(cell);
-          expect(words[at + recordWords]).toBe(cell ^ 123);
-          expect(words[at + recordWords * 2 + 8]).toBe(0);
+          expect(
+            words[sparseHistoryAddress(next.layout, words, cell * 3 + 1)]
+          ).toBe(cell ^ 123);
+          expect(sparseHistoryAddress(next.layout, words, cell * 3 + 2)).toBe(
+            -1
+          );
         }
         if (recordWords >= 14) {
           const at = sparseHistoryAddress(next.layout, words, 0);
           expect(words[at + 10]).toBe(71);
           expect(words[at + 11]).toBe(9);
           expect(words[at + 13]).toBe(3);
-          expect(words[at + 14]).toBe(42);
         }
         expect([...gpu.resources]).not.toContain(old[0]);
         expect([...gpu.resources]).not.toContain(old[1]);

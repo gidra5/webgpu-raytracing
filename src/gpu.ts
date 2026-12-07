@@ -99,6 +99,8 @@ export async function createGPU(context: GPUCanvasContext) {
       requiredFeatures.push('timestamp-query');
     }
 
+    if (adapter.features.has('texture-compression-bc'))
+      requiredFeatures.push('texture-compression-bc');
     requestedLimits = highestSupportedLimits(adapter.limits);
     device = await adapter.requestDevice({
       requiredFeatures,

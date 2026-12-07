@@ -1,6 +1,6 @@
 import { ProjectionType, type RendererSettings } from '../store';
 export const giSurfaceModule = (settings: RendererSettings) => /*wgsl*/ `
-  struct GIParameters {gain:f32,offset:f32,exponent:f32,layerProbability:f32,coupling:f32,references:f32,walkDepth:u32,paused:u32,warmStart:u32,pad0:u32,pad1:u32,pad2:u32}
+  struct GIParameters {gain:f32,offset:f32,exponent:f32,paused:u32,warmStart:u32,errorRate:f32,pad1:u32,pad2:u32}
   struct GIRecordSurface {hit:BVHIntersectionResult,ray:Ray,surface:Surface,geometric:vec3f,flags:u32,position:vec3f}
   fn giSurface(s:HistorySample)->GIRecordSurface {
     let face=faces[s.faceIdx];let model=models[s.objectIdx];

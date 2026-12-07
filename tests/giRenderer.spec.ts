@@ -114,8 +114,6 @@ it('shares one diffuse node across lens references, averages seeds and advances 
       paused: true,
       bouncesDepth: 1,
       samplesPerBounce: 1,
-      cacheSize: 0,
-      walkDepth: 1,
     },
   });
   const renderer = await createRenderer(canvas, state),
@@ -126,7 +124,7 @@ it('shares one diffuse node across lens references, averages seeds and advances 
   try {
     await renderer.loadScene(emitter());
     await renderer.renderFrame(performance.now());
-    const layout = sampleHistoryLayout(64, 2, false, 0, { cacheSize: 0 }, true);
+    const layout = sampleHistoryLayout(64, 2, false, 0, {}, true);
     const fields = Object.fromEntries(
       layout.sampleArrays.map((field) => [field.name, field])
     );
@@ -245,49 +243,47 @@ it('shares one diffuse node across lens references, averages seeds and advances 
 it('packs original-path GI records and all staging at the declared GPU offsets', () => {
   for (const pixels of [1, 9, 64])
     for (const capacity of [1, 4, 7])
-      for (const cacheSize of [0, 8])
-        for (const lens of [false, true])
-          for (const reservoir of [false, true]) {
-            const options = { cacheSize };
-            const layout = sampleHistoryLayout(
-              pixels,
-              capacity,
-              false,
-              0,
-              options,
-              lens,
-              reservoir
-            );
-            const defs = makeShaderDataDefinitions(
-              structs +
-                sampleHistoryTypes(
-                  pixels,
-                  capacity,
-                  false,
-                  0,
-                  options,
-                  lens,
-                  false,
-                  reservoir
-                )
-            );
-            expect(defs.structs.HistorySample.size).toBe(lens ? 80 : 64);
-            expect(defs.structs.GICandidate.size).toBe(layout.giCandidateBytes);
-            const fields = defs.structs.SampleHistory.fields;
-            expect(layout.sampleBytes).toBe(
-              (lens ? 60 : 52) + (reservoir ? 4 : 0)
-            );
-            expect(defs.structs.GINeighbor.size).toBe(8);
-            for (const field of layout.sampleArrays)
-              expect(fields[field.name].offset).toBe(field.offset);
-            expect(fields.giAccum.offset).toBe(layout.giAccumOffset);
-            expect(fields.nodeHash.offset).toBe(layout.nodeHashOffset);
-            expect(fields.giNeighbors.offset).toBe(layout.giNeighborOffset);
-            expect(fields.giRemap.offset).toBe(layout.giRemapOffset);
-            expect(fields.giCandidates.offset).toBe(layout.giCandidateOffset);
-            expect(fields.giMetrics.offset).toBe(layout.giMetricsOffset);
-            expect(defs.structs.SampleHistory.size).toBe(layout.bytes);
-          }
+      for (const lens of [false, true])
+        for (const reservoir of [false, true]) {
+          const options = {};
+          const layout = sampleHistoryLayout(
+            pixels,
+            capacity,
+            false,
+            0,
+            options,
+            lens,
+            reservoir
+          );
+          const defs = makeShaderDataDefinitions(
+            structs +
+              sampleHistoryTypes(
+                pixels,
+                capacity,
+                false,
+                0,
+                options,
+                lens,
+                false,
+                reservoir
+              )
+          );
+          expect(defs.structs.HistorySample.size).toBe(lens ? 80 : 64);
+          expect(defs.structs.GICandidate.size).toBe(layout.giCandidateBytes);
+          const fields = defs.structs.SampleHistory.fields;
+          expect(layout.sampleBytes).toBe(
+            (lens ? 60 : 52) + (reservoir ? 4 : 0)
+          );
+
+          for (const field of layout.sampleArrays)
+            expect(fields[field.name].offset).toBe(field.offset);
+          expect(fields.giAccum.offset).toBe(layout.giAccumOffset);
+          expect(fields.nodeHash.offset).toBe(layout.nodeHashOffset);
+
+          expect(fields.giCandidates.offset).toBe(layout.giCandidateOffset);
+          expect(fields.giMetrics.offset).toBe(layout.giMetricsOffset);
+          expect(defs.structs.SampleHistory.size).toBe(layout.bytes);
+        }
 });
 it('reuses exact directional visibility at retained points and invalidates it with lighting', async () => {
   const canvas = document.createElement('canvas');
@@ -302,10 +298,9 @@ it('reuses exact directional visibility at retained points and invalidates it wi
     gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-      progressive: false,
+
       bouncesDepth: 1,
-      walkDepth: 1,
-      cacheSize: 0,
+
       samplesPerBounce: 1,
     },
   });
@@ -362,8 +357,6 @@ it.each([
         enabled: true,
         bouncesDepth: 1,
         samplesPerBounce: 2,
-        walkDepth: 1,
-        cacheSize: 0,
       },
       gBuffer: { layers: 1, samples: 2, policy: SampleRetention.KeepFirst },
       camera: {
@@ -476,8 +469,6 @@ it('thins pixels without changing skipped GI records, and keeps sampling during 
       enabled: true,
       bouncesDepth: 1,
       samplesPerBounce: 1,
-      walkDepth: 1,
-      cacheSize: 0,
     },
     gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
   });
@@ -588,107 +579,6 @@ it('uses original-path GI independently, preserves local emission, pauses and re
     canvas.remove();
   }
 }, 120000);
-it('connects visible samples, reuses neighbor checks and retains counters across camera movement', async () => {
-  const canvas = document.createElement('canvas');
-  canvas.style.cssText = 'width:8px;height:8px';
-  document.body.append(canvas);
-  const state = createAppState();
-  state.setSettings({
-    skybox: SkyboxType.None,
-    randomSeed: 712,
-    gBuffer: { layers: 1, samples: 2, policy: SampleRetention.KeepFirst },
-    gi: {
-      enabled: true,
-      progressive: false,
-      layerProbability: 1,
-      walkDepth: 4,
-      cacheSize: 4,
-      referencesPerPath: 4,
-      bouncesDepth: 2,
-      samplesPerBounce: 2,
-    },
-  });
-  const renderer = await createRenderer(canvas, state);
-  const errors: string[] = [];
-  renderer.debugGPU!.device.addEventListener('uncapturederror', (e) =>
-    errors.push(e.error.message)
-  );
-  try {
-    await renderer.loadScene(corner());
-    let pairs = 0,
-      hits = 0,
-      discovered = 0;
-    for (let frame = 0; frame < 12; frame++) {
-      await renderer.renderFrame(performance.now());
-      const m = (await renderer.inspectGI())!;
-      pairs += m.pairUpdates;
-      hits += m.cacheHits;
-      discovered += m.discoveredNeighbors;
-      // Two primary samples fill every bucket in frame zero. Candidates queued
-      // during that preparation are rejected once on the next frame; later
-      // references and pair updates must not queue doomed candidates again.
-      if (frame > 0) {
-        expect(m.admittedHits).toBe(0);
-        if (frame > 1) expect(m.droppedHits).toBe(0);
-      }
-    }
-    if (errors.length) throw new Error(errors.join('\n'));
-    expect(pairs).toBeGreaterThan(0);
-    expect(discovered).toBeGreaterThan(0);
-    expect(hits).toBeGreaterThan(0);
-    const revision = state.runtime.historyRevision;
-    state.setSettings({ gi: { walkDepth: 1 } });
-    for (let frame = 0; frame < 2; frame++)
-      await renderer.renderFrame(performance.now());
-    expect((await renderer.inspectGI())!.cacheHits).toBe(0);
-    expect((await renderer.inspectGI())!.referencePaths).toBeGreaterThan(0);
-    state.setSettings({ gi: { walkDepth: 4 } });
-    await renderer.renderFrame(performance.now());
-    const resumed = (await renderer.inspectGI())!;
-    // Edges were not maintained during one-node updates. Discover them again
-    // instead of following stale slot mappings, without clearing radiance.
-    expect(resumed.cacheHits).toBe(0);
-    expect(resumed.discoveredNeighbors).toBeGreaterThan(0);
-    expect(state.runtime.historyRevision).toBe(revision);
-    const before = await renderer.inspectSamples(4, 4);
-    expect(
-      before.samples.every((s) => s.contribution.every(Number.isFinite))
-    ).toBe(true);
-    state.setRuntime('position', [0.01, 0, 0]);
-    state.cameraMoved();
-    await renderer.renderFrame(performance.now());
-    const after = await renderer.inspectSamples(4, 4);
-    expect(after.samples.some((s) => s.gi!.updates > 1)).toBe(true);
-    expect(
-      after.samples.some((s) =>
-        before.samples.some(
-          (old) =>
-            old.birth === s.birth &&
-            sampleKey(old) === sampleKey(s) &&
-            old.position.every((v, i) => v === s.position[i])
-        )
-      )
-    ).toBe(true);
-    state.setSettings({
-      gBuffer: { policy: SampleRetention.ReplaceOldest },
-      gi: { paused: false },
-    });
-    await renderer.renderFrame(performance.now());
-    const replaced = await renderer.inspectSamples(4, 4);
-    expect(replaced.samples.some((s) => s.gi!.updates <= 1)).toBe(true);
-    canvas.style.width = '9px';
-    renderer.resize();
-    await renderer.renderFrame(performance.now());
-    expect(
-      (await renderer.inspectSamples(4, 4)).samples.length
-    ).toBeGreaterThan(0);
-    if (errors.length) throw new Error(errors.join('\n'));
-  } finally {
-    await renderer.dispose();
-    state.disposeState();
-    canvas.remove();
-  }
-}, 120000);
 it('batches original GI tiles and covers partial tiles without changing reconstruction', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:129px;height:67px';
@@ -700,8 +590,7 @@ it('batches original GI tiles and covers partial tiles without changing reconstr
     gBuffer: { layers: 1, samples: 2, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-      cacheSize: 0,
-      walkDepth: 1,
+
       bouncesDepth: 1,
       samplesPerBounce: 2,
     },
@@ -750,9 +639,7 @@ it('bounds city ray batches without a CPU wait for every tile', async () => {
     gBuffer: { layers: 1, samples: 2, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-      progressive: false,
-      cacheSize: 0,
-      walkDepth: 1,
+
       bouncesDepth: 1,
       samplesPerBounce: 1,
     },
@@ -819,9 +706,7 @@ it.each([SampleRetention.KeepFirst, SampleRetention.ReplaceOldest])(
       gBuffer: { layers: 1, samples: 4, policy },
       gi: {
         enabled: true,
-        progressive: false,
-        cacheSize: 2,
-        walkDepth: 3,
+
         bouncesDepth: 3,
       },
     });
@@ -870,7 +755,7 @@ it.each([SampleRetention.KeepFirst, SampleRetention.ReplaceOldest])(
   },
   120000
 );
-it('propagates indirect lighting across frames at one bounce and preserves the independent-path alternative', async () => {
+it('propagates indirect lighting across frames at one bounce and pauses without losing estimates', async () => {
   // Only the side wall faces the directional light. The front wall can receive
   // it only indirectly; further return bounces raise the side above direct light.
   const scene: SceneAsset = corner();
@@ -901,9 +786,7 @@ it('propagates indirect lighting across frames at one bounce and preserves the i
     gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-      progressive: false,
-      cacheSize: 0,
-      walkDepth: 1,
+
       offset: 1,
       exponent: 0.6,
       bouncesDepth: 1,
@@ -921,14 +804,6 @@ it('propagates indirect lighting across frames at one bounce and preserves the i
     await renderer.loadScene(scene);
     for (let frame = 0; frame < 4; frame++)
       await renderer.renderFrame(performance.now());
-    const baseline = await renderer.inspectSamples(4, 8);
-    expect(baseline.samples[0].objectIdx).toBe(0);
-    expect(baseline.mean).toEqual([0, 0, 0]);
-    expect((await renderer.inspectGI())!.radianceCacheHits).toBe(0);
-    const oldRevision = state.runtime.historyRevision;
-    state.setSettings({ gi: { progressive: true } });
-    expect(state.runtime.counter).toBe(0);
-    expect(state.runtime.historyRevision).toBeGreaterThan(oldRevision);
     let cacheHits = 0;
     for (let frame = 0; frame < 160; frame++) {
       await renderer.renderFrame(performance.now());
@@ -948,9 +823,7 @@ it('propagates indirect lighting across frames at one bounce and preserves the i
       front.samples
     );
     expect((await renderer.inspectGI())!.radianceCacheHits).toBe(0);
-    state.setSettings({ gi: { progressive: false, paused: false } });
-    await renderer.renderFrame(performance.now());
-    expect((await renderer.inspectSamples(4, 8)).mean).toEqual([0, 0, 0]);
+
     expect(errors).toEqual([]);
   } finally {
     await renderer.dispose();
@@ -958,7 +831,7 @@ it('propagates indirect lighting across frames at one bounce and preserves the i
     canvas.remove();
   }
 }, 120000);
-it('keeps progressive radiance finite and nonnegative during long sparse walks after convergence', async () => {
+it('keeps progressive radiance finite and nonnegative after convergence', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:12px;height:12px';
   document.body.append(canvas);
@@ -969,11 +842,7 @@ it('keeps progressive radiance finite and nonnegative during long sparse walks a
     gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-      progressive: true,
-      walkDepth: 1,
-      layerProbability: 1,
-      cacheSize: 8,
-      referencesPerPath: 1,
+
       gain: 1,
       offset: 1,
       exponent: 0.51,
@@ -987,7 +856,7 @@ it('keeps progressive radiance finite and nonnegative during long sparse walks a
     await renderer.loadScene(corner());
     for (let frame = 0; frame < 8; frame++)
       await renderer.renderFrame(performance.now());
-    state.setSettings({ gi: { walkDepth: 16 } });
+    state.setSettings({ gi: {} });
     for (let frame = 0; frame < 64; frame++) {
       await renderer.renderFrame(performance.now());
       const metrics = (await renderer.inspectGI())!;
@@ -1029,9 +898,7 @@ it('fills the moving frame while preserving gathered GI records and learning cou
     gBuffer: { layers: 1, samples: 4, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-      progressive: true,
-      walkDepth: 1,
-      cacheSize: 0,
+
       bouncesDepth: 1,
       samplesPerBounce: 4,
     },
@@ -1100,8 +967,7 @@ it('supports retained capacities 1 and 64 on the original GI route', async () =>
     gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-      cacheSize: 0,
-      walkDepth: 1,
+
       bouncesDepth: 1,
       samplesPerBounce: 16,
     },
@@ -1145,7 +1011,7 @@ it('observes retained roots at their own depth layer in perspective and orthogra
   state.setSettings({
     skybox: SkyboxType.None,
     gBuffer: { layers: 2, samples: 1, policy: SampleRetention.KeepFirst },
-    gi: { enabled: true, walkDepth: 1, cacheSize: 0, bouncesDepth: 2 },
+    gi: { enabled: true, bouncesDepth: 2 },
   });
   const renderer = await createRenderer(canvas, state);
   try {

@@ -192,7 +192,8 @@ async function load(
       abort.signal.throwIfAborted();
       state.setRuntime('loadingTitle', message);
     },
-    abort.signal
+    abort.signal,
+    renderer.textureCompressionSupported
   );
   abort.signal.throwIfAborted();
   await renderer.loadScene(input, abort.signal);

@@ -321,7 +321,7 @@ it('converges under sparse progressive observations without negative light or ag
   );
 });
 
-it('matches GPU pair algebra and loses no signed corrections under atomic contention', async () => {
+it('matches GPU step scheduling and loses no signed corrections under atomic contention', async () => {
   const adapter = await navigator.gpu.requestAdapter();
   expect(adapter).not.toBeNull();
   const device = await adapter!.requestDevice();
@@ -348,10 +348,11 @@ it('matches GPU pair algebra and loses no signed corrections under atomic conten
       fn main(@builtin(global_invocation_id) id:vec3u) {
         giPublish(0u,vec3f(1,-2,0.125));
         if id.x==0u {
-          let pair=giPairCorrection(vec3f(0.3),vec3f(0.5),vec3f(2,-1,4),vec3f(-2,3,0));
-          for(var c=0u;c<3u;c++){currentHistory.result[c]=pair.first[c];currentHistory.result[c+3u]=pair.second[c];}
+          currentHistory.result[0]=giResidualError(vec3f(1e30),vec3f(1e30));
+          currentHistory.result[1]=giResidualError(vec3f(0),vec3f(0));
+          currentHistory.result[2]=giResidualError(vec3f(1),vec3f(-2));
           currentHistory.result[6]=giAlpha(7u,1,4,0.75);
-          currentHistory.result[7]=f32(pair.accelerated);
+
         }
       }
       @compute @workgroup_size(1)
@@ -383,13 +384,11 @@ it('matches GPU pair algebra and loses no signed corrections under atomic conten
     expect([...f.slice(0, 3)]).toEqual([1024, -2048, 128]);
     expect(u[3]).toBe(1024);
     expect(u[12]).toBe(1024);
-    for (let c = 0; c < 3; c++) {
-      const expected = pairCorrection(0.3, 0.5, [2, -1, 4][c], [-2, 3, 0][c]);
-      expect(f[24 + c]).toBeCloseTo(expected.i, 5);
-      expect(f[27 + c]).toBeCloseTo(expected.j, 5);
-    }
+    expect(f[24]).toBeCloseTo(1 / 3, 6);
+    expect(f[25]).toBe(0);
+    expect(f[26]).toBe(1);
     expect(f[30]).toBeCloseTo(alpha(7), 6);
-    expect(f[31]).toBe(1);
+
     expect(await device.popErrorScope()).toBeNull();
     readback.unmap();
     device.queue.writeBuffer(storage, 124, new Float32Array([NaN]));

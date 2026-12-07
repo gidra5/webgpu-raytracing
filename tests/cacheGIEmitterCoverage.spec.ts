@@ -46,11 +46,8 @@ it('replenishes interior and silhouette coverage after camera movement with full
     multiview: { views },
     gi: {
       enabled: true,
-      progressive: true,
+
       bouncesDepth: 1,
-      walkDepth: 1,
-      cacheSize: 8,
-      referencesPerPath: 1,
     },
   });
   const light = wall([

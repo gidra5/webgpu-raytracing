@@ -15,7 +15,7 @@ export default (
   secondary = false
 ) => {
   const gi = usesLegacyGI(store);
-  const progressive = gi && store.gi.progressive;
+  const progressive = gi;
   const coherent = progressive && store.gi.coherentSampling;
   const vertices = store.gi.bouncesDepth + Number(progressive);
   const bounceCount =

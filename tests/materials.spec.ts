@@ -101,9 +101,7 @@ it('keeps environment energy consistent when combining light and BSDF sampling',
       state.setSettings({
         gi: {
           enabled,
-          progressive: true,
-          walkDepth: 1,
-          cacheSize: 0,
+
           bouncesDepth,
         },
       });

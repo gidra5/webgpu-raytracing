@@ -1,3 +1,4 @@
+import { sparseRecordFields } from '../sparseHistory';
 import type { SparseHistoryLayout } from '../sparseHistory';
 
 export function cacheGIDescriptors(
@@ -28,7 +29,12 @@ export function cacheGIDescriptors(
  * are relative to each buffer's plain values array, after its atomic directory.
  */
 export function cacheGIAddress(words: number, primarySlots: number) {
+  const fields = sparseRecordFields(words);
   return /*wgsl*/ `
+  fn giPayloadBase(primary:bool)->u32{
+    if primary{return cacheGI.payloads.x+(cacheGI.payloads.z+atomicLoad(&currentHistory.allocation[2]))*SAMPLE_CAPACITY;}
+    return cacheGI.payloads.y+(cacheGI.payloads.w+atomicLoad(&rescueCurrent.allocation[2]))*SAMPLE_CAPACITY;
+  }
   fn giAddress(slot:u32)->vec2u{
     let primary=slot<${primarySlots}u;var cell=slot/SAMPLE_CAPACITY;
     var row=vec4u(0u,0u,cacheGI.dimensions.xy);var payload=cacheGI.payloads.x;var dense=cacheGI.payloads.z;
@@ -43,7 +49,10 @@ export function cacheGIAddress(words: number, primarySlots: number) {
       if primary{handle=currentHistory.values[directory];}else{handle=rescueCurrent.values[directory];}
       if handle==0u||handle==0xffffffffu{return vec2u(u32(primary),0xffffffffu);}record=dense+handle-1u;
     }
-    return vec2u(u32(primary),payload+(record*SAMPLE_CAPACITY+slot%SAMPLE_CAPACITY)*${words}u);
+    let index=payload+record*SAMPLE_CAPACITY+slot%SAMPLE_CAPACITY;var point=0u;
+    if primary{point=currentHistory.values[index];}else{point=rescueCurrent.values[index];}
+    if point==0u{return vec2u(u32(primary),0xffffffffu);}
+    return vec2u(u32(primary),giPayloadBase(primary)+(point-1u)*${words}u);
   }
   fn giWord(address:vec2u,word:u32)->u32{
     if address.y==0xffffffffu{return 0u;}if address.x!=0u{return currentHistory.values[address.y+word];}return rescueCurrent.values[address.y+word];
@@ -58,21 +67,21 @@ export function cacheGIAddress(words: number, primarySlots: number) {
   }
   fn giPhysical(slot:u32)->u32{
     let address=giAddress(slot);if address.y==0xffffffffu{return 0xffffffffu;}
-    if address.x!=0u{return (address.y-cacheGI.payloads.x)/${words}u;}
-    return cacheGI.capacities.y+(address.y-cacheGI.payloads.y)/${words}u;
+    if address.x!=0u{return (address.y-giPayloadBase(true))/${words}u;}
+    return cacheGI.capacities.y+(address.y-giPayloadBase(false))/${words}u;
   }
   // Only radiance/state may change during GI passes. Surface keys stay frozen
   // while hash probes, initialization and ownership resolution run in parallel.
   // Presentation changes only its visibility bits, never the shared field.
   fn giSetFlags(slot:u32,flags:u32){
     let address=giAddress(slot);if address.y==0xffffffffu{return;}
-    if address.x!=0u{currentHistory.values[address.y+13u]=flags;}else{rescueCurrent.values[address.y+13u]=flags;}
+    if address.x!=0u{currentHistory.values[address.y+${fields.flags}u]=flags;}else{rescueCurrent.values[address.y+${fields.flags}u]=flags;}
   }
   fn giStore(slot:u32,sample:HistorySample){
     let address=giAddress(slot);if address.y==0xffffffffu{return;}
     let words=auxSparseEncode(sample);
     for(var k=4u;k<${words}u;k++){
-      if k>=7u&&k<10u{continue;}
+      if k>=7u&&k<${9 + Number(fields.priority)}u{continue;}
       if address.x!=0u{currentHistory.values[address.y+k]=words[k];}else{rescueCurrent.values[address.y+k]=words[k];}
     }
   }
@@ -84,5 +93,6 @@ export const cacheGIWorkset = /*wgsl*/ `
   fn giWorkSize()->u32{return cacheGI.capacities.x;}
   fn giHashCount()->u32{return giWorkSize()*2u+1u;}
   fn giNodeWord(physical:u32)->u32{return giHashCount()+physical;}
-  fn giAccumWord(physical:u32,component:u32)->u32{return giHashCount()+giWorkSize()+physical*8u+component;}
+  fn giOwnerWord(physical:u32)->u32{return giHashCount()+giWorkSize()+physical;}
+  fn giAccumWord(physical:u32,component:u32)->u32{return giHashCount()+giWorkSize()*2u+physical*8u+component;}
 `;

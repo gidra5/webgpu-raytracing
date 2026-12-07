@@ -20,7 +20,6 @@ import {
   ShadingModel,
   TransportMethod,
   TransportCorrectness,
-  TransportCoverage,
   usesTransportHistory,
   usesLegacyGI,
   viewportSampleCapacity,
@@ -102,7 +101,7 @@ export default function UI(props: { actions: UIActions }) {
         | undefined;
       setGIMetrics(
         m
-          ? `${m.referencePaths} observation paths · ${m.radianceCacheHits} radiance-cache hits · ${m.inViewCacheMisses} in-view misses (${m.sideMismatchCacheMisses} wrong side) · ${m.offscreenCacheMisses} outside-view misses · ${m.invalidUpdates} invalid updates · ${m.negativeRadiance} negative records · ${m.historyRetained} gathered records · ${m.historyRetentionRejected} unselected candidates · ${m.historyVisibilityRejected} visibility rejections · ${m.historyOutOfView} outside-view candidates · ${m.historyFreshPrimary} fresh primaries · ${m.pairUpdates} pair updates · ${m.cacheHits} visibility-cache hits · ${m.visibilityQueries} visibility rays · ${m.admittedHits} admitted hits`
+          ? `${m.referencePaths} observation paths · ${m.radianceCacheHits} radiance-cache hits · ${m.inViewCacheMisses} in-view misses (${m.sideMismatchCacheMisses} wrong side) · ${m.offscreenCacheMisses} outside-view misses · ${m.invalidUpdates} invalid updates · ${m.negativeRadiance} negative records · ${m.historyRetained} gathered records · ${m.historyRetentionRejected} unselected candidates · ${m.historyVisibilityRejected} visibility rejections · ${m.historyOutOfView} outside-view candidates · ${m.historyFreshPrimary} fresh primaries · ${m.admittedHits} admitted hits`
           : 'Render a GI frame to read statistics.'
       );
     } catch (e) {
@@ -1207,15 +1206,7 @@ export default function UI(props: { actions: UIActions }) {
                   )}
                   {check('Move within pixels', 'transport.spatial')}
                   {check('Pause refinement', 'transport.paused')}
-                  <fieldset
-                    disabled={
-                      store.gi.enabled &&
-                      store.gi.coverage === TransportCoverage.RetainedLayers &&
-                      store.transport.correctness ===
-                        TransportCorrectness.FiniteCorrect &&
-                      store.gi.bouncesDepth > 1
-                    }
-                  >
+                  <fieldset>
                     {number(
                       'Refinements per frame',
                       'transport.refinements',
@@ -1307,20 +1298,9 @@ export default function UI(props: { actions: UIActions }) {
                 {number('Bounces', 'gi.bouncesDepth', 1, 16, 1)}
                 {number('Samples per frame', 'gi.samplesPerBounce', 1, 16, 1)}
                 <Show when={store.gi.enabled}>
-                  <Show when={usesTransportHistory(store)}>
-                    {select(
-                      'Indirect coverage',
-                      'gi.coverage',
-                      TransportCoverage
-                    )}
-                  </Show>
                   <Show when={store.transport.method === TransportMethod.Off}>
-                    {check(
-                      'Progressive cached bounces (experimental)',
-                      'gi.progressive'
-                    )}
                     {check('Pause GI updates', 'gi.paused')}
-                    <Show when={store.gi.progressive}>
+                    <>
                       <Show when={secondaryCacheActive(store)}>
                         {check('Warm start new GI points', 'gi.warmStart')}
                         <p class="hint">
@@ -1334,53 +1314,28 @@ export default function UI(props: { actions: UIActions }) {
                         Correlates nearby directions to speed traversal. Disable
                         to compare independent ray noise.
                       </p>
-                    </Show>
-                    {number(
-                      'Layer connection probability',
-                      'gi.layerProbability',
-                      0,
-                      1,
-                      0.05
-                    )}
-                    {number('Walk length', 'gi.walkDepth', 1, 16, 1)}
-                    {number(
-                      'Reference budget/path',
-                      'gi.referencesPerPath',
-                      1,
-                      16,
-                      1
-                    )}
-                    {number(
-                      'Visibility neighbors/sample',
-                      'gi.cacheSize',
-                      0,
-                      32,
-                      1
-                    )}
-                    <Show when={!store.gi.progressive}>
-                      {number(
-                        'Pair preconditioner strength',
-                        'gi.coupling',
-                        0,
-                        1,
-                        0.05
-                      )}
-                    </Show>
+                    </>
                     {group(
                       'GI step schedule',
                       <>
                         {number('Step gain', 'gi.gain', 0.001, 1, 0.001)}
                         {number('Step offset', 'gi.offset', 1, 1000, 1)}
                         {number('Step exponent', 'gi.exponent', 0.51, 1, 0.01)}
+                        {number(
+                          'Residual error EMA rate',
+                          'gi.errorRate',
+                          0.001,
+                          1,
+                          0.01
+                        )}
                       </>,
                       false,
-                      ['gi.gain', 'gi.offset', 'gi.exponent']
+                      ['gi.gain', 'gi.offset', 'gi.exponent', 'gi.errorRate']
                     )}
                     <p class="hint">
-                      {store.gi.progressive
-                        ? 'Cached ray endpoints propagate indirect lighting across frames, even at one bounce. Bounces limits fresh tracing per update. Uncached endpoints receive fresh direct lighting; offscreen transport remains depth-limited. Surface reconstruction is approximate.'
-                        : 'Independent complete paths refine lighting at the selected bounce limit. At one bounce, indirect lighting is excluded. Connections precondition the updates.'}{' '}
-                      The reference budget is an average across visited points.
+                      Cached BRDF endpoints propagate indirect lighting across
+                      frames. Bounces limits fresh tracing per update; uncached
+                      endpoints receive fresh direct lighting.
                     </p>
                     <Show when={props.actions.inspectGI}>
                       <button onClick={() => void readGIMetrics()}>
@@ -1408,36 +1363,17 @@ export default function UI(props: { actions: UIActions }) {
                     Direct lighting only; indirect propagation is disabled.
                   </p>
                 </Show>
-                <Show
-                  when={
-                    usesTransportHistory(store) &&
-                    store.gi.enabled &&
-                    store.gi.coverage === TransportCoverage.RetainedLayers
-                  }
-                >
-                  <p class="hint">
-                    Layers-only indirect lighting omits uncached surfaces.
-                    Finite correction refreshes every record against the
-                    changing frozen operator.
-                  </p>
-                </Show>
               </>,
               false,
               [
                 'gi.enabled',
-                'gi.progressive',
                 'gi.warmStart',
                 'gi.coherentSampling',
-                'gi.coverage',
                 'gi.paused',
-                'gi.layerProbability',
-                'gi.cacheSize',
-                'gi.walkDepth',
-                'gi.referencesPerPath',
-                'gi.coupling',
                 'gi.gain',
                 'gi.offset',
                 'gi.exponent',
+                'gi.errorRate',
                 'gi.bouncesDepth',
                 'gi.samplesPerBounce',
               ]

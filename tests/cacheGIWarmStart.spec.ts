@@ -28,10 +28,7 @@ it('initializes new migrated GI points with one prior step and preserves indepen
     },
     gi: {
       enabled: true,
-      progressive: true,
-      walkDepth: 1,
-      cacheSize: 0,
-      referencesPerPath: 1,
+
       bouncesDepth: 1,
     },
   });

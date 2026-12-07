@@ -337,10 +337,6 @@ export enum TransportCorrectness {
   FiniteCorrect,
   Consistency,
 }
-export enum TransportCoverage {
-  FullScene,
-  RetainedLayers,
-}
 export enum BlitView {
   Image,
   PrevImage,
@@ -431,18 +427,12 @@ export const defaultSettings = {
   pixelRenderProbability: 1,
   gi: {
     enabled: true,
-    progressive: true,
     warmStart: true,
     coherentSampling: true,
-    coverage: TransportCoverage.FullScene,
-    layerProbability: 1,
-    cacheSize: 8,
-    walkDepth: 1,
-    referencesPerPath: 1,
-    coupling: 0.5,
     gain: 1,
     offset: 1,
     exponent: 0.51,
+    errorRate: 0.1,
     paused: false,
     bouncesDepth: 1,
     samplesPerBounce: 1,
@@ -576,7 +566,11 @@ export type SettingsPatch = {
 };
 /** Sparse cache records carry GI state only while the shared field is active. */
 export function cacheRecordWords(s: RendererSettings) {
-  return usesLegacyGI(s) ? 14 + s.gi.cacheSize : 10;
+  return (
+    9 +
+    Number(s.gBuffer.policy === SampleRetention.UniformReservoir) +
+    (usesLegacyGI(s) ? 4 : 0)
+  );
 }
 /** Accept old capture JSON at the boundary; application state only uses nested settings. */
 export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
@@ -646,6 +640,19 @@ export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
       }
     if (Object.keys(legacy).length) next[group] = { ...legacy, ...next[group] };
   }
+  if (next.gi) {
+    next.gi = { ...next.gi };
+    for (const name of [
+      'progressive',
+      'coverage',
+      'layerProbability',
+      'cacheSize',
+      'walkDepth',
+      'referencesPerPath',
+      'coupling',
+    ])
+      delete next.gi[name];
+  }
   return next as SettingsPatch;
 }
 export type SettingsEffect =
@@ -657,6 +664,7 @@ export type SettingsEffect =
 const ranges: Record<string, [number, number, boolean?]> = {
   'gi.bouncesDepth': [1, 16, true],
   'gi.samplesPerBounce': [1, 16, true],
+  'gi.errorRate': [0.001, 1],
   randomSeed: [0, 0xffffffff, true],
   'sampling.visibilityCheckProbability': [0.01, 1],
   'sampling.visibilityCellSize': [0.001, 1000],
@@ -699,11 +707,6 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'gBuffer.samples': [1, 64, true],
   'gBuffer.neighborSamples': [0, 64, true],
   'gBuffer.graceSamples': [0, 64, true],
-  'gi.layerProbability': [0, 1],
-  'gi.cacheSize': [0, 32, true],
-  'gi.walkDepth': [1, 16, true],
-  'gi.referencesPerPath': [1, 16, true],
-  'gi.coupling': [0, 1],
   'gi.gain': [0.001, 1],
   'gi.offset': [1, 1000],
   'gi.exponent': [0.51, 1],
@@ -831,8 +834,6 @@ export function normalizeSettings(
   }))
     if (!Object.values(enumeration).includes(next.transport[key]))
       throw new Error('Invalid transport ' + key);
-  if (!Object.values(TransportCoverage).includes(next.gi.coverage))
-    throw new Error('Invalid GI coverage');
   if (usesSampleField(next)) {
     if (next.shadingModel !== ShadingModel.Diffuse)
       throw new Error(
@@ -869,7 +870,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
   if (
     keys.includes('resolutionScale') ||
     (patch.camera && 'circleOfConfusion' in patch.camera) ||
-    (patch.gi && ('enabled' in patch.gi || 'cacheSize' in patch.gi)) ||
+    (patch.gi && 'enabled' in patch.gi) ||
     (patch.transport && 'method' in patch.transport) ||
     (patch.gBuffer &&
       ('layers' in patch.gBuffer ||
@@ -907,13 +908,10 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
       'gi.paused',
       'gi.warmStart',
       'gi.coherentSampling',
-      'gi.layerProbability',
-      'gi.walkDepth',
-      'gi.referencesPerPath',
-      'gi.coupling',
       'gi.gain',
       'gi.offset',
       'gi.exponent',
+      'gi.errorRate',
       'gi.samplesPerBounce',
       'transport.paused',
       'transport.step',

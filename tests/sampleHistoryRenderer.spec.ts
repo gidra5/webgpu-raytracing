@@ -426,7 +426,7 @@ it.each([false, true])(
       skybox: SkyboxType.None,
       gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
       camera: { jitterStrength: 0 },
-      gi: { bouncesDepth: 1, enabled, cacheSize: 0 },
+      gi: { bouncesDepth: 1, enabled },
     });
     const renderer = await createRenderer(canvas, state),
       errors: string[] = [];
@@ -531,7 +531,6 @@ it.each([false, true])(
         paused: true,
         bouncesDepth: 1,
         samplesPerBounce: 1,
-        cacheSize: 0,
       },
     });
     const renderer = await createRenderer(canvas, state);

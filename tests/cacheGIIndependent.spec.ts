@@ -7,7 +7,7 @@ import { createTestState } from './support/appState';
 import { sampleKey } from './support/sampleKey';
 import { wall } from './support/secondaryScene';
 
-it('uses independent two-bounce references and pair updates with secondary XY views alone', async () => {
+it('uses progressive two-bounce references with secondary XY views alone', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:4px;height:4px';
   document.body.append(canvas);
@@ -37,12 +37,8 @@ it('uses independent two-bounce references and pair updates with secondary XY vi
     multiview: { views },
     gi: {
       enabled: true,
-      progressive: false,
+
       bouncesDepth: 2,
-      walkDepth: 2,
-      cacheSize: 2,
-      layerProbability: 1,
-      referencesPerPath: 1,
     },
   });
   const front = wall([
@@ -60,7 +56,7 @@ it('uses independent two-bounce references and pair updates with secondary XY vi
   ]);
   back.faces.forEach((f) => (f.materialIdx = 1));
   const renderer = await createRenderer(canvas, state);
-  let pairs = 0;
+  let paths = 0;
   async function population() {
     const auxiliary = await renderer.inspectSecondary();
     const keys = new Map(
@@ -111,7 +107,7 @@ it('uses independent two-bounce references and pair updates with secondary XY vi
       await renderer.renderFrame(i);
       expect(state.runtime.error).toBe('');
       const metrics = (await renderer.inspectGI())!;
-      pairs += metrics.pairUpdates;
+      paths += metrics.referencePaths;
       await stable();
       expect(metrics.invalidUpdates).toBe(0);
       expect(
@@ -120,12 +116,12 @@ it('uses independent two-bounce references and pair updates with secondary XY vi
         )
       ).toBe(true);
     }
-    expect(pairs).toBeGreaterThan(0);
+    expect(paths).toBeGreaterThan(0);
     const rear = await renderer.inspectSecondary();
     expect(rear.some((s) => s.view === 1 && s.gi && s.gi.updates > 0)).toBe(
       true
     );
-    state.setSettings({ gi: { progressive: true, bouncesDepth: 1 } });
+    state.setSettings({ gi: { bouncesDepth: 1 } });
     previous.clear();
     let hits = 0;
     for (let i = 0; i < 20; i++) {

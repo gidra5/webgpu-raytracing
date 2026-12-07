@@ -14,9 +14,7 @@ export enum GISampleFlags {
   SunVisibilityKnown = 2,
   SunVisible = 4,
 }
-export type GIHistoryOptions = {
-  cacheSize: number;
-};
+export type GIHistoryOptions = Record<never, never>;
 const sampleColumns = (gi: boolean, lens: boolean, reservoir: boolean) => [
   { name: 'births', stride: 4, type: 'u32', align: 4 },
   ...(reservoir
@@ -80,11 +78,8 @@ export function sampleHistoryLayout(
   const nodeHashSlots = gi ? slots * 2 + 1 : 0;
   const nodeHashOffset = metricsOffset + (transport ? 64 : 0);
   const giAccumOffset = nodeHashOffset + nodeHashSlots * 4;
-  const giNeighborOffset = giAccumOffset + (gi ? slots * 32 : 0);
-  const giRemapOffset =
-    giNeighborOffset + (gi ? slots * Math.max(1, gi.cacheSize) * 8 : 0);
-  const giCandidateOffset =
-    Math.ceil((giRemapOffset + (gi ? slots * 4 : 0)) / 16) * 16;
+  const giScratchEnd = giAccumOffset + (gi ? slots * 32 : 0);
+  const giCandidateOffset = Math.ceil(giScratchEnd / 16) * 16;
   const giCandidateBytes = gi ? (lens ? 72 : reservoir ? 60 : 56) : 0;
   const giMetricsOffset =
     giCandidateOffset + (gi ? pixels * giCandidateBytes : 0);
@@ -111,8 +106,6 @@ export function sampleHistoryLayout(
     linksOffset,
     bytes,
     giAccumOffset,
-    giNeighborOffset,
-    giRemapOffset,
     giCandidateOffset,
     giMetricsOffset,
   };
@@ -270,15 +263,14 @@ export function sampleHistoryTypes(
     frontFace: u32,
     ${transport ? 'transport: TransportState,' : ''}
     ${gi ? 'gi:GIState,' : ''}
-    ${gi && sparse ? `giConnections:array<u32,${Math.max(1, gi.cacheSize)}>,` : ''}
+    ${gi && sparse ? 'giError:f32,' : ''}
     ${lens ? 'lens:vec2f,' : ''}
   }
   ${
     gi
       ? `
     struct GIAccum {values:array<${word},8>}
-    struct GINeighbor {slot:u32,valid:u32}
-    struct CandidateSample {
+  struct CandidateSample {
       position:PackedSampleVector,radiance:PackedSampleVector,
       face:u32,object:u32,birth:u32,${reservoir ? 'priority:u32,' : ''}state:GIState,
       ${lens ? 'lens:vec2f,' : ''}
@@ -328,8 +320,6 @@ export function sampleHistoryTypes(
         ? `
       nodeHash:array<${word},${pixels * capacity * 2 + 1}>,
       giAccum:array<GIAccum,${pixels * capacity}>,
-      giNeighbors:array<GINeighbor,${pixels * capacity * Math.max(1, gi.cacheSize)}>,
-      giRemap:array<u32,${pixels * capacity}>,
       ${(() => {
         const l = sampleHistoryLayout(
           pixels,
@@ -341,7 +331,7 @@ export function sampleHistoryTypes(
           reservoir
         );
         const padding =
-          (l.giCandidateOffset - l.giRemapOffset - pixels * capacity * 4) / 4;
+          (l.giCandidateOffset - l.giAccumOffset - pixels * capacity * 32) / 4;
         return padding ? `_giAlign:array<u32,${padding}>,` : '';
       })()}
       giCandidates:array<GICandidate,${pixels}>,

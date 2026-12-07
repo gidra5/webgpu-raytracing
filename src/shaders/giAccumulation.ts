@@ -4,9 +4,6 @@ import giMath, { giAtomicWGSL } from './giMath';
 import giNodes from './giNodes';
 import { SamplingPass } from '../sampling/types';
 export const GI_WORKGROUP_SIZE = 8;
-export const GI_MAX_WALK = 16;
-export const usesGINeighbors = (settings: RendererSettings) =>
-  settings.gi.walkDepth > 1 && settings.gi.cacheSize > 0;
 export const GI_STAGES = [
   {
     entryPoint: 'giIndexNodes',
@@ -30,15 +27,8 @@ export const GI_STAGES = [
     fence: false,
   },
   {
-    entryPoint: 'giRelocateNeighbors',
-    title: 'GI neighbor relocation',
-    workgroup: 16,
-    perSample: false,
-    fence: false,
-  },
-  {
-    entryPoint: 'giWalk',
-    title: 'GI backward sweeps',
+    entryPoint: 'giUpdateRoot',
+    title: 'GI BRDF updates',
     workgroup: GI_WORKGROUP_SIZE,
     perSample: false,
     fence: true,
@@ -58,12 +48,8 @@ export const GI_STAGES = [
     fence: false,
   },
 ] as const;
-/** Original-path GI, with progressive cached gathering or independent path references. */
+/** Compatibility GI: one progressive BRDF gather per selected receiver. */
 export default (settings: RendererSettings) => {
-  const cache = settings.gi.cacheSize,
-    stride = Math.max(1, cache),
-    neighbors = usesGINeighbors(settings),
-    walkCapacity = Math.min(settings.gi.walkDepth, GI_MAX_WALK);
   return /* wgsl */ `
   ${giMath}
   ${giSurfaceModule(settings)}
@@ -123,28 +109,8 @@ export default (settings: RendererSettings) => {
     if !all(abs(observation)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);return s;}
     s.contribution=observation;s.gi.lastUpdate=counter+1u;return s;
   }
-  @compute @workgroup_size(16,16)
-  fn giRelocateNeighbors(@builtin(global_invocation_id) id:vec3u) {
-    giNodesReady=true;
-    let pixel=id.xy+frame.offset;if any(pixel>=viewport){return;}
-    let bucket=pixel.x+pixel.y*viewport.x+id.z*viewport.x*viewport.y;
-    for(var sample=0u;sample<SAMPLE_CAPACITY;sample++) {
-      let slot=bucket*SAMPLE_CAPACITY+sample;if currentSampleBirth(slot)==0u||currentNodeSlot(slot)!=slot{continue;}
-      for(var k=0u;k<${stride}u;k++) {
-        let offset=slot*${stride}u+k;var entry=currentHistory.giNeighbors[offset];
-        if entry.valid==0u{continue;}
-        let old=entry.slot;
-
-        if old>=HISTORY_PIXELS*SAMPLE_CAPACITY{entry.valid=0u;currentHistory.giNeighbors[offset]=entry;continue;}
-        let mapped=previousHistory.giRemap[old];
-        if mapped==0u{entry.valid=0u;}
-        else{entry.slot=mapped-1u;}
-        currentHistory.giNeighbors[offset]=entry;
-      }
-    }
-  }
   ${giAtomicWGSL}
-  ${giNodes(settings, neighbors)}
+  ${giNodes()}
   fn giAdmissionFull(bucket:u32)->bool {
     ${
       settings.gBuffer.policy === SampleRetention.KeepFirst
@@ -186,49 +152,10 @@ export default (settings: RendererSettings) => {
     }
 
   }
-  fn giVisible(first:u32,second:u32)->bool {
-    if currentNodeSlot(first)==currentNodeSlot(second)||!giValid(second){return false;}
-    let a=loadCurrentSample(first);let b=loadCurrentSample(second);
-    let sa=giSurface(a);let sb=giSurface(b);let delta=b.position-a.position;let distance=length(delta);
-    if distance<1e-5{return false;}let direction=delta/distance;
-    if dot(sa.surface.normal,direction)<=0.0||dot(sb.surface.normal,-direction)<=0.0{return false;}
-    let origin=offsetRay(a.position,sa.geometric);let edge=b.position-origin;let extent=length(edge);
-    atomicAdd(&currentHistory.giMetrics[6],1u);
-    return !sceneAnyHit(Ray(origin,edge/extent),max(min_dist,extent-0.0001));
-  }
-  fn giRemember(source:u32,observed:u32) {
 
-    atomicStore(&currentHistory.giAccum[currentNodeSlot(source)].values[4],currentNodeSlot(observed)+1u);
-  }
 
-  fn giConnection(sourceRecord:u32,pixel:vec2u,remember:bool)->u32 {
-    let source=currentNodeSlot(sourceRecord);
-    ${
-      neighbors
-        ? `
-    if random_1()>=0.1 {
-      var count=0u;for(var k=0u;k<${cache}u;k++){if currentHistory.giNeighbors[source*${stride}u+k].valid!=0u{count++;}}
-      if count>0u {
-        var selected=min(u32(random_1()*f32(count)),count-1u);
-        for(var k=0u;k<${cache}u;k++) {let entry=currentHistory.giNeighbors[source*${stride}u+k];
-          if entry.valid==0u{continue;}if selected==0u{atomicAdd(&currentHistory.giMetrics[5],1u);return entry.slot;}selected--;
-        }
-      }
-    }`
-        : ''
-    }
-    let low=vec2u(max(vec2i(pixel)-vec2i(2),vec2i(0)));let high=min(pixel+vec2u(3),viewport);let span=high-low;
-    for(var attempt=0u;attempt<4u;attempt++) {
-      var slot=min(u32(random_1()*f32(HISTORY_PIXELS*SAMPLE_CAPACITY)),HISTORY_PIXELS*SAMPLE_CAPACITY-1u);
-      if random_1()<0.75 {
-        let p=low+min(vec2u(random_2()*vec2f(span)),span-1u);
-        let depth=min(u32(random_1()*${settings.gBuffer.layers}.0),${settings.gBuffer.layers - 1}u);
-        slot=(p.x+p.y*viewport.x+depth*viewport.x*viewport.y)*SAMPLE_CAPACITY+min(u32(random_1()*f32(SAMPLE_CAPACITY)),SAMPLE_CAPACITY-1u);
-      }
 
-      if giVisible(source,slot){if remember{giRemember(source,slot);}atomicAdd(&currentHistory.giMetrics[7],1u);return slot;}
-    }return 0xffffffffu;
-  }
+
   // Reasons: 0 matched, 1 outside the retained view, 2 missing surface, 3 wrong side.
   struct GILookup {slot:u32,reason:u32}
   fn giLookupResult(hit:BVHIntersectionResult,ray:Ray)->GILookup {
@@ -285,7 +212,6 @@ export default (settings: RendererSettings) => {
   fn giUpdateRoot(@builtin(global_invocation_id) id:vec3u) {
     giNodesReady=true;layer=id.z;counter=frame.counter;
     let root=giRoot(id.xy+frame.offset);if root==0xffffffffu{return;}
-    if random_1()>=min(1.0,giParameters.references){return;}
     let s=loadCurrentSample(root);let info=giSurface(s);
     let initial=s.contribution-info.surface.emission;
     var firstHit:BVHIntersectionResult;
@@ -295,77 +221,6 @@ export default (settings: RendererSettings) => {
     if !all(abs(observation)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);return;}
     let updated=initial+giAlpha(s.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(observation-initial);
     giPublishSelected(root,updated-initial);
-  }
-  @compute @workgroup_size(${GI_WORKGROUP_SIZE},${GI_WORKGROUP_SIZE})
-  fn giWalk(@builtin(global_invocation_id) id:vec3u) {
-    giNodesReady=true;layer=id.z;counter=frame.counter;
-    let pixel=id.xy+frame.offset;let root=giRoot(pixel);if root==0xffffffffu{return;}
-    var slots:array<u32,${walkCapacity}>;var path:array<u32,${walkCapacity}>;
-    var initial:array<vec3f,${walkCapacity}>;var local:array<vec3f,${walkCapacity}>;var observed:array<vec3f,${walkCapacity}>;
-    var surfaces:array<Surface,${walkCapacity}>;var steps:array<f32,${walkCapacity}>;
-    var sampled:array<bool,${walkCapacity}>;
-    var unique=1u;var length=1u;slots[0]=root;path[0]=0u;
-    beginSampling(pixel,layer,${SamplingPass.GIWalk}u,root%SAMPLE_CAPACITY);
-    for(var edge=1u;edge<min(giParameters.walkDepth,${walkCapacity}u);edge++) {
-      sampleContext.vertex=edge;
-      let sourceSlot=slots[path[edge-1u]];var next=0xffffffffu;
-      if random_1()<giParameters.layerProbability{next=giConnection(sourceSlot,pixel,edge==1u);}
-      if next==0xffffffffu {
-        let s=loadCurrentSample(sourceSlot);let info=giSurface(s);let direction=sampleBSDF(info.surface,-info.ray.dir);
-        let ray=Ray(offsetRay(s.position,info.geometric),direction.direction);let hit=scene(ray,Interval(min_dist,f32max));
-        let matchedSlot=giLookup(hit,ray);
-        if matchedSlot!=0xffffffffu&&giVisible(sourceSlot,matchedSlot){next=matchedSlot;if edge==1u{giRemember(sourceSlot,matchedSlot);}}
-      }
-      if next==0xffffffffu{break;}
-      var found=unique;for(var k=0u;k<unique;k++){if currentNodeSlot(slots[k])==currentNodeSlot(next){found=k;break;}}
-      if found==unique{slots[unique]=next;unique++;}path[edge]=found;length++;
-    }
-    // Geometry/proposals are fixed before drawing radiance observations.
-    let probability=min(1.0,giParameters.references/f32(unique));
-    for(var k=0u;k<unique;k++) {
-      let s=loadCurrentSample(slots[k]);let info=giSurface(s);surfaces[k]=info.surface;
-      initial[k]=s.contribution-info.surface.emission;local[k]=initial[k];observed[k]=initial[k];
-      steps[k]=giAlpha(s.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent);
-      if random_1()<probability&&giSlotRenders(slots[k]) {
-        var firstHit:BVHIntersectionResult;
-        let observation=traceGIFromSurface(&firstHit,info,giPixel(slots[k]),k)-info.surface.emission;
-        atomicAdd(&currentHistory.giMetrics[2],1u);
-        if !all(abs(observation)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}
-        sampled[k]=true;
-        ${settings.gi.progressive ? 'observed[k]=observation;' : 'observed[k]+=(observation-initial[k])/probability;'}
-      }
-    }
-    ${
-      settings.gi.progressive
-        ? `
-    // Asynchronous stochastic approximation: q controls when a record learns,
-    // not the magnitude of its correction. One convex update per observed node.
-    // Dividing this residual by q can make alpha/q > 1 and create negative light.
-    for(var k=0u;k<unique;k++) {
-      if !sampled[k]{continue;}
-      local[k]+=steps[k]*(observed[k]-local[k]);
-      giPublishSelected(slots[k],local[k]-initial[k]);
-    }
-    `
-        : `
-    if length==1u{local[0]+=steps[0]*(observed[0]-local[0]);}
-    else {for(var edge=length-1u;edge>0u;edge--) {
-      let i=path[edge-1u];let j=path[edge];if i==j{continue;}
-      let first=loadCurrentSample(slots[i]);let second=loadCurrentSample(slots[j]);
-      let direction=normalize(second.position-first.position);
-      // Independent full-path targets retain their existing pair preconditioner.
-      let geometry=max(0.0,dot(surfaces[i].normal,direction))*max(0.0,dot(surfaces[j].normal,-direction))*giParameters.coupling;
-      let a=clamp(surfaces[i].base,vec3f(0),vec3f(0.99))*geometry;let c=clamp(surfaces[j].base,vec3f(0),vec3f(0.99))*geometry;
-      let correction=giPairCorrection(a,c,observed[i]-local[i],observed[j]-local[j]);
-      let ac=a*c;var safety=1.0;
-      if correction.accelerated!=0u{safety=1.0-sqrt(max(ac.x,max(ac.y,ac.z)));}else{atomicAdd(&currentHistory.giMetrics[10],1u);}
-      local[i]+=steps[i]*safety*correction.first;local[j]+=steps[j]*safety*correction.second;
-      atomicAdd(&currentHistory.giMetrics[3],1u);
-    }}
-    for(var k=0u;k<unique;k++){giPublishSelected(slots[k],local[k]-initial[k]);}
-    `
-    }
-    atomicAdd(&currentHistory.giMetrics[0],transportQueries.x);atomicAdd(&currentHistory.giMetrics[1],transportQueries.y);
   }
   @compute @workgroup_size(16,16)
   fn giCommit(@builtin(global_invocation_id) id:vec3u) {

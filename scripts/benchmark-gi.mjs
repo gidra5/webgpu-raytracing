@@ -13,7 +13,7 @@ const options = {
   capacity: Number(process.env.BENCH_CAPACITY ?? 4),
   layers: Number(process.env.BENCH_LAYERS ?? 2),
   probability: Number(process.env.BENCH_PROBABILITY ?? 1),
-  walkDepth: Number(process.env.BENCH_WALK ?? 1),
+
   motion: process.env.BENCH_MOTION === '1',
   visibilityCheck: process.env.BENCH_VISIBILITY_CHECK === '1',
   searchRadius: Number(process.env.BENCH_SEARCH_RADIUS ?? 1),
@@ -247,16 +247,13 @@ try {
               },
               gi: {
                 enabled: variant.enabled,
-                progressive: true,
+
                 coherentSampling: options.samplers
                   ? (variant.coherent ?? false)
                   : (options.coherentSampling ?? sceneCoherence),
                 bouncesDepth: variant.bouncesDepth,
                 samplesPerBounce: 1,
-                walkDepth: options.walkDepth,
-                referencesPerPath: 1,
-                cacheSize: 8,
-                layerProbability: 1,
+
                 gain: 1,
                 offset: 1,
                 exponent: 0.51,

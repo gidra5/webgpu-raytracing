@@ -26,6 +26,7 @@ import { trianglePlane, type SurfaceLookup } from './multiview/surfaces';
 import {
   createSparseHistory,
   sparseHistoryAddress,
+  sparseRecordFields,
   sparseHistoryLayoutFromHeader,
   sparseHistoryWGSL,
   validateSparseHistoryAllocation,
@@ -93,11 +94,9 @@ export function validateSecondaryAllocation(
       limits,
       cacheRecordWords(s)
     );
-    const slots =
-      (main.layout.dense + main.reserve + aux.layout.dense + aux.reserve) *
-      retainedCapacity;
+    const slots = main.sampleReserve + aux.sampleReserve;
     if (
-      Math.ceil((33 + 12 + grids.length * 4 + 11 * slots) / 4) * 16 >
+      Math.ceil((33 + 12 + grids.length * 4 + 12 * slots) / 4) * 16 >
       Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)
     )
       throw Error(
@@ -144,7 +143,11 @@ export function createSecondaryCache(
   state: AppState,
   primary?: () => GPUBuffer | undefined,
   surface?: SurfaceLookup,
-  primaryStorage?: () => { bytes: number; layout: SparseHistoryLayout }
+  primaryStorage?: () => {
+    bytes: number;
+    samples: number;
+    layout: SparseHistoryLayout;
+  }
 ) {
   const { device } = gpu;
   createEffect(() => {
@@ -426,16 +429,8 @@ export function createSecondaryCache(
     const r = resources();
     if (!r || !usesLegacyGI(state.store)) return;
     const main = primaryStorage!();
-    const primaryPhysicalSlots = Math.floor(
-      (main.bytes / 4 - main.layout.payload) / r.recordWords
-    );
-    const physicalSlots =
-      primaryPhysicalSlots +
-      Math.floor(
-        (Math.max(...r.histories.map((b) => b.size)) / 4 -
-          r.sparseLayout.payload) /
-          r.recordWords
-      );
+    const primaryPhysicalSlots = main.samples;
+    const physicalSlots = primaryPhysicalSlots + sparse()!.sampleReservation;
     const metadata = cacheGIDescriptors(main.layout, r.sparseLayout, {
       total: physicalSlots,
       primary: primaryPhysicalSlots,
@@ -446,7 +441,7 @@ export function createSecondaryCache(
           metadata.length +
           (physicalSlots * 2 + 1) +
           physicalSlots +
-          physicalSlots * 8) /
+          physicalSlots * 9) /
           4
       ) * 4,
       'Shared cache GI workset',
@@ -581,7 +576,9 @@ export function createSecondaryCache(
               object,
               side: packed >>> 31,
               birth: words[at + 8],
-              priority: words[at + 9],
+              priority: sparseRecordFields(r.recordWords).priority
+                ? words[at + 9]
+                : 0,
             });
           }
           if (samples.length) {
@@ -619,11 +616,7 @@ export function createSecondaryCache(
       active: true,
       retained: records.length,
       bytes,
-      allocatedSamples:
-        (main.size -
-          mainLayout.payload * 4 +
-          (r.histories[bank()].size - r.sparseLayout.payload * 4)) /
-        40,
+      allocatedSamples: mainWords[15] + auxWords[15],
       layers: layers.map((d) => {
         const cells = fragments.filter((f) => f.dataset === d.index);
         return {
@@ -824,15 +817,13 @@ export function createSecondaryCache(
               'cacheGIClearCandidates',
               'cacheGIIndex',
               'cacheGIResolve',
-              ...(state.store.gi.progressive
-                ? ['cacheGISeedPriors', 'cacheGIApplyPriors']
-                : []),
+              'cacheGISeedPriors',
+              'cacheGIApplyPriors',
               'cacheGIInitialize',
               'cacheGIWalk',
               'cacheGIUpdate',
               'cacheGICommit',
-              'cacheGIFinish',
-              ...(state.store.gi.progressive ? ['cacheGIShadeUnretained'] : []),
+              'cacheGIShadeUnretained',
             ]
           : []),
         'rescueGatherOffers',
@@ -868,14 +859,13 @@ export function createSecondaryCache(
         for (const entry of [
           'cacheGIIndex',
           'cacheGIResolve',
-          ...(state.store.gi.progressive && state.store.gi.warmStart
+          ...(state.store.gi.warmStart
             ? ['cacheGISeedPriors', 'cacheGIApplyPriors']
             : []),
           'cacheGIInitialize',
           'cacheGIWalk',
           'cacheGIUpdate',
           'cacheGICommit',
-          'cacheGIFinish',
         ]) {
           dispatch(
             entry,
@@ -930,11 +920,7 @@ export function createSecondaryCache(
       );
       if (gi)
         dispatch('rescueClassifyFresh', encoder, Math.ceil(r.freshSlots / 64));
-      if (
-        gi &&
-        state.store.gi.progressive &&
-        state.store.pixelRenderProbability > 0
-      )
+      if (gi && state.store.pixelRenderProbability > 0)
         dispatch(
           'cacheGIShadeUnretained',
           encoder,
@@ -957,9 +943,7 @@ export function createSecondaryCache(
             reason:
               'GPU raster/rescue views; detailed statistics are refreshed on inspection.',
             bytes: r.input.size + r.histories.reduce((n, b) => n + b.size, 0),
-            allocatedSamples:
-              (r.histories[bank()].size - r.sparseLayout.payload * 4) /
-              (r.recordWords * 4),
+            allocatedSamples: sparse()!.sampleReservation,
           });
         }
       }
@@ -1120,12 +1104,13 @@ export function createSecondaryCache(
             ...(usesLegacyGI(state.store)
               ? {
                   gi: {
-                    updates: u[at + 10],
-                    lastUpdate: u[at + 11],
-                    primary: (u[at + 13] & 1) === 0,
-                    nodeSlot: u[at + 12]
-                      ? u[at + 12] - 1
-                      : slot + r.primarySlots,
+                    updates: u[at + sparseRecordFields(r.recordWords).state],
+                    lastUpdate:
+                      u[at + sparseRecordFields(r.recordWords).state + 1],
+                    primary:
+                      (u[at + sparseRecordFields(r.recordWords).flags] & 1) ===
+                      0,
+                    nodeSlot: slot + r.primarySlots,
                   },
                 }
               : {}),

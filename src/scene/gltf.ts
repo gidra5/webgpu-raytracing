@@ -135,7 +135,29 @@ export async function loadGLTF(
       );
   }
   signal?.throwIfAborted();
-  return sceneFromDocument(document, name, acceleration);
+  const result = sceneFromDocument(document, name, acceleration);
+  const native = document.getRoot().getExtras().rendererTextures as
+    | {
+        version: number;
+        entries: Record<string, import('./blockTexture').BlockTextureSource>;
+      }
+    | undefined;
+  if (native) {
+    if (native.version !== 1)
+      throw Error('Unsupported native-texture manifest version.');
+    for (const [key, entry] of Object.entries(native.entries)) {
+      const texture = result.textures?.[Number(key)];
+      if (!texture)
+        throw Error('Native texture manifest references an absent image.');
+      texture.native = {
+        ...entry,
+        uri: new URL(entry.uri, new URL(url, globalThis.location?.href)).href,
+      };
+      texture.width = entry.width;
+      texture.height = entry.height;
+    }
+  }
+  return result;
 }
 export function sceneFromDocument(
   doc: Document,

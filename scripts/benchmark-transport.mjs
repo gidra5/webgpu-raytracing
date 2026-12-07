@@ -103,7 +103,7 @@ try {
         gBuffer: { layers: 1, samples: 16 },
         gi: {
           enabled: true,
-          coverage: 0,
+
           bouncesDepth: 4,
           samplesPerBounce: 16,
         },
@@ -160,7 +160,7 @@ try {
               t.state.setSettings({
                 gBuffer: { samples: 8 },
                 randomSeed: 20250802 + seed * 1151,
-                gi: { enabled: true, coverage: 0, samplesPerBounce: 1 },
+                gi: { enabled: true, samplesPerBounce: 1 },
                 transport: {
                   method,
                   correctness,

@@ -6,7 +6,6 @@ import { createTestState as createAppState } from './support/appState';
 import {
   TransportMethod,
   TransportCorrectness,
-  TransportCoverage,
   SkyboxType,
   SampleRetention,
 } from '../src/store';
@@ -166,12 +165,9 @@ it('runs all three GPU movement methods with real sample records and resource sw
         (await renderer.inspectSamples(16, 9)).samples.length
       ).toBeGreaterThan(0);
     }
-    for (const coverage of [
-      TransportCoverage.FullScene,
-      TransportCoverage.RetainedLayers,
-    ]) {
+    {
       state.setSettings({
-        gi: { enabled: true, coverage, bouncesDepth: 3 },
+        gi: { enabled: true, bouncesDepth: 3 },
         transport: {
           method: TransportMethod.Metropolis,
           correctness: TransportCorrectness.Consistency,
@@ -212,7 +208,7 @@ it('matches an explicit diffuse transport-matrix entry when connecting accumulat
     gBuffer: { layers: 1, samples: 8 },
     gi: {
       enabled: true,
-      coverage: TransportCoverage.RetainedLayers,
+
       bouncesDepth: 2,
       samplesPerBounce: 8,
     },
@@ -484,7 +480,7 @@ it('keeps signed shadow residuals and distinguishes offscreen GI from a layers-o
     const full = await renderer.inspectSamples(4, 4);
     expect(full.mean[0] - full.mean[1]).toBeGreaterThan(0.05);
     state.setSettings({
-      gi: { coverage: TransportCoverage.RetainedLayers },
+      gi: {},
     });
     for (let i = 0; i < 2; i++) await renderer.renderFrame(performance.now());
     const layers = await renderer.inspectSamples(4, 4);

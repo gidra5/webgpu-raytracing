@@ -74,7 +74,13 @@ function App() {
         return;
       }
       const start = performance.now();
-      const scene = await loadCatalogScene(id, profile, report, request.signal);
+      const scene = await loadCatalogScene(
+        id,
+        profile,
+        report,
+        request.signal,
+        renderer.textureCompressionSupported
+      );
       request.signal.throwIfAborted();
       await renderer.loadScene(scene, request.signal);
       request.signal.throwIfAborted();

@@ -1,7 +1,6 @@
 import {
   TransportMethod,
   TransportCorrectness,
-  TransportCoverage,
   SampleRetention,
   type RendererSettings,
 } from '../store';
@@ -22,11 +21,7 @@ export default (
     capacity = settings.gBuffer.samples;
   // This reference integrand changes with the previous estimation field itself.
   // Fresh conditional draws avoid reusing a seed correlated with that changing target.
-  const freshGraph =
-    settings.gi.enabled &&
-    settings.gi.bouncesDepth > 1 &&
-    settings.gi.coverage === TransportCoverage.RetainedLayers &&
-    t.correctness === TransportCorrectness.FiniteCorrect;
+  const freshGraph = false;
   return /* wgsl */ `
   ${sampleOrderWGSL(settings.gBuffer.policy, true)}
   ${transportMath}
@@ -83,7 +78,7 @@ export default (
     var cached=vec4f(0);var predicted=vec3f(0);
     if info.hit.hit {
       if transportIsIndirect(s.transport.u) {
-        ${settings.gi.coverage === TransportCoverage.FullScene ? 'cached=transportEndpointIndirect(info,s.transport.u);' : 'cached=transportCachedIndirect(info,s.transport.u,pixel,false);'}
+        cached=transportEndpointIndirect(info,s.transport.u);
         predicted=transportBranchScale()*cached.rgb;
       }else{
         let point=offsetRay(info.position,info.geometric);
@@ -138,13 +133,7 @@ export default (
     if transportIsIndirect(u){atomicAdd(&currentHistory.metrics[7],1u);if prediction.a>0.0{atomicAdd(&currentHistory.metrics[8],1u);}}
     var observation=prediction.rgb;var corrected=prediction.rgb;
     if verify {
-      ${
-        settings.gi.coverage === TransportCoverage.RetainedLayers
-          ? `
-      if transportIsIndirect(u) {observation=state.emission+transportBranchScale()*transportLayerReference(info,u,pixel);}
-      else{observation=transportFullReference(info,u);}`
-          : 'observation=transportFullReference(info,u);'
-      }
+      observation=transportFullReference(info,u);
       if probability==1.0{corrected=observation;}else{corrected+=(observation-prediction.rgb)/max(probability,1e-20);}
     }
     s.contribution=corrected;s.transport.observation=observation;s.transport.verified=select(0.0,1.0,verify);

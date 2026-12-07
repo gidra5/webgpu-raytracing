@@ -71,6 +71,17 @@ export function textureAllocationBytes(
   >
 ) {
   const format = texture.format;
+  if (format.startsWith('bc7-') || format.startsWith('bc6h-')) {
+    let bytes = 0;
+    for (let mip = 0; mip < texture.mipLevelCount; mip++)
+      bytes +=
+        Math.ceil(Math.max(1, texture.width >> mip) / 4) *
+        Math.ceil(Math.max(1, texture.height >> mip) / 4) *
+        16 *
+        texture.depthOrArrayLayers *
+        texture.sampleCount;
+    return bytes;
+  }
   const packed: Partial<Record<GPUTextureFormat, number>> = {
     rgb10a2unorm: 4,
     rgb10a2uint: 4,

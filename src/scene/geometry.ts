@@ -27,6 +27,7 @@ export type Model = {
   matrix?: mat4;
 };
 export type TextureData = {
+  native?: import('./blockTexture').BlockTextureSource;
   name: string;
   bytes: Uint8Array;
   mimeType: string;

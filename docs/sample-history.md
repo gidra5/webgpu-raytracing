@@ -10,7 +10,7 @@ The baseline descriptions below use GI accumulation and sample movement disabled
 
 ## Records and reconstruction
 
-The original single-view history uses separate arrays, totaling **36 bytes per sample** without GI, an open lens, or reservoir priorities. The rescue-plane cache uses the sparse 40-byte records described below. The 48-byte `HistorySample` struct is a convenient logical value in shader-local code and diagnostic readback, not the stored format. Its fields are:
+The original single-view history uses separate arrays, totaling **36 bytes per sample** without GI, an open lens, or reservoir priorities. The rescue-plane cache uses the sparse 36/40-byte records described below. The 48-byte `HistorySample` struct is a convenient logical value in shader-local code and diagnostic readback, not the stored format. Its fields are:
 
 | Field                  | Meaning                                                                                                           |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -80,7 +80,7 @@ Keeping positions does not by itself provide an unbiased estimator across arbitr
 
 `gBuffer.samples` accepts integer capacities from 1 to 64. `gBuffer.layers` remains the geometric depth-layer count. `gBuffer.policy` selects `SampleRetention.ReplaceOldest`, `UniformReservoir`, or `KeepFirst`. `reprojection.enabled` controls cross-view reuse. The old buffered-frame count and color-filter/correction controls were removed; two buffer ownership slots are fixed, and there is no averaged geometry to correct. The older filter's regression reference remains in test support.
 
-The legacy single-view buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace`. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. The rescue path instead uses the sparse 40-byte records and three quotas described below. GI without secondary structures and sample transport retain their existing viewport workset layouts. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
+The legacy single-view buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace`. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. The rescue path instead uses the sparse 36/40-byte records and three quotas described below. GI without secondary structures and sample transport retain their existing viewport workset layouts. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
 
 `renderer.inspectSamples(x, y, layer)` returns original records, normalization-weight sum, reconstructed mean, and luminance sample variance for one history pixel. Coordinates use the renderer's bottom-left film convention; image captures have top-left row order. Readback is explicit and is not part of ordinary rendering. Capture JSON now includes a center-pixel `retainedSampleProbe` alongside settings/camera/timings.
 
@@ -90,35 +90,13 @@ Implementation: [`sampleHistory.ts`](../src/shaders/sampleHistory.ts) defines la
 
 ### Sparse retained payloads
 
-With rescue planes enabled, XY and all four auxiliary planes keep layer zero
-dense and place deeper retained buckets in GPU sparse arenas. Each 8×8 tile has
-two occupancy words. An atomic directory and a plain read index use eight bytes
-per possible deep cell and point to its compact bucket. Payload backing serves
-occupied or predicted occupied cells instead of every deep grid cell.
-Positions, radiance, and read-index lookups use ordinary loads,
-with atomics confined to allocation metadata. Capacity is still
-`N + N_neighbors + N_grace` per occupied bucket, and the ordinary retention policies are unchanged.
-Ordinary single-view and transport histories retain their existing formats. Sparse GI records additionally carry their node state and neighbor proposals.
+With rescue planes enabled, XY and all auxiliary planes keep dense layer-zero lookup and sparse deeper-cell directories with 8×8 occupancy masks. A cell contains ordered own, neighbor and inherited-grace handles. Only occupied slots allocate geometry/radiance payload, including on layer zero. Empty quota slots reserve no payload. Tile masks and cell indices are separate from the point arena.
 
-Sparse records currently use the auxiliary cache's 40-byte format on all five
-planes, including an explicit priority word. Each bank reserves an initial
-geometrically decreasing deep-layer estimate, then grows when needed, subject to
-the actual device buffer limit. Reservations are allocation estimates rather
-than an eviction policy. A failed reservation retries the same frame with the
-same sampling clock and moving-frame placement rounds before either bank is
-committed. Compatible arena capacity changes copy retained records on
-the GPU; edits to the three quota settings reset history. The previous bank stays immutable during each attempt.
-Previous occupied cells are predicted and reserved in GPU workgroup batches;
-new destinations allocate lazily. This avoids a single contended allocation
-counter operation for every retained deep cell on stationary frames.
-Prediction can reserve a bucket that ends the frame empty; retained counts,
-rather than allocated directory entries, define presentation occupancy.
+GI-off records use 36 bytes, or 40 with Reservoir priorities. GI records use 52 or 56 bytes and include residual error. Ownership and the update hash are transient; persistent neighbor hashes are removed. Positions and radiance remain f32. The shader-local value and diagnostic readback can be larger than the stored record.
 
-Two 16-byte allocator headers are copied at the end of a frame and mapped
-alongside its existing completion wait. No positions, colors, geometry maps, or
-per-cell counts are downloaded for cache maintenance. Buffer growth can require
-extra frame attempts; steady-state frames do not add an intermediate submission
-or synchronization point. Debug sample inspection decodes the sparse addresses.
+Cell-index and sample-payload reservations grow independently. Overflow retries the same frame and sampling clock before either bank commits. Compatible capacity changes copy surviving records on the GPU. The previous bank stays immutable during each attempt. Predicting occupied deep cells may reserve cell indices in workgroup batches, but does not reserve their empty sample payloads.
+
+Each arena copies a small allocation-status block at frame end. Maintenance does not download positions, colors, geometry maps or per-cell counts. These readbacks still accompany the current completion wait; asynchronous scheduling and further scratch compaction remain outstanding. Inspection follows point handles rather than assuming adjacent logical slots have adjacent payloads.
 
 Raster geometry attachments and frame scratch counters/worklists remain dense.
 Sparse allocation therefore does not imply that total memory or frame work
@@ -436,17 +414,12 @@ each display pixel contains a retained point.
 
 The GPU rescue cache supports diffuse GI with all three retention policies. The
 viewport observation pass still uses the existing ray generator and path tracer.
-Its secondary hits and GI-walk hits enter a bounded candidate pool, are initialized
+Its secondary hits and GI-update hits enter a bounded candidate pool, are initialized
 with the same finite-depth integrator, and compete for ordinary own/neighbor
 quotas. Only reprojected records may grow into grace. Overflowed candidates are
 reported as dropped hits; there is no unassigned overflow archive.
 
-Sparse GI records append four state words (updates, last update, transient owner,
-lighting/orientation flags) and one point-hash word per saved neighbor proposal
-to the ordinary ten-word record. The record width is stored in the sparse header
-and used by allocation, capacity copying, inspection and both primary/auxiliary
-codecs. GI-off storage remains 40 bytes. Dense layer zero and sparse deeper layers
-continue to use the same directories.
+Sparse GI records store updates, last update, lighting/orientation flags and residual error alongside the ordinary point data. They use 52 bytes, or 56 with Reservoir retention; GI-off records use 36 or 40 bytes. Record width is stored in the sparse header and shared by allocation, copying, inspection and both primary/auxiliary codecs. Ownership and neighbor hashes are not stored in the point record.
 
 After migration and primary tracing, fresh hits are admitted before GI indexing.
 An exact position/instance/triangle/oriented-side hash selects one shared node,
@@ -460,12 +433,7 @@ and counters to matching references. Geometric keys are never rewritten during
 indexing/lighting updates.
 
 GI lookup projects endpoints into all enabled planes and searches neighboring
-cells through every configured layer. Saved neighbor proposals use point hashes
-rather than allocation offsets and are resolved against the current population;
-connections are rechecked for visibility before use. Progressive gathering and
-the independent-path pair preconditioner use the existing equations and shared
-surface reconstruction/path integrator. Newly discovered walk hits are seeded
-and admitted after the update; they become field nodes on the next frame.
+cells through every configured layer. Progressive BRDF gathering uses the existing surface reconstruction and path integrator. Newly discovered secondary hits are seeded and admitted for subsequent updates. Independent-reference pair preconditioning and selection walks have been removed.
 Only populated retained nodes receive GI updates. Pausing GI or setting rendering
 probability to zero preserves migration but suppresses new lighting work.
 

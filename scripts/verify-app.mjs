@@ -319,16 +319,6 @@ try {
     await probabilityControl.fill('1');
     await page.keyboard.press('Tab');
     await page
-      .getByLabel('Layer connection probability', { exact: true })
-      .fill('0.75');
-    await page.keyboard.press('Tab');
-    assert.equal(
-      await page.evaluate(
-        () => window.rendererTest.state.store.gi.layerProbability
-      ),
-      0.75
-    );
-    await page
       .getByRole('button', { name: 'Read GI statistics', exact: true })
       .click();
     await page.waitForFunction(() =>
@@ -352,8 +342,8 @@ try {
       true
     );
     assert.equal(
-      await page.getByLabel('Indirect coverage', { exact: true }).inputValue(),
-      '0'
+      await page.getByLabel('Indirect coverage', { exact: true }).count(),
+      0
     );
     await page.evaluate(async () => {
       await window.rendererTest.renderer.renderFrame(performance.now());

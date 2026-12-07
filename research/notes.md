@@ -7,13 +7,9 @@ we can make use of anisotropic filtering for reprojection. when we hit a surface
 
 node electron webgpu rt
 
-ssrt
+ssrt, maybe we can implement additional rt routine in screen space and use it to improve bvh traversal?
 
 Random tournament selection for importance sampling. kindof like resampling importance sampling?
-
-what do these do
-walkDepth: 1,
-referencesPerPath: 1,
 
 gi tonemapping
 
@@ -38,13 +34,6 @@ Sampling prioritization. Sample in "high variance" points and pixels
 Apply more sofisticated aggregation into final frame. Reproject old frames and stuff
 
 stronger RR survival rate settings
-
-i dont quite see the difference from coherent gi rays
-
-larger scenes like bistro and emerald square seem to fail to load now and instead crash the page (or even the whole system somehow)
-
-estimate raycount as diagnostics. maybe add specific ray budget as separate option
-lets move memory into debug as a separate section after all
 
 Treat layers as a list of cached samples sorted by depth bins, rather than pre rendered sparse texture?
 
@@ -89,13 +78,12 @@ how does depth peeling work currently?
 decouple input processing and presentation from frame rendering and preparation. One buffer is presented with immediate input response, while next frame is asynchronously prepared.
 azdo - make sure we have almost zero driver overhead with indiect instanced dispatches. would be great if we move more work to gpu, ideally so that it can work on its own (AZDO approach with indirect calls and stuff)
 lets also consider optimizing execution divergence, maybe try some wavefront rendering.
-pixel sampling probability should scale perf roughly linearly with probability. currently it doesnt look that way. 
+
 migrate to ray based pipeline, instead of frame based. Currently we trace one ray for each pixel, but as we now have quite comprehensive scene representation, we can instead choose specific points directly and simply create new samples or improve old ones, prioritizing noisy surfaces directly. Potentially as we converge visible surfaces, we can move on to deeper obstructed layers.
 This also allows us to directly express ray budget instead of scaling it with resolution always. Additionally it allows us to avoid depth layers walking, we can simply pick it directly.
 
 stochastically collect all samples - randomly stop collecting before full count, as further samples stop helping
 
 train predicting masked samples?
-
 
 besides the whole-scene gbuffer structure being large, the scenes themselves are quite big and with $5*6*4$ passes over the whole scene that would addup to something like 100b triangles per sec.

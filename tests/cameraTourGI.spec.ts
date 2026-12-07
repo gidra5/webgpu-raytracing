@@ -28,12 +28,10 @@ it('reprojects camera-tour GI without resetting its clock, counters or scene buf
     },
     gi: {
       enabled: true,
-      progressive: true,
+
       warmStart: false,
       coherentSampling: false,
       bouncesDepth: 1,
-      cacheSize: 0,
-      walkDepth: 1,
     },
   });
   const model = wall([

@@ -14,7 +14,7 @@ import { SampleRetention } from '../src/store';
 
 it('preserves birth ranges, HDR values, sides and lens data in column readback', () => {
   for (const lens of [false, true]) {
-    const layout = sampleHistoryLayout(1, 3, false, 0, { cacheSize: 0 }, lens);
+    const layout = sampleHistoryLayout(1, 3, false, 0, {}, lens);
     const data = new ArrayBuffer(layout.sampleBytes * 3),
       u = new Uint32Array(data),
       f = new Float32Array(data);
@@ -58,7 +58,7 @@ it('preserves birth ranges, HDR values, sides and lens data in column readback',
         ]);
     }
     const fields = makeShaderDataDefinitions(
-      structs + sampleHistoryTypes(1, 3, false, 0, { cacheSize: 0 }, lens, true)
+      structs + sampleHistoryTypes(1, 3, false, 0, {}, lens, true)
     ).structs.SampleHistory.fields;
     expect(fields.geometry).toBeUndefined();
     expect(fields.weight).toBeUndefined();

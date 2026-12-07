@@ -39,6 +39,16 @@ The default `full` profile retains source geometry and caps prepared images at 2
 
 At runtime, material images retain prepared source detail within the device's dimension limit. Size-grouped texture arrays keep tiny maps small; array layers and sampled-texture bindings are checked against the actual device limits. Manual texture/history budgets and the texture Apply flow have been removed. Render → GPU memory reports allocation categories and device-limit usage; total available VRAM is not reported by WebGPU. Scene allocation failures release new resources and provide an actionable error. See [GPU memory reporting](gpu-memory.md). Environment lighting is averaged in linear space to at most 1024 pixels wide before importance sampling. The visible background retains up to 4096 pixels and uses independent bilinear filtering. Individual sample histories are checked against the device's texture, storage-binding and per-buffer limits; see [sample-history.md](sample-history.md).
 
+## Native block textures
+
+Windows preparation also writes `scene.gpu.glb` and checksummed DDS payloads under `textures/`. Add compression to existing prepared scenes without rebuilding geometry with `npm run assets:compress -- bistro-exterior emerald-day`.
+
+BC-capable devices request `texture-compression-bc` and load the compact GLB before image decoding. Material arrays upload BC7 blocks and complete mip chains directly, with only their actual images. Tiny constants stay uncompressed. Unsupported devices and older assets use the original GLB/image path; host both variants for this fallback.
+
+HDR radiance uses BC6H, with a scale for values beyond the codec range. Sampling CDF/PDF tables remain lossless `f32`. Shader color decoding, material channels and normal orientation remain unchanged. Allocation accounting includes the minimum block in small mip levels. Full-detail material payloads are approximately 1,200 MiB for Bistro Exterior and 1,584 MiB for Emerald Day, excluding tiny uncompressed constants and other resources.
+
+Compression uses the pinned DirectXTex encoder and its maximum-quality BC7 option. DirectCompute is the default; `TEXCONV_CPU=1` selects the slower CPU encoder. Source checksums and encoder settings participate in artifact cache keys. See [DirectXTex options](https://github.com/microsoft/DirectXTex/wiki/Texconv). Provenance is published after payloads finish. Runtime uploads verify checksums and release partial arrays on cancellation or failure.
+
 ## Serving and deployment
 
 The Vite development server serves `.cache/prepared/scenes` at `/webgpu-raytracing/assets/scenes/`. The Scene tab marks unavailable assets and explains preparation commands when loading fails. Failed loads report an actionable error. Small scene replacements retain the previous scene until upload succeeds. Large source scenes are released before loading another to bound peak browser memory; if that load fails, the bundled reference scene is restored.

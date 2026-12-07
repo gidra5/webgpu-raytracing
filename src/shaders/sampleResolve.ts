@@ -255,7 +255,7 @@ export default (
           frontFace = u32(dot(normal, ray.dir) < 0.0);
         }
         let s = HistorySample(position, face, contribution, object,
-          counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,' + (secondary ? 'giDisplayFlags(giTraceSunFlags,layer)' : 'giTraceSunFlags') + ')' + (secondary ? `,array<u32,${Math.max(1, settings.gi.cacheSize)}>()` : '') : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
+          counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,' + (secondary ? 'giDisplayFlags(giTraceSunFlags,layer)' : 'giTraceSunFlags') + ')' + (secondary ? ',1.0' : '') : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
         ${
           secondary
             ? `if !hit.hit{

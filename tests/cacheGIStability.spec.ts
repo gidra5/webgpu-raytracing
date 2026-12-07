@@ -43,11 +43,8 @@ it('keeps stationary Keep-first coverage while progressive GI learns from offscr
     multiview: { views },
     gi: {
       enabled: true,
-      progressive: true,
+
       bouncesDepth: 1,
-      walkDepth: 1,
-      cacheSize: 0,
-      referencesPerPath: 1,
     },
   });
   const front = wall([

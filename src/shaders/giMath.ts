@@ -22,16 +22,14 @@ export const giAtomicWGSL = /* wgsl */ `
   }
 `;
 
-/** Pair algebra only. The caller is responsible for a valid residual estimator. */
+/** Diminishing stochastic-approximation step. */
 export default /* wgsl */ `
-  struct GIPairCorrection { first:vec3f,second:vec3f,accelerated:u32 }
-  fn giPairCorrection(a:vec3f,c:vec3f,ri:vec3f,rj:vec3f)->GIPairCorrection {
-    let ac=a*c;
-    if any(a<vec3f(0)) || any(c<vec3f(0)) || any(ac>=vec3f(0.95)) ||
-       !all(abs(a)<vec3f(3.402823e38)) || !all(abs(c)<vec3f(3.402823e38)) {
-      return GIPairCorrection(ri,rj,0u);
-    }
-    return GIPairCorrection((ri+a*rj)/(vec3f(1)-ac),(c*ri+rj)/(vec3f(1)-ac),1u);
+  fn giResidualError(initial:vec3f,residual:vec3f)->f32 {
+    if !all(abs(initial)<vec3f(3.402823e38))||!all(abs(residual)<vec3f(3.402823e38)){return 1.;}
+    let magnitude=max(abs(initial),abs(residual));
+    let scale=max(1e-30,max(magnitude.x,max(magnitude.y,magnitude.z)));
+    let a=initial/scale;let change=residual/scale;
+    return min(1.,length(change)/max(length(a)+length(a+change),1e-20));
   }
   fn giAlpha(updates:u32,gain:f32,offset:f32,exponent:f32)->f32 {
     return min(1.0,gain/pow(f32(updates)+offset,exponent));

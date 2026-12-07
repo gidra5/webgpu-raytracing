@@ -40,7 +40,8 @@ export async function loadCatalogScene(
   id: string,
   profile: 'full' | 'preview' = 'full',
   progress?: (message: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  blockTextures = false
 ): Promise<SceneAsset> {
   signal?.throwIfAborted();
   if (id === 'reference') {
@@ -62,10 +63,16 @@ export async function loadCatalogScene(
       );
     const { loadGLTF } = await import('./gltf');
     const scene = await loadGLTF(
-      directory + '/scene.glb',
+      directory +
+        '/' +
+        (blockTextures && provenance.native
+          ? provenance.native.uri
+          : 'scene.glb'),
       entry.name,
       progress,
-      provenance.preparedSha256,
+      blockTextures && provenance.native
+        ? provenance.native.sha256
+        : provenance.preparedSha256,
       signal
     );
     scene.profile = profile;
@@ -75,6 +82,9 @@ export async function loadCatalogScene(
         (entry.environment.endsWith('.exr')
           ? '/environment.exr'
           : '/environment.hdr');
+      if (blockTextures && provenance.native?.environment)
+        scene.environmentURL =
+          directory + '/' + provenance.native.environment.uri;
       scene.environmentIntensity =
         'environmentIntensity' in entry ? entry.environmentIntensity : 1;
     }

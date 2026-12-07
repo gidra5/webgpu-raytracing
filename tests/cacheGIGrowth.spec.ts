@@ -34,11 +34,8 @@ it('grows occupied GI arenas after a probability edit without compiling pipeline
     multiview: { views },
     gi: {
       enabled: true,
-      progressive: true,
+
       bouncesDepth: 1,
-      walkDepth: 1,
-      cacheSize: 2,
-      referencesPerPath: 0,
     },
   });
   const native = vi.spyOn(GPUDevice.prototype, 'createComputePipelineAsync');

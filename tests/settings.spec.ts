@@ -29,11 +29,30 @@ import {
   supportsSixViewRescue,
 } from '../src/store';
 describe('settings changes', () => {
+  it('discards retired GI options from old settings without mutating the input', () => {
+    const old = {
+      gi: {
+        progressive: false,
+        coverage: 1,
+        cacheSize: 32,
+        walkDepth: 16,
+        referencesPerPath: 8,
+        coupling: 1,
+        layerProbability: 0.5,
+        gain: 0.6,
+      },
+    };
+    const settings = normalizeSettings(defaultSettings, old as any);
+    expect(settings.gi.gain).toBe(0.6);
+    for (const key of Object.keys(old.gi).filter((k) => k !== 'gain'))
+      expect(key in settings.gi).toBe(false);
+    expect(old.gi.cacheSize).toBe(32);
+  });
   it('uses shared cache quotas for GI while preserving the legacy GI capacity in unsupported camera modes', () => {
     const state = createAppState();
     try {
       state.setSettings({
-        gi: { enabled: true, cacheSize: 8 },
+        gi: { enabled: true },
         gBuffer: { samples: 2, neighborSamples: 3, graceSamples: 4 },
         reprojection: {
           enabled: true,
@@ -43,7 +62,7 @@ describe('settings changes', () => {
       });
       expect(supportsSixViewRescue(state.store)).toBe(true);
       expect(viewportSampleCapacity(state.store)).toBe(9);
-      expect(cacheRecordWords(state.store)).toBe(22);
+      expect(cacheRecordWords(state.store)).toBe(13);
       state.setSettings({
         reprojection: { secondaryPlanes: false, secondaryViews: false },
         multiview: { reprojectionCapacityScale: 5 },
@@ -59,7 +78,7 @@ describe('settings changes', () => {
         camera: { circleOfConfusion: 0 },
         gi: { enabled: false },
       });
-      expect(cacheRecordWords(state.store)).toBe(10);
+      expect(cacheRecordWords(state.store)).toBe(9);
     } finally {
       state.disposeState();
     }
@@ -556,17 +575,10 @@ describe('settings changes', () => {
       const giRevision = state.runtime.historyRevision;
       state.setRuntime('counter', 12);
       state.setSettings({
-        gi: { gain: 0.5, layerProbability: 1, paused: true },
+        gi: { gain: 0.5, paused: true },
       });
       expect(state.runtime.counter).toBe(12);
       expect(state.runtime.historyRevision).toBe(giRevision);
-      expect(classifySettings({ gi: { progressive: false } })).toBe('history');
-      state.setSettings({ gi: { progressive: false } });
-      expect(state.runtime.counter).toBe(0);
-      expect(state.runtime.historyRevision).toBeGreaterThan(giRevision);
-      expect(classifySettings({ gi: { cacheSize: 4 } })).toBe('resources');
-      state.setSettings({ gi: { cacheSize: 4 } });
-      expect(state.runtime.counter).toBe(0);
       state.setSettings({ gi: { gain: 1, paused: false } });
       state.setSettings({
         transport: { method: TransportMethod.Deterministic },
