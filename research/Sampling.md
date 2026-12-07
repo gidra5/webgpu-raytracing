@@ -856,7 +856,7 @@ https://www.researchgate.net/publication/252576633_Fast_Filtering_and_Tone_Mappi
 https://github.com/electronicarts/importance-sampled-FAST-noise
 
 ## Control variates
-
+https://www.semanticscholar.org/paper/Combining-analytic-direct-illumination-and-shadows-Heitz-Hill/94d843c99a9ab01cc45d1de42f51518ef5659703
 ![[Pasted image 20261206192152.png]]
 ![[Pasted image 20261206193550.png]]
 ratio estimator.

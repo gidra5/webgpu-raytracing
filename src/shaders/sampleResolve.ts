@@ -13,7 +13,8 @@ export default (
   settings: RendererSettings,
   secondary = false,
   raster = false
-) => /* wgsl */ `
+) =>
+  /* wgsl */ `
   ${sampleRetentionWGSL(viewportSampleCapacity(settings), settings.gBuffer.policy, settings.gBuffer.samples)}
 
   fn visibleSampleLayer(s: HistorySample, oldLayer: u32) -> u32 {
@@ -75,7 +76,7 @@ export default (
     return ReprojectionAnchor(anchor,normal);`
         : `
     beginSampling(pixel,layer,${SamplingPass.Reprojection}u,0u);
-    let film=vec2f(pixel)+vec2f(0.5)+(sample2D(${SampleDimension.Film}u)-0.5)*${settings.camera.jitterStrength};
+    let film=cameraSampleFilm(pixel,sample2D(${SampleDimension.Film}u),${settings.camera.jitterStrength});
     let ray=cameraRay(film,viewMatrix);
     var hit=scene(ray,Interval(${settings.camera.near},${settings.camera.far}));
     for(var peel=0u;peel<layer;peel++) {
@@ -239,7 +240,7 @@ export default (
         ${usesLegacyGI(settings) && settings.camera.jitterStrength === 0 && settings.camera.circleOfConfusion === 0 ? 'if counter>0u&&frame.motion==0u&&giHasPrimary(&selected,count){break;}' : ''}
         ${settings.gBuffer.policy === SampleRetention.KeepFirst ? `${secondary ? `if rescueCoreSelected(idx,&selected,count)>=${settings.gBuffer.samples}u` : `if count >= ${settings.gBuffer.samples}u`} ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }` : ''}
         beginSampling(pixel,layer,${SamplingPass.Camera}u,i);
-        let film = vec2f(pixel) + vec2f(0.5) + (sample2D(${SampleDimension.Film}u) - 0.5) * ${settings.camera.jitterStrength};
+        let film = cameraSampleFilm(pixel,sample2D(${SampleDimension.Film}u),${settings.camera.jitterStrength});
         let ray = cameraRay(film, viewMatrix);
         var hit: BVHIntersectionResult;
         let contribution = tracePath(&hit, ray);
@@ -254,7 +255,7 @@ export default (
           frontFace = u32(dot(normal, ray.dir) < 0.0);
         }
         let s = HistorySample(position, face, contribution, object,
-          counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,giTraceSunFlags)' : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
+          counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,' + (secondary ? 'giDisplayFlags(giTraceSunFlags,layer)' : 'giTraceSunFlags') + ')' + (secondary ? `,array<u32,${Math.max(1, settings.gi.cacheSize)}>()` : '') : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
         ${
           secondary
             ? `if !hit.hit{
@@ -289,7 +290,7 @@ export default (
       usesLegacyGI(settings)
         ? `
     if frame.motion!=0u&&counter>0u {
-      atomicAdd(&currentHistory.giMetrics[22],visibleHistory-retainedHistory);
+      atomicAdd(&currentHistory.giMetrics[22],visibleHistory-min(visibleHistory,retainedHistory));
       atomicAdd(&currentHistory.giMetrics[23],retainedHistory);
       atomicAdd(&currentHistory.giMetrics[24],freshPrimary);
     }`
@@ -304,4 +305,14 @@ export default (
     }
     ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[0],transportQueries.x);atomicAdd(&currentHistory.giMetrics[1],transportQueries.y);' : ''}
   }
-`;
+`
+    .replaceAll(
+      'giHasPrimary(&selected,count)',
+      secondary
+        ? 'giHasPrimaryForCell(idx,&selected,count)'
+        : 'giHasPrimary(&selected,count)'
+    )
+    .replaceAll(
+      'currentHistory.giMetrics',
+      secondary ? 'cacheGI.metrics' : 'currentHistory.giMetrics'
+    );

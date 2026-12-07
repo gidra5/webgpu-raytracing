@@ -43,6 +43,7 @@ import {
   SampleRetention,
   usesTransportHistory,
   usesLegacyGI,
+  cacheRecordWords,
   viewportSampleCapacity,
   usesSampleField,
   validateCameraProjection,
@@ -259,7 +260,9 @@ function validateFrameSize(
     viewportSampleCapacity(settings),
     gpu.device.limits,
     usesTransportHistory(settings),
-    usesLegacyGI(settings) ? settings.gi : undefined,
+    usesLegacyGI(settings) && !secondaryCacheActive(settings)
+      ? settings.gi
+      : undefined,
     settings.camera.circleOfConfusion > 0,
     settings.gBuffer.policy === SampleRetention.UniformReservoir
   );
@@ -268,7 +271,8 @@ function validateFrameSize(
     validateSparseHistoryAllocation(
       [{ width, height, layers: settings.gBuffer.layers }],
       viewportSampleCapacity(settings),
-      gpu.device.limits
+      gpu.device.limits,
+      cacheRecordWords(settings)
     );
   validateGeometryMaps(
     settings,
@@ -377,6 +381,7 @@ function createFramePipeline(
           ],
           capacity: viewportSampleCapacity(store),
           label: 'Sample history',
+          recordWords: cacheRecordWords(store),
         }
       : undefined
   );
@@ -732,7 +737,15 @@ function createFramePipeline(
     gpu,
     state,
     () => lastHistory?.historyBuffer,
-    sceneGPU.surfaceTriangle
+    sceneGPU.surfaceTriangle,
+    () => ({
+      bytes: Math.max(
+        ...sparsePrimary()!
+          .buffers()
+          .map((b) => b.size)
+      ),
+      layout: sparsePrimary()!.layout,
+    })
   );
   const additionalViewMaps = createAdditionalViewMaps(
     gpu,
@@ -899,7 +912,7 @@ function createFramePipeline(
     [{ name: 'Seed', type: 'u32', offset: 0, bytes: 4 }]
   );
   const giParametersBuffer = createUniformBuffer(
-    32,
+    48,
     'GI accumulation parameters'
   );
   gpu.tagResource(giParametersBuffer, 'uniforms', [
@@ -912,6 +925,10 @@ function createFramePipeline(
       'references',
       'walkDepth',
       'paused',
+      'warmStart',
+      'padding0',
+      'padding1',
+      'padding2',
     ].map((name, i) => ({
       name,
       type: i < 6 ? 'f32' : 'u32',
@@ -920,7 +937,7 @@ function createFramePipeline(
     })),
   ]);
   createEffect(() => {
-    const data = new ArrayBuffer(32),
+    const data = new ArrayBuffer(48),
       values = new Float32Array(data),
       words = new Uint32Array(data);
     values.set([
@@ -933,6 +950,7 @@ function createFramePipeline(
     ]);
     words[6] = store.gi.walkDepth;
     words[7] = Number(store.gi.paused);
+    words[8] = Number(store.gi.warmStart);
     gpu.writeBuffer(giParametersBuffer, 0, data);
   });
   createEffect(() => {
@@ -1429,10 +1447,10 @@ function createFramePipeline(
     ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true, effectiveMeshSampling(store), ...visibilityOptions(store, true))}
     ${raygen(store, true, true)}
     ${reproject(store)}
-    ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox(), true)}
+    ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox(), true, secondaryEnabled())}
     ${utils}
     ${!usesTransportHistory(store) ? sampleResolve(store, secondaryEnabled(), geometryMaps.active()) : transportResolve(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
-    ${usesLegacyGI(store) ? giAccumulation(store) : ''}
+    ${usesLegacyGI(store) && !secondaryEnabled() ? giAccumulation(store) : ''}
   `;
   const computePipeline = reactiveComputePipeline({
     shader: computeShader,
@@ -1865,7 +1883,7 @@ function createFramePipeline(
   );
   type GIPipeline = TransportPipeline & { stage: (typeof GI_STAGES)[number] };
   const giPipelines = createMemo<GIPipeline[] | undefined>((previous) =>
-    usesLegacyGI(store)
+    usesLegacyGI(store) && !secondaryEnabled()
       ? GI_STAGES.filter(
           (stage) =>
             stage.entryPoint !== 'giRelocateNeighbors' || usesGINeighbors(store)
@@ -2113,7 +2131,7 @@ function createFramePipeline(
       primaryGeometryChanged || otherGeometryChanged || retryGeometry;
     if (secondaryEnabled())
       secondaryCache.begin(encoder, dispatchRescue, geometryChanged);
-    if (usesLegacyGI(store)) {
+    if (usesLegacyGI(store) && !secondaryEnabled()) {
       encoder.clearBuffer(
         geometryBuffer(),
         layout.giAccumOffset,
@@ -2648,8 +2666,10 @@ function createFramePipeline(
       try {
         const encoder = device.createCommandEncoder();
         encoder.copyBufferToBuffer(
-          lastHistory.historyBuffer,
-          historyLayout().giMetricsOffset,
+          secondaryEnabled()
+            ? secondaryCache.giBuffer()!
+            : lastHistory.historyBuffer,
+          secondaryEnabled() ? 0 : historyLayout().giMetricsOffset,
           buffer,
           0,
           128
@@ -2763,7 +2783,7 @@ function createFramePipeline(
         const bytes = capacity * layout.sampleBytes;
         const sparseLayout = sparsePrimary()?.layout;
         const readback = device.createBuffer({
-          size: sparseLayout ? capacity * 40 : bytes,
+          size: sparseLayout ? capacity * sparseLayout.recordWords * 4 : bytes,
           usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
         });
         let cleanupSparseRead: (() => void) | undefined;
@@ -2806,11 +2826,15 @@ function createFramePipeline(
           const data = sparseLayout
             ? (() => {
                 const raw = new Uint32Array(readback.getMappedRange());
-                const result = new Uint32Array(capacity * 12);
+                const result = new Uint32Array(
+                  capacity * (usesLegacyGI(store) ? 16 : 12)
+                );
                 for (let i = 0; i < capacity; i++) {
-                  const at = i * 10;
-                  const start = i * 12;
+                  const at = i * sparseLayout.recordWords;
+                  const start = i * (usesLegacyGI(store) ? 16 : 12);
                   result.set(raw.subarray(at, at + 10), start);
+                  if (usesLegacyGI(store))
+                    result.set(raw.subarray(at + 10, at + 14), start + 12);
                   const object = result[start + 7];
                   result[start + 7] =
                     object === 0xffffffff ? object : object & 0x7fffffff;
@@ -2827,7 +2851,7 @@ function createFramePipeline(
               );
           const f = new Float32Array(data),
             u = new Uint32Array(data);
-          if (layout.gi) {
+          if (layout.gi && !sparseLayout) {
             const first = index * capacity,
               owners = new Set<number>();
             for (let i = 0; i < capacity; i++) {

@@ -1,5 +1,6 @@
 import {
   SampleRetention,
+  usesLegacyGI,
   viewportSampleCapacity,
   type RendererSettings,
 } from '../store';
@@ -15,6 +16,9 @@ export type SecondaryCacheLayout = {
   slots: number;
   sourceSlots: number;
   freshSlots: number;
+  primaryFresh: number;
+  queueSlots: number;
+  recordWords: number;
   cells: number;
   primarySlots: number;
   capacity: number;
@@ -52,6 +56,8 @@ export default (
     )
   );
   return /*wgsl*/ `
+  const CACHE_PLANE_COUNT=${r.nativeLayout ? r.nativeLayout.planes.length + 1 : 5}u;
+  const CACHE_AUX_CELLS=${r.cells}u;
   const CACHE_PRIMARY_CELLS=${primaryCells}u;
   ${cacheFootprintWGSL}
   const CACHE_SOURCE_COUNT=${total}u;
@@ -69,33 +75,24 @@ export default (
   fn rescueInvocation(id:vec3u)->u32{return id.x+id.y*${groups}u*64u;}
   fn rescueLoad(slot:u32,current:bool)->HistorySample{
     var at=auxSparsePreviousAddress(slot);if current{at=auxSparseCurrentAddress(slot);}
-    var w:array<u32,10>;
-    for(var k=0u;k<10u;k++){if current{w[k]=auxSparseCurrentAt(at,k);}else{w[k]=auxSparsePreviousAt(at,k);}}
+    var w:array<u32,${r.recordWords}>;
+    for(var k=0u;k<${r.recordWords}u;k++){if current{w[k]=auxSparseCurrentAt(at,k);}else{w[k]=auxSparsePreviousAt(at,k);}}
     return auxSparseDecode(w);
   }
-  ${sparseSampleCodec('auxSparse')}
+  ${sparseSampleCodec('auxSparse', r.recordWords)}
   fn rescueStore(slot:u32,sample:HistorySample){
     auxSparseStore(slot,auxSparseEncode(sample));
   }
-  fn rescueFresh(slot:u32)->HistorySample{
-    let at=slot*10u;var sample:HistorySample;
-    sample.position=bitcast<vec3f>(vec3u(rescueInput.fresh[at],rescueInput.fresh[at+1u],rescueInput.fresh[at+2u]));sample.faceIdx=rescueInput.fresh[at+3u];
-    sample.contribution=bitcast<vec3f>(vec3u(rescueInput.fresh[at+4u],rescueInput.fresh[at+5u],rescueInput.fresh[at+6u]));
-    let object=rescueInput.fresh[at+7u];sample.objectIdx=select(object&0x7fffffffu,MISS_OBJECT,object==MISS_OBJECT);sample.frontFace=select(object>>31u,0u,object==MISS_OBJECT);
-    sample.birth=rescueInput.fresh[at+8u];sample.priority=rescueInput.fresh[at+9u];sample.weight=1.;return sample;
-  }
-  fn rescueObserveFresh(cell:u32,observation:u32,sample:HistorySample){
-    let at=(cell*${s.gi.samplesPerBounce}u+observation)*10u;
-    let p=bitcast<vec3u>(sample.position);let c=bitcast<vec3u>(sample.contribution);
-    rescueInput.fresh[at]=p.x;rescueInput.fresh[at+1u]=p.y;rescueInput.fresh[at+2u]=p.z;rescueInput.fresh[at+3u]=sample.faceIdx;
-    rescueInput.fresh[at+4u]=c.x;rescueInput.fresh[at+5u]=c.y;rescueInput.fresh[at+6u]=c.z;
-    rescueInput.fresh[at+7u]=select(sample.objectIdx|(sample.frontFace<<31u),MISS_OBJECT,sample.objectIdx==MISS_OBJECT);
-    rescueInput.fresh[at+8u]=sample.birth;rescueInput.fresh[at+9u]=sample.priority;
-  }
-
+  fn rescueFresh(slot:u32)->HistorySample{let at=slot*${r.recordWords}u;var words:array<u32,${r.recordWords}>;for(var k=0u;k<${r.recordWords}u;k++){words[k]=rescueInput.fresh[at+k];}return auxSparseDecode(words);}
+  fn rescueWriteFresh(slot:u32,sample:HistorySample){let words=auxSparseEncode(sample);for(var k=0u;k<${r.recordWords}u;k++){rescueInput.fresh[slot*${r.recordWords}u+k]=words[k];}}
+  fn rescueObserveFresh(cell:u32,observation:u32,sample:HistorySample){rescueWriteFresh(cell*${s.gi.samplesPerBounce}u+observation,sample);}
+  @compute @workgroup_size(64) fn cacheGIClearCandidates(@builtin(global_invocation_id) id:vec3u){let i=rescueInvocation(id);if i>=${r.queueSlots}u{return;}let fresh=${r.primaryFresh}u+i;rescueInput.fresh[fresh*${r.recordWords}u+8u]=0u;atomicStore(&rescueInput.owners[CACHE_SOURCE_COUNT+fresh],0u);}
+  fn cacheGIPlaneSize(plane:u32)->vec2u{${r.nativeLayout ? 'let pc=cachePlaneConfig(plane,false);return footprintSize(cacheKind(plane),pc.dims.xyz);' : 'return select(vec2u(select(viewport.y,viewport.x,plane<3u),rescueConfig.dims.z),viewport,plane==0u);'}}
+  fn cacheGIPlaneLayers(plane:u32)->u32{return ${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`};}
   fn rescueCoreSelected(cell:u32,selected:ptr<function,array<HistorySample,${C}>>,count:u32)->u32{return cacheCoreCount(cell);}
   fn rescueRetainFresh(cell:u32,selected:ptr<function,array<HistorySample,${C}>>,count:ptr<function,u32>,sample:HistorySample){
     if !cacheContains(sample,cell)||!cacheCore(sample,cell){return;}
+    ${usesLegacyGI(s) ? 'for(var i=0u;i<*count;i++){if giSamePoint((*selected)[i],sample){return;}}' : ''}
     var n=cacheCounts(cell);var own:array<HistorySample,${C}>;
     for(var k=0u;k<n.x;k++){own[k]=(*selected)[k];}
     var ownCount=n.x;retainSampleWithLimit(&own,&ownCount,sample,${s.gBuffer.samples}u);
@@ -108,7 +105,7 @@ export default (
   fn rescueValid(sample:HistorySample)->bool{return sample.objectIdx!=MISS_OBJECT&&rescueObservationValid(sample);}
   fn rescueSource(i:u32)->HistorySample{if i>=CACHE_SOURCE_COUNT{return rescueFresh(i-CACHE_SOURCE_COUNT);}if i<${P}u{return loadPreviousSample(i);}return rescueLoad(i-${P}u,false);}
   fn cacheCurrent(i:u32)->HistorySample{if i>=CACHE_SOURCE_COUNT{return rescueFresh(i-CACHE_SOURCE_COUNT);}if i<${P}u{return loadCurrentSample(i);}return rescueLoad(i-${P}u,true);}
-  fn cacheBirth(i:u32,current:bool)->u32{if i>=CACHE_SOURCE_COUNT{return rescueInput.fresh[(i-CACHE_SOURCE_COUNT)*10u+8u];}if i<${P}u{if current{return currentSampleBirth(i);}return previousSampleBirth(i);}if current{return auxSparseCurrentWord(i-${P}u,8u);}return auxSparsePreviousWord(i-${P}u,8u);}
+  fn cacheBirth(i:u32,current:bool)->u32{if i>=CACHE_SOURCE_COUNT{return rescueInput.fresh[(i-CACHE_SOURCE_COUNT)*${r.recordWords}u+8u];}if i<${P}u{if current{return currentSampleBirth(i);}return previousSampleBirth(i);}if current{return auxSparseCurrentWord(i-${P}u,8u);}return auxSparsePreviousWord(i-${P}u,8u);}
   fn cacheBase(cell:u32)->u32{if cell<CACHE_PRIMARY_CELLS{return cell*SAMPLE_CAPACITY;}return ${P}u+(cell-CACHE_PRIMARY_CELLS)*${C}u;}
   fn cacheStore(cell:u32,k:u32,sample:HistorySample){let i=cacheBase(cell)+k;if i<${P}u{storeCurrentSample(i,sample);}else{rescueStore(i-${P}u,sample);}}
 
@@ -124,13 +121,22 @@ export default (
     if cacheCore(sample,cell){if n.x<${s.gBuffer.samples}u{return 0u;}}
     else{if n.y<${r.neighborCapacity}u{return 1u;}}
     if source<CACHE_SOURCE_COUNT&&n.z<${r.graceCapacity}u{return 2u;}
+    ${s.gBuffer.policy !== SampleRetention.KeepFirst ? 'if source>=CACHE_SOURCE_COUNT{let group=select(1u,0u,cacheCore(sample,cell));if cacheReplacement(sample,cell,group,n)!=CACHE_NONE{return group;}}' : ''}
     return CACHE_NONE;
   }
   fn cacheAdmissionGroup(source:u32,sample:HistorySample,cell:u32)->u32{return cacheGroupForCounts(source,sample,cell,cacheCounts(cell));}
   fn cacheRoom(source:u32,sample:HistorySample,cell:u32)->bool{return cacheAdmissionGroup(source,sample,cell)!=CACHE_NONE;}
+  fn cacheReplacement(sample:HistorySample,cell:u32,group:u32,n:vec3u)->u32{
+    let first=select(n.x,0u,group==0u);let count=n[group];if count==0u{return CACHE_NONE;}let base=cacheBase(cell);var worst=first;
+    for(var k=first+1u;k<first+count;k++){if sampleBefore(cacheCurrent(base+worst),cacheCurrent(base+k)){worst=k;}}
+    return select(CACHE_NONE,worst,sampleBefore(sample,cacheCurrent(base+worst)));
+  }
   fn cacheAdmit(source:u32,cell:u32,sample:HistorySample)->bool{
     let group=cacheAdmissionGroup(source,sample,cell);if group==CACHE_NONE{return false;}
     var n=cacheCounts(cell);let count=n.x+n.y+n.z;
+    ${usesLegacyGI(s) ? 'for(var k=0u;k<count;k++){if giSamePoint(sample,cacheCurrent(cacheBase(cell)+k)){return true;}}' : ''}
+    let limit=select(select(${r.graceCapacity}u,${r.neighborCapacity}u,group==1u),${s.gBuffer.samples}u,group==0u);
+    if n[group]>=limit{let replacement=cacheReplacement(sample,cell,group,n);if replacement==CACHE_NONE{return false;}cacheStore(cell,replacement,sample);return true;}
     var at=count;if group==0u{at=n.x;}else if group==1u{at=n.x+n.y;}
     let base=cacheBase(cell);var k=count;
     while k>at{cacheStore(cell,k,cacheCurrent(base+k-1u));if cell<CACHE_PRIMARY_CELLS{atomicStore(&rescueInput.inverse[base+k],atomicLoad(&rescueInput.inverse[base+k-1u]));}k--;}
@@ -247,7 +253,7 @@ export default (
 
 `
   }
-  @compute @workgroup_size(64) fn rescueInitialize(@builtin(global_invocation_id) id:vec3u){let i=rescueInvocation(id);if i>=CACHE_INPUT_COUNT{return;}atomicStore(&rescueInput.owners[i],0u);if i>=CACHE_SOURCE_COUNT{rescueInput.fresh[(i-CACHE_SOURCE_COUNT)*10u+8u]=0u;return;}if i<CACHE_PRIMARY_CELLS+${r.cells}u{if frame.counter==0u||frame.motion!=0u||rescueConfig.pad.x!=0u||rescueConfig.pad.z!=0u{let range=cacheComputeDepthInterval(i);rescueInput.intervals[i]=select(vec2f(1,0),range.xy,range.z>0.); }rescueInput.cellCounts[(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+i]=0u;}if i<${P}u{atomicStore(&rescueInput.inverse[i],CACHE_NONE);}}
+  @compute @workgroup_size(64) fn rescueInitialize(@builtin(global_invocation_id) id:vec3u){let i=rescueInvocation(id);if i>=CACHE_INPUT_COUNT{return;}atomicStore(&rescueInput.owners[i],0u);if i>=CACHE_SOURCE_COUNT{rescueInput.fresh[(i-CACHE_SOURCE_COUNT)*${r.recordWords}u+8u]=0u;return;}if i<CACHE_PRIMARY_CELLS+${r.cells}u{if frame.counter==0u||frame.motion!=0u||rescueConfig.pad.x!=0u||rescueConfig.pad.z!=0u{let range=cacheComputeDepthInterval(i);rescueInput.intervals[i]=select(vec2f(1,0),range.xy,range.z>0.); }rescueInput.cellCounts[(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+i]=0u;}if i<${P}u{atomicStore(&rescueInput.inverse[i],CACHE_NONE);}}
   var<workgroup> cacheAllocationPrefix:array<vec2u,64>;
   var<workgroup> cacheAllocationBase:vec2u;
   // Predict occupied cells from immutable previous counts. Reserve entire
@@ -344,25 +350,42 @@ export default (
 
   fn rescueSelectOne(source:u32){if source>=CACHE_INPUT_COUNT||atomicLoad(&rescueInput.owners[source])!=0u{return;}rescueInput.values[4u+source]=CACHE_NONE;if (frame.counter>0u||source>=CACHE_SOURCE_COUNT)&&cacheBirth(source,false)!=0u{let cell=cacheChooseOwner(source);rescueInput.values[4u+source]=cell;${directOffers ? 'if cell!=CACHE_NONE{cacheOfferSource(source,cell);}' : ''}}}
   @compute @workgroup_size(64) fn rescueSelectOwners(@builtin(global_invocation_id) id:vec3u){rescueSelectOne(rescueInvocation(id));}
-  @compute @workgroup_size(64) fn rescueSelectFresh(@builtin(global_invocation_id) id:vec3u){rescueSelectOne(CACHE_SOURCE_COUNT+rescueInvocation(id));}
+  @compute @workgroup_size(64) fn rescueSelectFresh(@builtin(global_invocation_id) id:vec3u){let source=CACHE_SOURCE_COUNT+rescueInvocation(id);if source>=CACHE_INPUT_COUNT||atomicLoad(&rescueInput.owners[source])!=0u||cacheBirth(source,false)==0u{return;}let cell=cacheChooseOwner(source);rescueInput.values[4u+source]=cell;if cell!=CACHE_NONE{cacheOfferSource(source,cell);}}
   ${r.independentOwners ? `@compute @workgroup_size(64) fn rescueSnapshotCounts(@builtin(global_invocation_id) id:vec3u){let cell=rescueInvocation(id);if cell<CACHE_PRIMARY_CELLS+${r.cells}u{rescueInput.roundCounts[cell]=rescueInput.cellCounts[(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+cell];}}` : ''}
 
   // Bounded per-cell offers index assigned sources, not orphan payloads. Shared
   // candidate IDs are atomic; only the destination cell writes its payload.
   // Overflowing offers try remaining vacancies in the next placement round.
+  fn cacheOfferBefore(a:u32,b:u32,cell:u32)->bool{
+    let x=rescueSource(a);let y=rescueSource(b);let xc=cacheCore(x,cell);let yc=cacheCore(y,cell);if xc!=yc{return xc;}
+    let ab=sampleBefore(x,y);let ba=sampleBefore(y,x);if ab!=ba{return ab;}return a<b;
+  }
   fn cacheOfferSource(source:u32,cell:u32){
-    let available=cacheStorageLimit(cell)-cacheCount(cell);atomicAdd(&rescueInput.offerCounts[cell],1u);
+    let available=${s.gBuffer.policy === SampleRetention.KeepFirst ? 'cacheStorageLimit(cell)-cacheCount(cell)' : 'cacheStorageLimit(cell)'};atomicAdd(&rescueInput.offerCounts[cell],1u);
     // Sorting source indices atomically makes contested admission independent
     // of workgroup scheduling. Zero denotes an empty slot; IDs are one-based.
+    ${
+      s.gBuffer.policy === SampleRetention.KeepFirst
+        ? `
     let sample=rescueSource(source);var candidate=(source+1u)|select(0u,0x80000000u,cacheCore(sample,cell))|select(0u,0x40000000u,source<CACHE_SOURCE_COUNT);let base=cacheBase(cell);
     for(var k=0u;k<available;k++){
       let old=atomicMax(&rescueInput.offers[base+k],candidate);if old==0u{return;}candidate=min(candidate,old);
+    }`
+        : `
+    var candidate=source+1u;let base=cacheBase(cell);
+    for(var k=0u;k<available;k++){
+      var old=atomicLoad(&rescueInput.offers[base+k]);
+      loop{if old!=0u&&!cacheOfferBefore(candidate-1u,old-1u,cell){break;}
+        let result=atomicCompareExchangeWeak(&rescueInput.offers[base+k],old,candidate);
+        if result.exchanged{candidate=old;break;}old=result.old_value;
+      }if candidate==0u{return;}
+    }`
     }
   }
   @compute @workgroup_size(64) fn rescueGatherOffers(@builtin(global_invocation_id) id:vec3u){
     let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+${r.cells}u{return;}
 
-    let n=min(cacheStorageLimit(cell)-cacheCount(cell),atomicLoad(&rescueInput.offerCounts[cell]));
+    let n=min(${s.gBuffer.policy === SampleRetention.KeepFirst ? 'cacheStorageLimit(cell)-cacheCount(cell)' : 'cacheStorageLimit(cell)'},atomicLoad(&rescueInput.offerCounts[cell]));
     for(var k=0u;k<n;k++){
       let source=(atomicLoad(&rescueInput.offers[cacheBase(cell)+k])&0x3fffffffu)-1u;
       atomicStore(&rescueInput.offers[cacheBase(cell)+k],0u);
@@ -498,15 +521,17 @@ export default (
         : ''
     }
     if cacheRepresentative==CACHE_NONE{cacheRepresentative=source;}
+    ${usesLegacyGI(s) ? 'if (sample.gi.flags&GI_SECONDARY)!=0u&&sample.gi.lastUpdate==0u{return;}' : ''}
     cacheSum+=sample.contribution;cacheWeight+=1.;if !cacheHasSupport&&sample.objectIdx!=MISS_OBJECT{cacheSupport=sample;cacheHasSupport=true;cacheRepresentative=source;}
   }
-  fn cacheQueryFresh(){
+  fn cacheQueryFresh(kind:u32){
     if atomicLoad(&rescueInput.stats[11])==0u{return;}
     let mid=vec2i(cacheDisplayPixel);let radius=${Math.max(1, Math.ceil(Math.max(0, s.camera.jitterStrength - 1) / 2))};
     for(var y=-radius;y<=radius;y++){for(var x=-radius;x<=radius;x++){
       let pixel=mid+vec2i(x,y);if any(pixel<vec2i(0))||any(pixel>=vec2i(viewport)){continue;}
       for(var depth=0u;depth<${L}u;depth++){let cell=u32(pixel.x)+u32(pixel.y)*viewport.x+depth*viewport.x*viewport.y;
-        for(var k=0u;k<${s.gi.samplesPerBounce}u;k++){cacheVisit(CACHE_SOURCE_COUNT+cell*${s.gi.samplesPerBounce}u+k,true);}}
+        for(var k=0u;k<${s.gi.samplesPerBounce}u;k++){let i=cell*${s.gi.samplesPerBounce}u+k;let background=rescueFresh(i).objectIdx==MISS_OBJECT;
+          if (kind==1u&&!background)||(kind==2u&&background){continue;}cacheVisit(CACHE_SOURCE_COUNT+i,true);}}
     }}
   }
   fn cacheQueryPlane(center:vec2f,plane:u32,current:bool,exclude:HistorySample,hasExclude:bool){
@@ -573,7 +598,25 @@ export default (
     }}
     for(var k=0u;k<cacheSelected;k++){let source=cacheIds[k];if cacheAdmit(source,cell,rescueSource(source)){atomicStore(&rescueInput.owners[source],1u);}}
   }
-  fn rescueLoadPrimary(idx:u32,selected:ptr<function,array<HistorySample,${C}>>,count:ptr<function,u32>){for(var k=0u;k<cacheCount(idx);k++){let slot=idx*SAMPLE_CAPACITY+k;if currentSampleBirth(slot)!=0u{(*selected)[*count]=loadCurrentSample(slot);(*count)++;}}}
+  fn rescueLoadPrimary(idx:u32,selected:ptr<function,array<HistorySample,${C}>>,count:ptr<function,u32>){
+    for(var k=0u;k<cacheCount(idx);k++){let slot=idx*SAMPLE_CAPACITY+k;if currentSampleBirth(slot)!=0u{(*selected)[*count]=loadCurrentSample(slot);(*count)++;}}
+    ${
+      usesLegacyGI(s)
+        ? `
+    // Preserve inherited hidden sheets in grace, freeing nominal own slots for
+    // observations of this camera layer. Never evict them or grow fresh grace.
+    var n=cacheCounts(idx);var k=0u;
+    while k<n.x&&n.z<${r.graceCapacity}u{
+      var sample=(*selected)[k];let visible=giDisplayLayer(sample);sample.gi.flags=giDisplayFlags(sample.gi.flags,visible);(*selected)[k]=sample;
+      if visible!=layer{
+        for(var at=k;at+1u<*count;at++){(*selected)[at]=(*selected)[at+1u];}
+        (*selected)[*count-1u]=sample;n.x--;n.z++;
+      }else{k++;}
+    }cacheSetCounts(idx,n);
+    `
+        : ''
+    }
+  }
   fn rescueReleasePrimary(idx:u32,selected:ptr<function,array<HistorySample,${C}>>,count:u32){for(var k=0u;k<${C}u;k++){
     let slot=idx*SAMPLE_CAPACITY+k;if currentSampleBirth(slot)==0u{continue;}let source=atomicLoad(&rescueInput.inverse[slot]);if source==CACHE_NONE{continue;}let sample=loadCurrentGeometry(slot);var found=false;
     for(var n=0u;n<count;n++){found=found||rescueSame(sample,(*selected)[n]);}if !found{atomicStore(&rescueInput.owners[source],2u);}
@@ -644,12 +687,20 @@ export default (
     if cacheBirth(source,true)==0u{return counts;}
     let sample=cacheCurrent(source);
     if !rescueObservationValid(sample){return counts;}
+    ${usesLegacyGI(s) ? 'if (sample.gi.flags&GI_SECONDARY)!=0u&&sample.gi.lastUpdate==0u{return counts;}' : ''}
     let p=projectHistorySample(sample);
-    if p.z<=0.||!all(abs(p)<vec3f(3.402823e38))||any(p.xy<vec2f(0))||any(p.xy>=viewportf){return counts;}
+    if p.z<=0.||!all(abs(p)<vec3f(3.402823e38))||any(p.xy<vec2f(0))||any(p.xy>=viewportf){${usesLegacyGI(s) ? 'if source<CACHE_SOURCE_COUNT{giSetFlags(source,giDisplayFlags(sample.gi.flags,CACHE_NONE));}' : ''}return counts;}
     counter=frame.counter;
     ${r.diagnosticCapacity ? 'atomicAdd(&rescueInput.counters[16],1u);' : ''}
-    let visible=visibleSampleLayer(sample,CACHE_NONE);
-    if visible<${L}u{${r.diagnosticCapacity ? 'atomicAdd(&rescueInput.counters[17],1u);' : ''}let pixel=vec2u(floor(p.xy));let cell=pixel.x+pixel.y*viewport.x+visible*viewport.x*viewport.y;rescueInput.values[4u+source]=cell;atomicAdd(&rescueInput.inverse[cell],1u);}
+    let visible=${usesLegacyGI(s) ? 'giDisplayLayer(sample);if source<CACHE_SOURCE_COUNT{giSetFlags(source,giDisplayFlags(sample.gi.flags,visible));}' : 'visibleSampleLayer(sample,CACHE_NONE);'}
+    if visible<${L}u{${r.diagnosticCapacity ? 'atomicAdd(&rescueInput.counters[17],1u);' : ''}let pixel=vec2u(floor(p.xy));let cell=pixel.x+pixel.y*viewport.x+visible*viewport.x*viewport.y;rescueInput.values[4u+source]=cell;${
+      usesLegacyGI(s)
+        ? `
+      if source<CACHE_SOURCE_COUNT{atomicMax(&rescueInput.offers[cell],source+1u);atomicOr(&rescueInput.inverse[cell],0x80000000u);atomicAdd(&rescueInput.inverse[cell],1u);}
+      else if sample.objectIdx==MISS_OBJECT{atomicAdd(&rescueInput.inverse[cell],1u);}
+    `
+        : 'atomicAdd(&rescueInput.inverse[cell],1u);'
+    }}
     return counts;`
     }
   }
@@ -657,6 +708,21 @@ export default (
     let counts=rescueClassifyOne(rescueInvocation(id));cachePublishCounts(counts,local.x);
   }
 
+  ${
+    usesLegacyGI(s)
+      ? `
+  // Retained visibility counts are frozen before this pass. Fresh finite-depth
+  // seeds stay addressable until gathering proves retained coverage. Counts
+  // still prefer retained observations; fresh finite seeds do not dilute them.
+  @compute @workgroup_size(64) fn rescueClassifyFresh(@builtin(global_invocation_id) id:vec3u){
+    let i=rescueInvocation(id);if i>=${r.freshSlots}u{return;}let source=CACHE_SOURCE_COUNT+i;let cell=rescueInput.values[4u+source];
+    if cell==CACHE_NONE||rescueFresh(i).objectIdx==MISS_OBJECT{return;}
+    if (atomicLoad(&rescueInput.inverse[cell])&0x80000000u)!=0u{return;}
+    atomicAdd(&rescueInput.inverse[cell],1u);
+  }
+  `
+      : ''
+  }
   var<private> cacheBackgroundReady:bool;
   var<private> cacheBackground:vec3f;
   fn cachePresent(cell:u32){
@@ -674,14 +740,25 @@ export default (
   fn cacheComposeCell(cell:u32){
     counter=frame.counter;${presentationOnly ? '' : 'cacheDisplay=true;'}cacheDisplayLayer=cell/(viewport.x*viewport.y);cacheDisplayPixel=vec2u(cell%viewport.x,(cell/viewport.x)%viewport.y);cacheSum=vec3f(0);cacheWeight=0.;cacheHasSupport=false;cacheRecovering=false;cacheSupportQueried=false;cacheCameraQueried=false;
     cacheRepresentative=CACHE_NONE;
-    ${r.inlineVisibility ? `cacheExpected=${s.gBuffer.samples}u;` : `cacheExpected=atomicLoad(&rescueInput.inverse[cell]);if cacheExpected==0u{cachePresent(cell);return;}`}
-    var empty:HistorySample;cacheQueryFresh();cacheQueryPlane(vec2f(cacheDisplayPixel)+.5,0u,true,empty,false);
+    ${r.inlineVisibility ? `cacheExpected=${s.gBuffer.samples}u;` : `cacheExpected=atomicLoad(&rescueInput.inverse[cell])${usesLegacyGI(s) ? '&0x7fffffffu' : ''};if cacheExpected==0u{cachePresent(cell);return;}`}
+    var empty:HistorySample;cacheQueryFresh(${usesLegacyGI(s) ? '1u' : '0u'});cacheQueryPlane(vec2f(cacheDisplayPixel)+.5,0u,true,empty,false);
     ${r.inlineVisibility ? '' : 'if cacheWeight>=f32(cacheExpected){cachePresent(cell);return;}'}
     let a=cacheAnchorFor(cell);let camera=cacheAnchorSample(a);cacheCameraHint=camera;cacheCameraNormal=a.normal.xyz;cacheCameraQueried=a.point.w==1u;if cacheCameraQueried{cacheHintNormal=cacheCameraNormal;cacheQuerySpatial(camera,true,1u,empty,false);}
     ${r.inlineVisibility ? '' : 'if cacheWeight>=f32(cacheExpected){cachePresent(cell);return;}'}
     if cacheHasSupport${import.meta.env.DEV ? '&&cachePresentationRecovery' : ''}{cacheHintNormal=worldNormalForGeometry(Geometry(cacheSupport.position,1,cacheSupport.faceIdx,cacheSupport.objectIdx));cacheQuerySpatial(cacheSupport,true,1u,camera,cacheCameraQueried);cacheSupportQueried=true;}
     if cacheWeight<f32(min(cacheExpected,${s.gBuffer.samples}u))${import.meta.env.DEV ? '&&cachePresentationRecovery' : ''}{
       cacheRecovering=true;for(var hint=0u;hint<8u;hint++){cacheRecoveryThrough=hint;let point=cacheNeighborHint(hint);if point.point.w==1u{cacheHintNormal=point.normal.xyz;cacheQuerySpatial(cacheAnchorSample(point),true,1u,empty,false);}if cacheWeight>=f32(min(cacheExpected,${s.gBuffer.samples}u)){break;}}
+    }
+    ${
+      usesLegacyGI(s)
+        ? `// Counts cannot prove that geometric lookup actually found a retained point.
+    // The retired offer column holds one exact classified source per display
+    // pixel/peel. Recover it without another search or visibility query when
+    // geometric neighborhood discovery misses every eligible retained point.
+    if !cacheHasSupport{let entry=atomicLoad(&rescueInput.offers[cell]);if entry!=0u{cacheVisit(entry-1u,true);}}
+    // Use already traced observations when no retained finite point exists.
+    if !cacheHasSupport{cacheQueryFresh(2u);}`
+        : ''
     }
     cachePresent(cell);
   }

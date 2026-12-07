@@ -30,7 +30,11 @@ import {
 import type { SceneCamera } from './scene/gltf';
 import './ui.css';
 import MemoryReport from './MemoryReport';
-import { MultiviewSettingsPanel, MultiviewPreview } from './MultiviewSettings';
+import {
+  SecondaryViewSettingsPanel,
+  MultiviewPreview,
+  CacheLayerStatistics,
+} from './MultiviewSettings';
 import type { CacheSnapshot } from './multiview/inspection';
 import { samplingNotices } from './sampling/notices';
 import { secondaryCacheActive } from './secondaryCache';
@@ -57,6 +61,16 @@ const tabs = ['Scene', 'Camera', 'Render', 'Memory', 'Debug'];
 export default function UI(props: { actions: UIActions }) {
   const { store, runtime, setRuntime, setSettings } = appState;
   const historyMemoryMiB = () => {
+    if (secondaryCacheActive(store) && runtime.memory)
+      return (
+        runtime.memory.resources
+          .filter(
+            (r) =>
+              r.label.startsWith('Sample history ') ||
+              r.label.startsWith('Frame radiance ')
+          )
+          .reduce((sum, r) => sum + r.bytes, 0) / 1048576
+      );
     const pixels = runtime.view[0] * runtime.view[1] * store.gBuffer.layers;
     return (
       (2 *
@@ -1176,10 +1190,7 @@ export default function UI(props: { actions: UIActions }) {
               false,
               ['exposure', 'tonemapping']
             )}
-            <MultiviewSettingsPanel
-              state={appState}
-              defaults={() => props.actions.defaults().multiview}
-            />
+
             {group(
               'Sample transport (experimental)',
               <>
@@ -1310,6 +1321,14 @@ export default function UI(props: { actions: UIActions }) {
                     )}
                     {check('Pause GI updates', 'gi.paused')}
                     <Show when={store.gi.progressive}>
+                      <Show when={secondaryCacheActive(store)}>
+                        {check('Warm start new GI points', 'gi.warmStart')}
+                        <p class="hint">
+                          Starts new points from nearby retained lighting on the
+                          same triangle and side, then refines normally. This is
+                          an approximate initial estimate.
+                        </p>
+                      </Show>
                       {check('Coherent GI rays', 'gi.coherentSampling')}
                       <p class="hint">
                         Correlates nearby directions to speed traversal. Disable
@@ -1407,6 +1426,7 @@ export default function UI(props: { actions: UIActions }) {
               [
                 'gi.enabled',
                 'gi.progressive',
+                'gi.warmStart',
                 'gi.coherentSampling',
                 'gi.coverage',
                 'gi.paused',
@@ -1568,11 +1588,17 @@ export default function UI(props: { actions: UIActions }) {
                   )}
                   {check('Secondary views', 'reprojection.secondaryViews')}
                   <Show when={store.reprojection.secondaryViews}>
+                    <SecondaryViewSettingsPanel
+                      state={appState}
+                      defaults={() => props.actions.defaults().multiview}
+                    />
+                  </Show>
+                  <Show when={store.reprojection.secondaryViews}>
                     <p class="hint">
                       Retain observations in the enabled Back, Right, Left, Up
-                      and Down views. Configure resolutions and layers under
-                      Multiview cache. Secondary rescue planes independently
-                      adds their auxiliary planes.
+                      and Down views. Configure resolutions and layers here
+                      under Secondary view layout. Secondary rescue planes
+                      independently adds their auxiliary planes.
                     </p>
                   </Show>
                   <Show
@@ -1604,8 +1630,7 @@ export default function UI(props: { actions: UIActions }) {
                     <Show when={!secondaryCacheActive(store)}>
                       <p class="hint">
                         Inactive with these settings. Use diffuse perspective
-                        rendering without GI, lens blur or the separate
-                        multiview cache.
+                        rendering without lens blur or sample transport.
                       </p>
                     </Show>
                   </Show>
@@ -1630,6 +1655,7 @@ export default function UI(props: { actions: UIActions }) {
                 'reprojection.secondaryViews',
                 'reprojection.secondaryDepthResolution',
                 'reprojection.cellFootprint',
+                'multiview',
               ]
             )}
           </section>
@@ -1648,6 +1674,7 @@ export default function UI(props: { actions: UIActions }) {
             hidden={tab() !== 'Debug'}
           >
             <MultiviewPreview snapshot={props.actions.cacheSnapshot} />
+            <CacheLayerStatistics state={appState} />
             {group(
               'Diagnostic views',
               <>

@@ -11,7 +11,8 @@ export default (
   store: RendererSettings,
   emitterCount: number,
   environment = false,
-  runtime = false
+  runtime = false,
+  secondary = false
 ) => {
   const gi = usesLegacyGI(store);
   const progressive = gi && store.gi.progressive;
@@ -70,7 +71,7 @@ export default (
         }
         if cached!=0xffffffffu {
           atomicAdd(&currentHistory.giMetrics[11],1u);
-          let sample=loadCurrentSample(cached);
+          let sample=${secondary ? 'giLoad' : 'loadCurrentSample'}(cached);
           var incoming=sample.contribution-giEmission(sample);
           ${emitterCount === 0 ? 'surfaceLod=textureLOD(hit,ray);incoming+=surfaceAt(hit,ray).emission;' : ''}
           color+=throughput*incoming;${recordSuffix ? 'giTerminal=incoming;' : ''}break;
@@ -154,7 +155,9 @@ export default (
         // queue it directly instead of allocating and walking a private array.
         if bounce>0u {
           ${recordVertex}
-          giQueue(node,giTraceLocal);
+          // NEE suppresses this vertex's emission in the camera estimator.
+          // A stored local radiance field still includes its own emission.
+          giQueue(node,giTraceLocal${emitterCount > 0 ? '+surface.emission' : ''});
         }`
             : ''
       }
@@ -184,7 +187,9 @@ export default (
       var suffix=giTerminal;
       for(var n=giStored;n>0u;n--) {
         let vertex=giVertices[n-1u];suffix=vertex.local+vertex.edge*suffix;
-        if n>1u{giQueue(vertex.sample,suffix);}
+        // Restore only this vertex's emission for publication. Adding it to
+        // suffix itself would count it again in preceding vertices' NEE.
+        if n>1u{giQueue(vertex.sample,suffix${emitterCount > 0 ? '+giEmission(vertex.sample)' : ''});}
       }`
         : ''
     }
@@ -205,5 +210,8 @@ export default (
     }`
       : ''
   }
-  `;
+  `.replaceAll(
+    'currentHistory.giMetrics',
+    secondary ? 'cacheGI.metrics' : 'currentHistory.giMetrics'
+  );
 };

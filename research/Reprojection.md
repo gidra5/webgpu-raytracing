@@ -309,3 +309,50 @@ Saturated result looks like this
 ![[Pasted image 20261130142517.png]]
 
 There is still a significant noise visible
+
+# Reflection reprojection
+Suppose we compute a reflected point. During camera rotation we can trivially reproject it, as the actual direction of the ray doesnt change, it only moves across the screen.
+
+Then we are more interested in camera center movement itself. As we move by some delta, the corresponding point of reflection, its normal and final endpoint 
+
+### **Perfect reflection**
+
+For a planar mirror with unit normal \(n\) and plane equation \(n^\top x=d\), define the virtual-position transformation
+
+\[ R(y)=y-2n(n^\top y-d). \]
+
+Instead of reprojecting the reflector intersection \(x\), reproject the virtual position \(R(y)\):
+
+\[ u'=\Pi_{c'}(R(y)). \]
+
+This is geometrically exact for a stationary planar mirror, provided the resulting path remains visible and intersects the mirror.
+
+For multiple planar reflections:
+
+\[ y_{\mathrm{virtual}}= R_1\circ R_2\circ\cdots\circ R_k(y). \]
+
+This is essentially the geometric foundation of Primary Surface Replacement.
+
+generally we can make 3 approaches:
+1. for two points and a reflective surface, solve for a reflection point connecting the two
+2. for every point store its reflected endpoint in a specific direction.
+3. store reflection paths on the reflected surface and reconnect neigboring paths through normal jacobian
+
+we can reproject in multiple ways:
+1. solve where prev pixel's refl surface point should be in current frame
+2. solve where current pixel's refl surface point should be in prev frame
+3. solve where prev/curr reflection point is and solve for where its refl surface point is in prev/curr frame
+Let the mirror plane be
+$$ n^\top x=h,\qquad \|n\|=1. $$
+
+Define the reflection matrix and affine reflection map:
+$$ R=I-2nn^\top, \qquad M(x)=Rx+2hn. $$
+Let:
+- $p$ be the camera position.
+- $d$ be the primary world-space ray direction.
+- $x$ be the reflection point.
+- $r=Rd$ be the reflected direction.
+- $y$ be the reflected surface intersection.
+The virtual camera position is $v=M(p)$.
+https://web.archive.org/web/20250719180814/https://liliwang.net/publications/PDF/Reflection%20reprojection%20using%20temporal%20coherence.pdf
+i think we can do better. lets consider planar reflections only for now and a single bounce. we can compute reflected direction exactly. When camera moves, rotations never change directions, so these can be reprojected basically exactly. moving around is that shifts them. we can consider reprojection in multiple ways. suppose we have initial camera pos p and next frame p+delta. We can try to reproject reflection point to see where it moved and then use its pixel direction to reproject the reflected point. that way only angle basically changes. or we could keep the same pixel, meaning direction is parallel, and compute its reflected endpoint. or we could solve for a reflection point that would connect pixel and reflected point. there seem to be so many ways to reproject a reflected point, and im not sure these are all, if they are all equally useful, etc

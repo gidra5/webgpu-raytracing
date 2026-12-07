@@ -20,7 +20,11 @@ export type SparseGrid = {
  * payload. Immutable raw lookups can reject empty tile bits; normal shader
  * readers use the plain directory mirror to keep atomics out of payload reads.
  */
-export function sparseHistoryLayout(grids: SparseGrid[], capacity: number) {
+export function sparseHistoryLayout(
+  grids: SparseGrid[],
+  capacity: number,
+  recordWords = 10
+) {
   let cells = 0,
     dense = 0,
     tiles = 0;
@@ -53,6 +57,7 @@ export function sparseHistoryLayout(grids: SparseGrid[], capacity: number) {
     masks,
     lookup,
     payload,
+    recordWords,
   };
 }
 export type SparseHistoryLayout = ReturnType<typeof sparseHistoryLayout>;
@@ -62,13 +67,14 @@ export function validateSparseHistoryAllocation(
   limits: Pick<
     GPUSupportedLimits,
     'maxBufferSize' | 'maxStorageBufferBindingSize'
-  >
+  >,
+  recordWords = 10
 ) {
-  const layout = sparseHistoryLayout(grids, capacity);
+  const layout = sparseHistoryLayout(grids, capacity, recordWords);
   const maxRecords = Math.floor(
     (Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) / 4 -
       layout.payload) /
-      (10 * capacity) -
+      (recordWords * capacity) -
       layout.dense
   );
   if (maxRecords < 1)
@@ -92,7 +98,8 @@ export function validateSparseHistoryAllocation(
     layout,
     reserve,
     maxRecords,
-    bytes: (layout.payload + (layout.dense + reserve) * capacity * 10) * 4,
+    bytes:
+      (layout.payload + (layout.dense + reserve) * capacity * recordWords) * 4,
   };
 }
 export const SPARSE_HISTORY_MAGIC = 0x53505253;
@@ -107,7 +114,8 @@ export function sparseHistoryLayoutFromHeader(words: Uint32Array) {
         height: words[17 + i * 4],
         layers: words[18 + i * 4],
       })),
-      words[4]
+      words[4],
+      words[13] || 10
     );
   }
   return sparseHistoryLayout(
@@ -116,7 +124,8 @@ export function sparseHistoryLayoutFromHeader(words: Uint32Array) {
       height: words[7],
       layers: words[6],
     })),
-    words[4]
+    words[4],
+    words[13] || 10
   );
 }
 
@@ -140,7 +149,8 @@ export function sparseHistoryAddress(
     record = layout.dense + handle - 1;
   }
   return (
-    layout.payload + (record * layout.capacity + (slot % layout.capacity)) * 10
+    layout.payload +
+    (record * layout.capacity + (slot % layout.capacity)) * layout.recordWords
   );
 }
 
@@ -158,7 +168,7 @@ export function gatherSparseSamples(
 ) {
   const output = gpu.device.createBuffer({
     label: 'Sparse sample inspection',
-    size: count * 40,
+    size: count * layout.recordWords * 4,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
   });
   const parameters = gpu.device.createBuffer({
@@ -181,7 +191,7 @@ export function gatherSparseSamples(
       ${sparseHistoryWGSL('inspection', layout, 'source', 'source', false)}
       @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
         if id.x>=query.y{return;}let at=inspectionCurrentAddress(query.x+id.x);
-        for(var k=0u;k<10u;k++){output[id.x*10u+k]=inspectionCurrentAt(at,k);}
+        for(var k=0u;k<${layout.recordWords}u;k++){output[id.x*${layout.recordWords}u+k]=inspectionCurrentAt(at,k);}
       }
     `,
       },
@@ -193,7 +203,13 @@ export function gatherSparseSamples(
       pipeline.bindGroups.forEach((b, i) => pass.setBindGroup(i, b));
       pass.dispatchWorkgroups(Math.ceil(count / 64));
     });
-    encoder.copyBufferToBuffer(output, 0, destination, 0, count * 40);
+    encoder.copyBufferToBuffer(
+      output,
+      0,
+      destination,
+      0,
+      count * layout.recordWords * 4
+    );
     return () => {
       output.destroy();
       parameters.destroy();
@@ -205,15 +221,15 @@ export function gatherSparseSamples(
   }
 }
 
-export const sparseSampleCodec = (prefix: string) => /*wgsl*/ `
-  fn ${prefix}Decode(w:array<u32,10>)->HistorySample {
+export const sparseSampleCodec = (prefix: string, words = 10) => /*wgsl*/ `
+  fn ${prefix}Decode(w:array<u32,${words}>)->HistorySample {
     var s:HistorySample;s.position=bitcast<vec3f>(vec3u(w[0],w[1],w[2]));s.faceIdx=w[3];
     s.contribution=bitcast<vec3f>(vec3u(w[4],w[5],w[6]));s.objectIdx=select(w[7]&0x7fffffffu,0xffffffffu,w[7]==0xffffffffu);
-    s.frontFace=select(w[7]>>31u,0u,w[7]==0xffffffffu);s.birth=w[8];s.priority=w[9];s.weight=1.;return s;
+    s.frontFace=select(w[7]>>31u,0u,w[7]==0xffffffffu);s.birth=w[8];s.priority=w[9];s.weight=1.;${words >= 14 ? `s.gi=GIState(w[10],w[11],w[12],w[13]);${Array.from({ length: words - 14 }, (_, i) => `s.giConnections[${i}]=w[${14 + i}];`).join('')}` : ''}return s;
   }
-  fn ${prefix}Encode(s:HistorySample)->array<u32,10>{
+  fn ${prefix}Encode(s:HistorySample)->array<u32,${words}>{
     let p=bitcast<vec3u>(s.position);let c=bitcast<vec3u>(s.contribution);
-    return array<u32,10>(p.x,p.y,p.z,s.faceIdx,c.x,c.y,c.z,select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==0xffffffffu),s.birth,s.priority);
+    return array<u32,${words}>(p.x,p.y,p.z,s.faceIdx,c.x,c.y,c.z,select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==0xffffffffu),s.birth,s.priority${words >= 14 ? ',s.gi.updates,s.gi.lastUpdate,s.gi.owner,s.gi.flags' + Array.from({ length: words - 14 }, (_, i) => `,s.giConnections[${i}]`).join('') : ''});
   }
 `;
 
@@ -231,13 +247,13 @@ export function sparseSampleAccessors(
       writable,
       [true, true]
     ) +
-    sparseSampleCodec('primarySparse') +
+    sparseSampleCodec('primarySparse', layout.recordWords) +
     ['Current', 'Previous']
       .map(
         (name) => `
       fn ${name.toLowerCase()}SampleBirth(slot:u32)->u32{return primarySparse${name}Word(slot,8u);}
-      fn load${name}Sample(slot:u32)->HistorySample{let at=primarySparse${name}Address(slot);var w:array<u32,10>;for(var k=0u;k<10u;k++){w[k]=primarySparse${name}At(at,k);}return primarySparseDecode(w);}
-      fn load${name}Geometry(slot:u32)->HistorySample{let at=primarySparse${name}Address(slot);var w:array<u32,10>;for(var k=0u;k<4u;k++){w[k]=primarySparse${name}At(at,k);}w[7]=primarySparse${name}At(at,7u);w[8]=primarySparse${name}At(at,8u);w[9]=primarySparse${name}At(at,9u);return primarySparseDecode(w);}
+      fn load${name}Sample(slot:u32)->HistorySample{let at=primarySparse${name}Address(slot);var w:array<u32,${layout.recordWords}>;for(var k=0u;k<${layout.recordWords}u;k++){w[k]=primarySparse${name}At(at,k);}return primarySparseDecode(w);}
+      fn load${name}Geometry(slot:u32)->HistorySample{let at=primarySparse${name}Address(slot);var w:array<u32,${layout.recordWords}>;for(var k=0u;k<4u;k++){w[k]=primarySparse${name}At(at,k);}w[7]=primarySparse${name}At(at,7u);w[8]=primarySparse${name}At(at,8u);w[9]=primarySparse${name}At(at,9u);return primarySparseDecode(w);}
       fn loadRaw${name}Radiance(slot:u32)->vec3f{let at=primarySparse${name}Address(slot);return vec3f(bitcast<f32>(primarySparse${name}At(at,4u)),bitcast<f32>(primarySparse${name}At(at,5u)),bitcast<f32>(primarySparse${name}At(at,6u)));}
       fn load${name}Radiance(slot:u32)->vec3f{return loadRaw${name}Radiance(slot);}
     `
@@ -313,7 +329,7 @@ export function sparseHistoryWGSL(
         }
         if handle==0u||handle==0xffffffffu{return 0xffffffffu;}record=${layout.dense}u+handle-1u;
       }
-      return ${layout.payload}u+(record*${layout.capacity}u+slot%${layout.capacity}u)*10u;
+      return ${layout.payload}u+(record*${layout.capacity}u+slot%${layout.capacity}u)*${layout.recordWords}u;
     }
     fn ${name}${which}At(at:u32,word:u32)->u32 {
       if at==0xffffffffu{return 0u;}return ${payloadRead};
@@ -352,14 +368,14 @@ export function sparseHistoryWGSL(
       }
       record=${layout.dense}u+handle-1u;
     }
-    return ${layout.payload}u+(record*${layout.capacity}u+slot%${layout.capacity}u)*10u;
+    return ${layout.payload}u+(record*${layout.capacity}u+slot%${layout.capacity}u)*${layout.recordWords}u;
   }
-  fn ${name}Store(slot:u32,words:array<u32,10>) {
+  fn ${name}Store(slot:u32,words:array<u32,${layout.recordWords}>) {
     // Each destination cell has one writer.
     var at=${name}CurrentAddress(slot);
     if at==0xffffffffu {if words[8]==0u{return;}at=${name}Ensure(slot);}
     if at==0xffffffffu{return;}
-    for(var k=0u;k<10u;k++){${split[0] ? `${current}.values[at-${layout.lookup}u+k]=words[k];` : `atomicStore(&${current}.values[at+k],words[k]);`}}
+    for(var k=0u;k<${layout.recordWords}u;k++){${split[0] ? `${current}.values[at-${layout.lookup}u+k]=words[k];` : `atomicStore(&${current}.values[at+k],words[k]);`}}
   }
   `
       : ''
@@ -378,6 +394,7 @@ export function createSparseHistory(
         capacity: number;
         label: string;
         category?: MemoryCategory;
+        recordWords?: number;
       }
     | undefined
 ) {
@@ -404,7 +421,8 @@ export function createSparseHistory(
     } = validateSparseHistoryAllocation(
       config.grids,
       config.capacity,
-      gpu.device.limits
+      gpu.device.limits,
+      config.recordWords ?? 10
     );
     const matches = config.grids.map((g, i) =>
       previous?.layout.planes.find(
@@ -415,7 +433,10 @@ export function createSparseHistory(
           p.layers === g.layers
       )
     );
-    const compatible = previous && matches.some(Boolean);
+    const compatible =
+      previous &&
+      previous.layout.recordWords === layout.recordWords &&
+      matches.some(Boolean);
     let reserve = Math.min(
       Math.floor(maxRecords),
       Math.max(initialReserve, compatible ? previous.reservation : 0)
@@ -432,7 +453,8 @@ export function createSparseHistory(
         gpu.device.createBuffer({
           label: `${config.label} ${index}`,
           size:
-            (layout.payload + (layout.dense + reserve) * layout.capacity * 10) *
+            (layout.payload +
+              (layout.dense + reserve) * layout.capacity * layout.recordWords) *
             4,
           usage:
             GPUBufferUsage.STORAGE |
@@ -460,20 +482,24 @@ export function createSparseHistory(
           {
             name: 'Dense layer-zero slots',
             offset: layout.payload * 4,
-            bytes: layout.dense * layout.capacity * 40,
+            bytes: layout.dense * layout.capacity * layout.recordWords * 4,
             count: layout.dense * layout.capacity,
-            stride: 40,
+            stride: layout.recordWords * 4,
           },
           {
             name: 'Reserved deep slots',
-            offset: (layout.payload + layout.dense * layout.capacity * 10) * 4,
-            bytes: reserve * layout.capacity * 40,
+            offset:
+              (layout.payload +
+                layout.dense * layout.capacity * layout.recordWords) *
+              4,
+            bytes: reserve * layout.capacity * layout.recordWords * 4,
             count: reserve * layout.capacity,
-            stride: 40,
+            stride: layout.recordWords * 4,
           },
         ]
       );
       const header = new Uint32Array(layout.directory);
+      header[13] = layout.recordWords;
       header.set(
         [
           reserve,
@@ -573,7 +599,7 @@ export function createSparseHistory(
           for(var k=0u;k<${Math.min(from.capacity, layout.capacity)}u;k++){
             let slot=sourceCell*${from.capacity}u+k;let destination=cell*${layout.capacity}u+k;
             if fromCurrentWord(slot,8u)==0u{continue;}
-            var words:array<u32,10>;for(var i=0u;i<10u;i++){words[i]=fromCurrentWord(slot,i);}toStore(destination,words);
+            var words:array<u32,${layout.recordWords}>;for(var i=0u;i<${layout.recordWords}u;i++){words[i]=fromCurrentWord(slot,i);}toStore(destination,words);
           }
         }
       `,

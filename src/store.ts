@@ -397,7 +397,7 @@ export const defaultSettings = {
     visibilityWarmup: 4,
   },
   shadingModel: ShadingModel.Diffuse,
-  meshLightSampling: MeshLightSampling.AreaBRDFMixture,
+  meshLightSampling: MeshLightSampling.Area,
   randomSeed: 0,
   exposure: 1,
   normalsType: NormalsType.Interpolated,
@@ -428,10 +428,11 @@ export const defaultSettings = {
   },
   depthLayer: 0,
   resolutionScale: 0.5,
-  pixelRenderProbability: 0.01,
+  pixelRenderProbability: 1,
   gi: {
-    enabled: false,
+    enabled: true,
     progressive: true,
+    warmStart: true,
     coherentSampling: true,
     coverage: TransportCoverage.FullScene,
     layerProbability: 1,
@@ -532,12 +533,11 @@ export function usesLegacyGI(settings: RendererSettings) {
   return settings.gi.enabled && !usesTransportHistory(settings);
 }
 /** Ordinary viewport history separates inherited capacity from fresh N.
- * GI/transport retain their existing worksets; rescue cells use three quotas.
+ * Sparse caches use three quotas, including GI; legacy GI keeps its workset.
  */
 export function viewportSampleCapacity(settings: RendererSettings) {
   return settings.reprojection.enabled &&
     settings.shadingModel === ShadingModel.Diffuse &&
-    !usesLegacyGI(settings) &&
     !usesTransportHistory(settings)
     ? (settings.reprojection.secondaryPlanes || usesSixViewRescue(settings)) &&
       settings.camera.projectionType === ProjectionType.Perspective &&
@@ -545,11 +545,14 @@ export function viewportSampleCapacity(settings: RendererSettings) {
       ? settings.gBuffer.samples +
         settings.gBuffer.neighborSamples +
         settings.gBuffer.graceSamples
-      : settings.gBuffer.samples * settings.multiview.reprojectionCapacityScale
+      : usesLegacyGI(settings)
+        ? settings.gBuffer.samples
+        : settings.gBuffer.samples *
+          settings.multiview.reprojectionCapacityScale
     : settings.gBuffer.samples;
 }
 
-/** Native layered cache support; GI/lens/custom projections retain their backends. */
+/** Native layered cache support, including diffuse GI; lens/custom projections use viewport history. */
 export function usesSixViewRescue(s: RendererSettings) {
   return (
     s.reprojection.secondaryViews &&
@@ -563,7 +566,6 @@ export function supportsSixViewRescue(s: RendererSettings) {
     s.shadingModel === ShadingModel.Diffuse &&
     s.camera.projectionType === ProjectionType.Perspective &&
     s.camera.circleOfConfusion === 0 &&
-    !usesLegacyGI(s) &&
     !usesTransportHistory(s)
   );
 }
@@ -572,6 +574,10 @@ export type SettingsPatch = {
     ? Partial<RendererSettings[K]>
     : RendererSettings[K];
 };
+/** Sparse cache records carry GI state only while the shared field is active. */
+export function cacheRecordWords(s: RendererSettings) {
+  return usesLegacyGI(s) ? 14 + s.gi.cacheSize : 10;
+}
 /** Accept old capture JSON at the boundary; application state only uses nested settings. */
 export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
   const next = { ...input } as Record<string, any>;
@@ -899,6 +905,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
       'reprojection.searchRadius',
       'reprojection.cellFootprint',
       'gi.paused',
+      'gi.warmStart',
       'gi.coherentSampling',
       'gi.layerProbability',
       'gi.walkDepth',

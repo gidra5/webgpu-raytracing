@@ -270,6 +270,7 @@ export function sampleHistoryTypes(
     frontFace: u32,
     ${transport ? 'transport: TransportState,' : ''}
     ${gi ? 'gi:GIState,' : ''}
+    ${gi && sparse ? `giConnections:array<u32,${Math.max(1, gi.cacheSize)}>,` : ''}
     ${lens ? 'lens:vec2f,' : ''}
   }
   ${
@@ -323,7 +324,7 @@ export function sampleHistoryTypes(
     }
     ${transport ? `metrics:array<${word},16>,` : ''}
     ${
-      gi
+      gi && !sparse
         ? `
       nodeHash:array<${word},${pixels * capacity * 2 + 1}>,
       giAccum:array<GIAccum,${pixels * capacity}>,

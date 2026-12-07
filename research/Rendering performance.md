@@ -25,6 +25,9 @@ https://chatgpt.com/c/6b084168-4800-83ed-96c7-c89ea9972300
 * Geometry
 * World map
 * Textures
+https://blog.selfshadow.com/2018/05/13/multi-faceted-part-1/
+
+multi gpu rendering
 
 Next Event Estimation. NEE explanation as a change of variables from directions to visible surfaces.
 Visibility probes. Generate small depth cubemaps at predefined points and use them as visibility hints  
@@ -32,7 +35,12 @@ Cache visible objects, triangles, points and sample them
 
 [Clarberg и Akenine-Möller (2008)](https://portal.research.lu.se/en/publications/exploiting-visibility-correlation-in-direct-illumination/) уже использовали разреженный 4D-кэш видимости как control variate для несмещённой оценки прямого света. [NEE++ (2020)](https://research.tudelft.nl/en/publications/next-event-estimation-visibility-mapping-for-efficient-light-tran/) использует вероятности видимости между вокселями, чтобы решать, какие теневые лучи трассировать. А в [публичном прототипе VisCache](https://github.com/ManuelKugelmann/VisCache#core-mechanism) есть ровно твоя поправка `g + B(V − g)/q`, но прогноз берётся из хэш-кэша, не из вейвлетов.
 
-
+https://www.semanticscholar.org/paper/Fast-Analytic-Soft-Shadows-from-Area-Lights-AakashK.-Sakurikar/57425c781d66abd07687587e70658ed140641e75
+https://www.semanticscholar.org/paper/Real%E2%80%90Time-Image%E2%80%90based-Lighting-of-Glints-Kneiphof-Klein/b5b4b210374df13436ecb2a8cdec02bd9e2dd37d
+https://www.semanticscholar.org/paper/Efficient-GPU-Screen-Space-Ray-Tracing-Mcguire-Mara/6c645afac38528e9a84804aa995649ed5389ce43
+https://www.semanticscholar.org/paper/COMBINING-REPROJECTION-AND-ADAPTIVE-SAMPLING-FOR-ON-Schalk/4cf9c5a0695e4649611ffbf9ade20292120e1568
+https://www.semanticscholar.org/paper/Combining-analytic-direct-illumination-and-shadows-Heitz-Hill/94d843c99a9ab01cc45d1de42f51518ef5659703
+https://www.semanticscholar.org/paper/Real-time-Reflective-and-Refractive-Novel-view-Lochmann-Reinert/e5b30ad8d7ba7cefa714dd3095ed6d5785851062
 lighting change reproj https://chatgpt.com/c/6b089925-474c-83eb-8635-d2378918d98c
 inverse cdf sampling and antithetic https://chatgpt.com/c/6b0899bb-36cc-83eb-a682-ef178b1a3d82
 stochastic gi accumulation https://chatgpt.com/c/6b08a1b0-b904-83ed-b2fe-c0c96c5bd2c5

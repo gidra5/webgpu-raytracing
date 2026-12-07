@@ -53,7 +53,7 @@ Treat layers as a list of cached samples sorted by depth bins, rather than pre r
 
 tracking radiance space and time derivatives and second derivatives. deriving distributional derivatives from scene changes. temporal gradient is better estimated with forward projection, as we would not need to reevaluate new sample at old scene, instead its old sample at new scene. Reusing random numbers from prev frame may improve estimate by introducing covariance
 
-That seems quite good, lets move to the fun stuff. Next lets integrate these secondary planes and views with GI bounces and extend it to other retention policies. If i remember correctly, we are not just caching primary hit samples, but also secondary hits. Besides that we also sample them for GI accumulation and stuff. Lets allow secondary structures to participate in this process as well.
+That's good enough for now, lets move to the fun stuff. Next lets integrate these secondary planes and views with GI bounces and extend it to other retention policies. If i remember correctly, we are not just caching primary hit samples, but also secondary hits. Besides that we also sample them for GI accumulation and stuff. Lets allow secondary structures to participate in this process as well.
 Finally lets replicate that with secondary views.
 
 how exactly we currently implemented layer separation.

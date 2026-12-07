@@ -24,8 +24,46 @@ import {
   ProjectionType,
   FovOrientation,
   validateCameraProjection,
+  viewportSampleCapacity,
+  cacheRecordWords,
+  supportsSixViewRescue,
 } from '../src/store';
 describe('settings changes', () => {
+  it('uses shared cache quotas for GI while preserving the legacy GI capacity in unsupported camera modes', () => {
+    const state = createAppState();
+    try {
+      state.setSettings({
+        gi: { enabled: true, cacheSize: 8 },
+        gBuffer: { samples: 2, neighborSamples: 3, graceSamples: 4 },
+        reprojection: {
+          enabled: true,
+          secondaryPlanes: true,
+          secondaryViews: true,
+        },
+      });
+      expect(supportsSixViewRescue(state.store)).toBe(true);
+      expect(viewportSampleCapacity(state.store)).toBe(9);
+      expect(cacheRecordWords(state.store)).toBe(22);
+      state.setSettings({
+        reprojection: { secondaryPlanes: false, secondaryViews: false },
+        multiview: { reprojectionCapacityScale: 5 },
+      });
+      expect(viewportSampleCapacity(state.store)).toBe(2);
+      state.setSettings({
+        reprojection: { secondaryPlanes: true, secondaryViews: true },
+        camera: { circleOfConfusion: 0.1 },
+      });
+      expect(supportsSixViewRescue(state.store)).toBe(false);
+      expect(viewportSampleCapacity(state.store)).toBe(2);
+      state.setSettings({
+        camera: { circleOfConfusion: 0 },
+        gi: { enabled: false },
+      });
+      expect(cacheRecordWords(state.store)).toBe(10);
+    } finally {
+      state.disposeState();
+    }
+  });
   it('resolves analytic diffuse sampling independently of RR and keeps PBR/transport traced', () => {
     const state = createAppState();
     try {
@@ -49,6 +87,7 @@ describe('settings changes', () => {
       ]);
       state.setSettings({
         shadingModel: ShadingModel.MetallicRoughness,
+        gi: { enabled: false },
         sampling: { visibilityMode: VisibilityMode.RatioRR },
       });
       expect(visibilityOptions(state.store)).toEqual([1, VisibilityMode.Off]);
@@ -87,22 +126,41 @@ describe('settings changes', () => {
       state.disposeState();
     }
   });
+  it('changes GI warm starts without discarding converged history', () => {
+    const state = createAppState();
+    try {
+      expect(state.store.gi.warmStart).toBe(true);
+      state.setRuntime('counter', 19);
+      const revision = state.runtime.historyRevision;
+      state.setSettings({ gi: { warmStart: false } });
+      expect(state.store.gi.warmStart).toBe(false);
+      expect(state.runtime.counter).toBe(19);
+      expect(state.runtime.historyRevision).toBe(revision);
+      expect(classifySettings({ gi: { warmStart: false } })).toBe('display');
+    } finally {
+      state.disposeState();
+    }
+  });
   it('validates mesh-light sampling and invalidates incompatible lighting history', () => {
     const state = createAppState();
     try {
       expect(state.store.meshLightSampling).toBe(
-        MeshLightSampling.AreaBRDFMixture
+        defaultSettings.meshLightSampling
       );
+      const alternative =
+        state.store.meshLightSampling === MeshLightSampling.Area
+          ? MeshLightSampling.AreaBRDFMixture
+          : MeshLightSampling.Area;
       state.setRuntime('counter', 12);
-      state.setSettings({ meshLightSampling: MeshLightSampling.Area });
+      state.setSettings({ meshLightSampling: alternative });
       expect(state.runtime.counter).toBe(0);
-      expect(
-        classifySettings({ meshLightSampling: MeshLightSampling.Area })
-      ).toBe('history');
+      expect(classifySettings({ meshLightSampling: alternative })).toBe(
+        'history'
+      );
       expect(() =>
         state.setSettings({ meshLightSampling: 99 as MeshLightSampling })
       ).toThrow('meshLightSampling');
-      expect(state.store.meshLightSampling).toBe(MeshLightSampling.Area);
+      expect(state.store.meshLightSampling).toBe(alternative);
     } finally {
       state.disposeState();
     }

@@ -10,7 +10,7 @@ import {
 import type { CacheSnapshot } from './multiview/inspection';
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 /** Layout edits are staged until Apply. Shared retention controls stay immediate. */
-export function MultiviewSettingsPanel(props: {
+export function SecondaryViewSettingsPanel(props: {
   state: AppState;
   defaults: () => MultiviewSettings;
 }) {
@@ -92,12 +92,12 @@ export function MultiviewSettingsPanel(props: {
   };
   return (
     <details class="settings-group">
-      <summary>Multiview cache</summary>
+      <summary>Secondary view layout</summary>
       <div class="group-body">
         <p class="hint">
-          Enable Secondary views under Reprojection. These views retain viewport
-          observations without tracing additional lighting paths. Secondary
-          rescue planes independently adds four auxiliary planes per view.
+          Enable Secondary views above. Raster passes provide geometry; camera
+          paths and enabled GI updates provide lighting. Secondary rescue planes
+          independently add four auxiliary planes per view.
         </p>
         {numeric(
           'Depth axis D',
@@ -239,34 +239,38 @@ export function MultiviewSettingsPanel(props: {
         </Show>
         <Show when={!supportsSixViewRescue(props.state.store)}>
           <p class="hint">
-            Secondary views require diffuse perspective rendering without GI,
-            sample transport or lens blur.
+            Secondary views require diffuse perspective rendering without sample
+            transport or lens blur.
           </p>
         </Show>
         <p class="hint">
           Refresh the Debug cache preview to inspect retained samples and
           per-layer occupancy. GPU allocations are shown in Memory.
         </p>
-        <Show when={props.state.store.debugCacheStatistics}>
-          <details>
-            <summary>Occupancy and memory by layer</summary>
-            <div class="group-body">
-              <For each={props.state.runtime.multiview.layers}>
-                {(d) => (
-                  <p class="hint">
-                    {viewNames[d.view]} / {planeNames[d.plane]} / {d.layer}:{' '}
-                    {d.width}×{d.height} ·{' '}
-                    {((100 * d.geometry) / (d.width * d.height)).toFixed(1)}%
-                    occupied · {d.samples} samples · {d.capacity}/cell ·{' '}
-                    {(d.bytes / 1048576).toFixed(2)} MiB
-                  </p>
-                )}
-              </For>
-            </div>
-          </details>
-        </Show>
       </div>
     </details>
+  );
+}
+export function CacheLayerStatistics(props: { state: AppState }) {
+  return (
+    <Show when={props.state.store.debugCacheStatistics}>
+      <details>
+        <summary>Occupancy and memory by layer</summary>
+        <div class="group-body">
+          <For each={props.state.runtime.multiview.layers}>
+            {(d) => (
+              <p class="hint">
+                {viewNames[d.view]} / {planeNames[d.plane]} / {d.layer}:{' '}
+                {d.width}×{d.height} ·{' '}
+                {((100 * d.geometry) / (d.width * d.height)).toFixed(1)}%
+                occupied · {d.samples} samples · {d.capacity}/cell ·{' '}
+                {(d.bytes / 1048576).toFixed(2)} MiB
+              </p>
+            )}
+          </For>
+        </div>
+      </details>
+    </Show>
   );
 }
 export function MultiviewPreview(props: {

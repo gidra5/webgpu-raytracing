@@ -1,3 +1,6 @@
+import { cacheGIDescriptors } from './shaders/cacheGIAddress';
+import { cacheGIShader } from './shaders/cacheGI';
+import { type SparseHistoryLayout } from './sparseHistory';
 import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import type { GPUContext, PipelineBuilder } from './gpu';
 import {
@@ -5,6 +8,7 @@ import {
   SampleRetention,
   ShadingModel,
   usesLegacyGI,
+  cacheRecordWords,
   usesTransportHistory,
   viewportSampleCapacity,
   usesSixViewRescue,
@@ -32,7 +36,6 @@ export function secondaryCacheActive(s: AppState['store']) {
     (s.reprojection.secondaryPlanes || usesSixViewRescue(s)) &&
     s.reprojection.enabled &&
     s.shadingModel === ShadingModel.Diffuse &&
-    !usesLegacyGI(s) &&
     !usesTransportHistory(s) &&
     s.camera.projectionType === ProjectionType.Perspective &&
     s.camera.circleOfConfusion === 0
@@ -46,8 +49,11 @@ export function validateSecondaryAllocation(
   limits: GPUSupportedLimits
 ) {
   if (!secondaryCacheActive(s)) return;
-  if (limits.maxStorageBuffersPerShaderStage < 12)
-    throw Error('Secondary rescue planes require 12 storage-buffer bindings.');
+  const bindings = usesLegacyGI(s) ? 13 : 12;
+  if (limits.maxStorageBuffersPerShaderStage < bindings)
+    throw Error(
+      `Secondary rescue planes require ${bindings} storage-buffer bindings with these settings.`
+    );
   const depth = s.reprojection.secondaryDepthResolution,
     layers = s.gBuffer.layers,
     retainedCapacity = viewportSampleCapacity(s);
@@ -68,9 +74,36 @@ export function validateSecondaryAllocation(
     slots = cells * retainedCapacity,
     primary = width * height * layers * viewportSampleCapacity(s),
     pixels = width * height,
-    fresh = pixels * layers * s.gi.samplesPerBounce,
+    fresh =
+      pixels *
+      layers *
+      s.gi.samplesPerBounce *
+      (usesLegacyGI(s) ? 1 + Math.max(1, s.gi.bouncesDepth) : 1),
     sources = primary + slots + fresh;
-  validateSparseHistoryAllocation(grids, retainedCapacity, limits);
+  const aux = validateSparseHistoryAllocation(
+    grids,
+    retainedCapacity,
+    limits,
+    cacheRecordWords(s)
+  );
+  if (usesLegacyGI(s)) {
+    const main = validateSparseHistoryAllocation(
+      [{ width, height, layers }],
+      retainedCapacity,
+      limits,
+      cacheRecordWords(s)
+    );
+    const slots =
+      (main.layout.dense + main.reserve + aux.layout.dense + aux.reserve) *
+      retainedCapacity;
+    if (
+      Math.ceil((33 + 12 + grids.length * 4 + 11 * slots) / 4) * 16 >
+      Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)
+    )
+      throw Error(
+        'Shared cache GI workset exceeds the GPU buffer limit. Reduce view resolution, depth layers or sample quotas.'
+      );
+  }
   const limit = Math.min(
     limits.maxBufferSize,
     limits.maxStorageBufferBindingSize
@@ -82,7 +115,7 @@ export function validateSecondaryAllocation(
     // Header, counters and conservative WGSL array-alignment padding.
     (24 +
       2 * sources +
-      fresh * 10 +
+      fresh * cacheRecordWords(s) +
       primary +
       5 * (pixels * layers + cells) +
       primary +
@@ -110,7 +143,8 @@ export function createSecondaryCache(
   gpu: GPUContext,
   state: AppState,
   primary?: () => GPUBuffer | undefined,
-  surface?: SurfaceLookup
+  surface?: SurfaceLookup,
+  primaryStorage?: () => { bytes: number; layout: SparseHistoryLayout }
 ) {
   const { device } = gpu;
   createEffect(() => {
@@ -175,6 +209,7 @@ export function createSecondaryCache(
                 layers: state.store.gBuffer.layers,
               })),
           capacity: viewportSampleCapacity(state.store),
+          recordWords: cacheRecordWords(state.store),
           label: 'Secondary samples',
           category: 'multiview',
         }
@@ -188,7 +223,10 @@ export function createSecondaryCache(
   let published: unknown;
   const data = createMemo(() => {
     if (!secondaryCacheActive(state.store)) return;
-    if (device.limits.maxStorageBuffersPerShaderStage < 12)
+    if (
+      device.limits.maxStorageBuffersPerShaderStage <
+      (usesLegacyGI(state.store) ? 13 : 12)
+    )
       throw Error(
         'Secondary rescue planes require 12 storage-buffer bindings.'
       );
@@ -231,8 +269,13 @@ export function createSecondaryCache(
     // their immutable sources so tracing can release records it replaces. After
     // tracing that column holds display counts, then the displayed source IDs
     // consumed by reconstruction; storage-cell geometry is not display geometry.
-    const freshSlots =
+    const primaryFresh =
       width * height * layers * state.store.gi.samplesPerBounce;
+    const queueSlots = usesLegacyGI(state.store)
+      ? primaryFresh * Math.max(1, state.store.gi.bouncesDepth)
+      : 0;
+    const recordWords = cacheRecordWords(state.store);
+    const freshSlots = primaryFresh + queueSlots;
     const sourceSlots = primarySlots + slots + freshSlots;
     const ownerWords = 4 + sourceSlots * 2;
     const inverseWord = Math.ceil(ownerWords / 4) * 4;
@@ -244,7 +287,7 @@ export function createSecondaryCache(
       offerCountWord + countCells + (independentOwners ? countCells : 0);
     const intervalWord = Math.ceil(intervalBase / 2) * 2;
     const freshWord = intervalWord + countCells * 2;
-    const metadataWords = freshWord + freshSlots * 10;
+    const metadataWords = freshWord + freshSlots * recordWords;
     const statsWord = Math.ceil(metadataWords / 4) * 4;
     const inputWords = statsWord + 12;
     const diagnosticCapacity = diagnostics ? primarySlots : 0;
@@ -276,6 +319,7 @@ export function createSecondaryCache(
       );
       const parametersData = new Uint32Array(32),
         floats = new Float32Array(parametersData.buffer);
+      parametersData[15] = grids.length + 1;
       floats.set([
         a,
         b,
@@ -322,6 +366,9 @@ export function createSecondaryCache(
         primarySlots,
         inputWords,
         freshSlots,
+        primaryFresh,
+        queueSlots,
+        recordWords,
         sourceSlots,
         freshWord,
         intervalWord,
@@ -338,7 +385,7 @@ export function createSecondaryCache(
         backwardOnly,
         neighborCapacity: state.store.gBuffer.neighborSamples,
         graceCapacity: state.store.gBuffer.graceSamples,
-        inlineVisibility,
+        inlineVisibility: inlineVisibility && !usesLegacyGI(state.store),
         retentionDiagnostics,
         rebuildCounts: preserved,
         rebuildIntervals: true,
@@ -374,6 +421,52 @@ export function createSecondaryCache(
       ? [next.width, next.height, next.depth, next.layers]
       : [];
     return next;
+  });
+  const giResources = createMemo(() => {
+    const r = resources();
+    if (!r || !usesLegacyGI(state.store)) return;
+    const main = primaryStorage!();
+    const primaryPhysicalSlots = Math.floor(
+      (main.bytes / 4 - main.layout.payload) / r.recordWords
+    );
+    const physicalSlots =
+      primaryPhysicalSlots +
+      Math.floor(
+        (Math.max(...r.histories.map((b) => b.size)) / 4 -
+          r.sparseLayout.payload) /
+          r.recordWords
+      );
+    const metadata = cacheGIDescriptors(main.layout, r.sparseLayout, {
+      total: physicalSlots,
+      primary: primaryPhysicalSlots,
+    });
+    const gi = buffer(
+      Math.ceil(
+        (32 +
+          metadata.length +
+          (physicalSlots * 2 + 1) +
+          physicalSlots +
+          physicalSlots * 8) /
+          4
+      ) * 4,
+      'Shared cache GI workset',
+      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+    );
+    device.queue.writeBuffer(gi, 128, metadata);
+    onCleanup(() => {
+      gi.destroy();
+      owned.delete(gi);
+    });
+    return {
+      buffer: gi,
+      physicalSlots,
+      primaryPhysicalSlots,
+      primarySlots: r.primarySlots,
+      metadataBytes: metadata.byteLength,
+      recordWords: r.recordWords,
+      primaryFresh: r.primaryFresh,
+      queueSlots: r.queueSlots,
+    };
   });
   const read = async (
     buffer: GPUBuffer,
@@ -554,6 +647,27 @@ export function createSecondaryCache(
     owned.forEach((r) => r.destroy());
     owned.clear();
   });
+  const retainFresh = (encoder: GPUCommandEncoder, dispatch: Dispatch) => {
+    const r = resources();
+    if (!r) return;
+    // Assign pending fresh observations and retry displaced records after tracing.
+    // Own-footprint counts, not temporary reservations, protect nominal slots.
+    if (
+      state.store.pixelRenderProbability > 0 &&
+      !state.store.reprojection.debug
+    ) {
+      for (let round = 0; round < Math.min(4, Math.max(2, r.layers)); round++) {
+        if (round === 0)
+          encoder.clearBuffer(
+            r.input,
+            r.offerWord * 4,
+            (r.primarySlots + r.slots + r.countCells) * 4
+          );
+        dispatch('rescueSelectFresh', encoder, Math.ceil(r.freshSlots / 64));
+        dispatch('rescueGatherOffers', encoder, Math.ceil(r.countCells / 64));
+      }
+    }
+  };
   return {
     active: () => !!resources(),
     snapshot,
@@ -570,7 +684,7 @@ export function createSecondaryCache(
           var s:HistorySample;if source==0xffffffffu{return s;}
           if source<${r.primarySlots}u{return loadCurrentGeometry(source);}
           if source>=${r.primarySlots + r.slots}u{
-            let at=${r.freshWord}u+(source-${r.primarySlots + r.slots}u)*10u;
+            let at=${r.freshWord}u+(source-${r.primarySlots + r.slots}u)*${r.recordWords}u;
             s.position=bitcast<vec3f>(vec3u(presentedCacheWords[at],presentedCacheWords[at+1u],presentedCacheWords[at+2u]));s.faceIdx=presentedCacheWords[at+3u];
             let object=presentedCacheWords[at+7u];s.objectIdx=select(object&0x7fffffffu,MISS_OBJECT,object==MISS_OBJECT);s.frontFace=select(object>>31u,0u,object==MISS_OBJECT);s.birth=presentedCacheWords[at+8u];return s;
           }
@@ -582,9 +696,11 @@ export function createSecondaryCache(
         }
       `;
     },
+    giBuffer: () => giResources()?.buffer,
     shader(x: PipelineBuilder, presentationOnly = false) {
       const r = resources();
       if (!r) return '';
+      const gi = giResources();
       return /*wgsl*/ `
         struct RescueWords{values:array<u32>}
         struct RescueAtomicWords{values:array<atomic<u32>>}
@@ -594,17 +710,23 @@ export function createSecondaryCache(
         ${x.bindVarBuffer('storage', 'rescueCurrent:RescuePayload', r.histories[1 - bank()])}
         ${sparseHistoryWGSL('auxSparse', r.sparseLayout, 'rescueCurrent', 'rescuePrevious', true, false, [true, false])}
         struct CacheAnchor{point:vec4u,normal:vec4f}
-        struct RescueInput{values:array<u32,${4 + r.sourceSlots}>,owners:array<atomic<u32>,${r.sourceSlots}>,${r.inverseWord - r.ownerWords ? `padding:array<u32,${r.inverseWord - r.ownerWords}>,` : ''}inverse:array<atomic<u32>,${r.primarySlots}>,cellCounts:array<u32,${r.countCells * 2}>,offers:array<atomic<u32>,${r.primarySlots + r.slots}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.width * r.height * r.layers + r.cells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * 10}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,12>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>` : ''}}
+        struct RescueInput{values:array<u32,${4 + r.sourceSlots}>,owners:array<atomic<u32>,${r.sourceSlots}>,${r.inverseWord - r.ownerWords ? `padding:array<u32,${r.inverseWord - r.ownerWords}>,` : ''}inverse:array<atomic<u32>,${r.primarySlots}>,cellCounts:array<u32,${r.countCells * 2}>,offers:array<atomic<u32>,${r.primarySlots + r.slots}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.width * r.height * r.layers + r.cells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * r.recordWords}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,12>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>` : ''}}
         ${x.bindVarBuffer('storage', 'rescueInput:RescueInput', r.input)}
         ${x.bindVarBuffer('uniform', 'rescueConfig:RescueConfig', r.parameters)}
         ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
         ${secondaryShader(state.store, r, device.limits.maxComputeWorkgroupsPerDimension, presentationOnly)}
+        ${gi ? `struct CacheGIWork{metrics:array<atomic<u32>,32>,payloads:vec4u,dimensions:vec4u,capacities:vec4u,planes:array<vec4u,${r.grids.length}>,values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'cacheGI:CacheGIWork', gi.buffer)} ${cacheGIShader(state.store, gi)}` : ''}
       `;
     },
     begin(encoder: GPUCommandEncoder, dispatch: Dispatch, changed: boolean) {
       const r = resources();
       if (!r) return;
       encoder.clearBuffer(r.input, r.statsWord * 4, 48);
+      if (giResources()) {
+        const gi = giResources()!;
+        encoder.clearBuffer(gi.buffer, 0, 128);
+        encoder.clearBuffer(gi.buffer, 128 + gi.metadataBytes);
+      }
       if (r.diagnosticCapacity)
         encoder.clearBuffer(r.input, r.diagnosticCounters * 4, 32 * 4);
       sparse()!.begin(encoder, 1 - bank(), state.runtime.counter <= 1);
@@ -695,41 +817,85 @@ export function createSecondaryCache(
         ...(r.diagnosticCapacity
           ? ['rescueDiagnose', 'rescueDiagnoseOccupancy']
           : []),
+        ...(usesLegacyGI(state.store)
+          ? [
+              'cacheGICountCandidates',
+              'cacheGISeedCandidates',
+              'cacheGIClearCandidates',
+              'cacheGIIndex',
+              'cacheGIResolve',
+              ...(state.store.gi.progressive
+                ? ['cacheGISeedPriors', 'cacheGIApplyPriors']
+                : []),
+              'cacheGIInitialize',
+              'cacheGIWalk',
+              'cacheGIUpdate',
+              'cacheGICommit',
+              'cacheGIFinish',
+              ...(state.store.gi.progressive ? ['cacheGIShadeUnretained'] : []),
+            ]
+          : []),
+        'rescueGatherOffers',
         'rescueClassifyPresentation',
+        ...(usesLegacyGI(state.store) ? ['rescueClassifyFresh'] : []),
         'rescueCompose',
       ];
     },
     end(encoder: GPUCommandEncoder, dispatch: Dispatch) {
       const r = resources();
       if (!r) return;
-      // Assign pending fresh observations and retry displaced records after tracing.
-      // Own-footprint counts, not temporary reservations, protect nominal slots.
-      if (
-        state.store.pixelRenderProbability > 0 &&
-        !state.store.reprojection.debug
-      ) {
-        for (
-          let round = 0;
-          round < Math.min(4, Math.max(2, r.layers));
-          round++
-        ) {
-          if (round === 0)
-            encoder.clearBuffer(
-              r.input,
-              r.offerWord * 4,
-              (r.primarySlots + r.slots + r.countCells) * 4
-            );
-          dispatch('rescueSelectFresh', encoder, Math.ceil(r.freshSlots / 64));
+      if (giResources())
+        dispatch(
+          'cacheGISeedCandidates',
+          encoder,
+          Math.ceil(r.queueSlots / 64)
+        );
+      retainFresh(encoder, dispatch);
+      if (giResources())
+        dispatch(
+          'cacheGICountCandidates',
+          encoder,
+          Math.ceil(r.queueSlots / 64)
+        );
+      const gi = giResources();
+      if (gi) {
+        dispatch(
+          'cacheGIClearCandidates',
+          encoder,
+          Math.ceil(r.queueSlots / 64)
+        );
+        encoder.clearBuffer(gi.buffer, 15 * 4, 4);
+        for (const entry of [
+          'cacheGIIndex',
+          'cacheGIResolve',
+          ...(state.store.gi.progressive && state.store.gi.warmStart
+            ? ['cacheGISeedPriors', 'cacheGIApplyPriors']
+            : []),
+          'cacheGIInitialize',
+          'cacheGIWalk',
+          'cacheGIUpdate',
+          'cacheGICommit',
+          'cacheGIFinish',
+        ]) {
           dispatch(
-            state.store.gBuffer.policy === SampleRetention.KeepFirst &&
-              !r.independentOwners &&
-              !r.backwardOnly
-              ? 'rescueGatherOffers'
-              : 'rescueGatherCells',
+            entry,
             encoder,
-            Math.ceil(r.countCells / 64)
+            Math.ceil(
+              (entry === 'cacheGIIndex' ? r.countCells : gi.physicalSlots) / 64
+            )
           );
         }
+        dispatch(
+          'cacheGISeedCandidates',
+          encoder,
+          Math.ceil(r.queueSlots / 64)
+        );
+        retainFresh(encoder, dispatch);
+        dispatch(
+          'cacheGICountCandidates',
+          encoder,
+          Math.ceil(r.queueSlots / 64)
+        );
       }
       if (r.diagnosticCapacity) {
         dispatch('rescueDiagnose', encoder, Math.ceil(r.sourceSlots / 64));
@@ -745,6 +911,12 @@ export function createSecondaryCache(
           r.offerCountWord * 4,
           (r.width * r.height + r.sparseLayout.dense) * 4
         );
+      if (gi)
+        encoder.clearBuffer(
+          r.input,
+          r.offerWord * 4,
+          r.width * r.height * r.layers * 4
+        );
       if (!r.inlineVisibility)
         encoder.clearBuffer(
           r.input,
@@ -756,6 +928,18 @@ export function createSecondaryCache(
         encoder,
         Math.ceil(r.sourceSlots / 64)
       );
+      if (gi)
+        dispatch('rescueClassifyFresh', encoder, Math.ceil(r.freshSlots / 64));
+      if (
+        gi &&
+        state.store.gi.progressive &&
+        state.store.pixelRenderProbability > 0
+      )
+        dispatch(
+          'cacheGIShadeUnretained',
+          encoder,
+          Math.ceil(r.primaryFresh / 64)
+        );
       dispatch('rescueCompose', encoder, Math.ceil((r.width * r.height) / 64));
     },
     finish() {
@@ -774,7 +958,8 @@ export function createSecondaryCache(
               'GPU raster/rescue views; detailed statistics are refreshed on inspection.',
             bytes: r.input.size + r.histories.reduce((n, b) => n + b.size, 0),
             allocatedSamples:
-              (r.histories[bank()].size - r.sparseLayout.payload * 4) / 40,
+              (r.histories[bank()].size - r.sparseLayout.payload * 4) /
+              (r.recordWords * 4),
           });
         }
       }
@@ -908,6 +1093,12 @@ export function createSecondaryCache(
           y: number;
           group: 'own' | 'neighbor' | 'grace';
           view: number;
+          gi?: {
+            updates: number;
+            lastUpdate: number;
+            primary: boolean;
+            nodeSlot: number;
+          };
         }[] = [];
         for (let slot = 0; slot < r.slots; slot++) {
           const at = sparseHistoryAddress(r.sparseLayout, u, slot);
@@ -926,6 +1117,18 @@ export function createSecondaryCache(
               u[at + 7] === 0xffffffff ? 0xffffffff : u[at + 7] & 0x7fffffff,
             side: u[at + 7] === 0xffffffff ? 0 : u[at + 7] >>> 31,
             birth: u[at + 8],
+            ...(usesLegacyGI(state.store)
+              ? {
+                  gi: {
+                    updates: u[at + 10],
+                    lastUpdate: u[at + 11],
+                    primary: (u[at + 13] & 1) === 0,
+                    nodeSlot: u[at + 12]
+                      ? u[at + 12] - 1
+                      : slot + r.primarySlots,
+                  },
+                }
+              : {}),
             view: r.nativeLayout?.planes[plane].view ?? 0,
             plane: r.nativeLayout?.planes[plane].kind ?? plane + 1,
             layer: Math.floor(local / (width * r.grids[plane].height)),

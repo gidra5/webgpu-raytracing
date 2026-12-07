@@ -123,6 +123,14 @@ export default (
     }
   }
 
+  // Adding a unit jitter to a large pixel coordinate can round onto the next
+  // integer. World/view round trips introduce a few more f32 ULPs. Keep the
+  // draw inside its intended footprint so half-open ownership remains stable.
+  fn cameraSampleFilm(pixel:vec2u,unit:vec2f,strength:f32)->vec2f {
+    let center=vec2f(pixel)+.5;if strength<=0.{return center;}
+    let guard=min(vec2f(strength*.25),max(vec2f(1e-4),viewportf*9.536743e-7));
+    return clamp(center+(unit-.5)*strength,center-strength*.5+guard,center+strength*.5-guard);
+  }
   fn cameraFilmCoordinates(pos:vec2f)->vec2f {
     var uv = (2. * pos - viewportf);
 

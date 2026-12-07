@@ -2,11 +2,11 @@
 
 Each pixel in each depth layer retains individual path samples instead of carrying an accumulated color estimate into the next frame. **N** limits fresh population growth; rescue cells retain up to **N + N_neighbors + N_grace** across their three groups. Configure N, depth layers, retention, grace and the shared linear depth range under **Render → Reprojection → Viewport observations and sample retention**. Startup preferences are defined in `src/store.ts`.
 
-**Secondary views** is a separate toggle under **Render → Reprojection**. It extends the GPU rescue cache to the enabled Back, Right, Left, Up and Down directions. **Secondary rescue planes** independently adds XZ±/YZ± planes to each enabled direction; with that toggle off, the additional directions use XY only. Secondary directions preserve viewport observations and launch no independent lighting paths.
+**Secondary views** is a separate toggle under **Render → Reprojection**. It extends the GPU rescue cache to the enabled Back, Right, Left, Up and Down directions. **Secondary rescue planes** independently adds XZ±/YZ± planes to each enabled direction; with that toggle off, the additional directions use XY only. Secondary directions preserve viewport and bounce observations; empty geometry-map cells launch no independent lighting paths. With GI enabled, populated retained nodes also receive the shared GI updates.
 
-For this GPU path, **Multiview cache** configures enabled directions, base axis resolutions and a single layer count per additional view. Forward keeps the viewport resolution, camera peels and secondary depth resolution. All directions share the own/neighbor/grace quotas. The former CPU multiview backend, per-plane customization, deep scaling and selection modes have been removed. The GPU view extension currently requires diffuse, perspective, pinhole rendering with GI and transport disabled.
+For this GPU path, **Render → Reprojection → Secondary view layout** configures enabled directions, base axis resolutions and a single layer count per additional view. Forward keeps the viewport resolution, camera peels and secondary depth resolution. All directions share the own/neighbor/grace quotas. The former CPU multiview backend, per-plane customization, deep scaling and selection modes have been removed. The GPU view extension currently requires diffuse, perspective, pinhole rendering with sample transport disabled. GI accumulation is supported.
 
-This document describes the default renderer with GI accumulation and sample movement disabled. Optional [GI accumulation](gi-accumulation.md) adds a separate 16-byte state column and separates primary reconstruction samples from secondary GI nodes. The separate [sample transport experiment](sample-transport.md) uses 320-byte records and integration measures. Insertion policy and refinement are separate in both modes.
+The baseline descriptions below use GI accumulation and sample movement disabled. Optional [GI accumulation](gi-accumulation.md) adds state and separates primary observations from secondary GI nodes; sparse-cache storage is described in [GI across secondary planes and views](#gi-across-secondary-planes-and-views). The separate [sample transport experiment](sample-transport.md) uses 320-byte records and integration measures. Insertion policy and refinement are separate in both modes.
 
 ## Records and reconstruction
 
@@ -80,7 +80,7 @@ Keeping positions does not by itself provide an unbiased estimator across arbitr
 
 `gBuffer.samples` accepts integer capacities from 1 to 64. `gBuffer.layers` remains the geometric depth-layer count. `gBuffer.policy` selects `SampleRetention.ReplaceOldest`, `UniformReservoir`, or `KeepFirst`. `reprojection.enabled` controls cross-view reuse. The old buffered-frame count and color-filter/correction controls were removed; two buffer ownership slots are fixed, and there is no averaged geometry to correct. The older filter's regression reference remains in test support.
 
-The legacy single-view buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace`. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. The rescue path instead uses the sparse 40-byte records and three quotas described below. GI/transport retain their existing viewport workset layouts. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
+The legacy single-view buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace`. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. The rescue path instead uses the sparse 40-byte records and three quotas described below. GI without secondary structures and sample transport retain their existing viewport workset layouts. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
 
 `renderer.inspectSamples(x, y, layer)` returns original records, normalization-weight sum, reconstructed mean, and luminance sample variance for one history pixel. Coordinates use the renderer's bottom-left film convention; image captures have top-left row order. Readback is explicit and is not part of ordinary rendering. Capture JSON now includes a center-pixel `retainedSampleProbe` alongside settings/camera/timings.
 
@@ -98,7 +98,7 @@ occupied or predicted occupied cells instead of every deep grid cell.
 Positions, radiance, and read-index lookups use ordinary loads,
 with atomics confined to allocation metadata. Capacity is still
 `N + N_neighbors + N_grace` per occupied bucket, and the ordinary retention policies are unchanged.
-Ordinary single-view, GI and transport histories retain their existing formats.
+Ordinary single-view and transport histories retain their existing formats. Sparse GI records additionally carry their node state and neighbor proposals.
 
 Sparse records currently use the auxiliary cache's 40-byte format on all five
 planes, including an explicit priority word. Each bank reserves an initial
@@ -148,7 +148,7 @@ layers, without an arbitrary depth cutoff.
 
 Enable **Render → Reprojection → Secondary rescue planes** to supplement the
 ordinary primary history with XZ± and YZ± stores. This focused path currently
-supports diffuse perspective rendering without GI or lens blur. It can be toggled for comparison with the original renderer.
+supports diffuse perspective rendering with or without GI, without lens blur. It can be toggled for comparison with the original renderer.
 The primary camera-ray peels remain in place. A shared backward gather handles
 the primary and all four auxiliary planes, across every cache layer.
 
@@ -374,8 +374,8 @@ from either side; cutouts still apply. Single-sided backs encountered by seconda
 paths absorb the path. Presentation still classifies each retained
 observation against the current ray's ordered intersections. For a closed cube,
 layer 0 is the entry and layer 1 normally its exit; layers are intersection order,
-not a global front/back partition. Lens/custom projection, GI and the separate
-six-view/transport backends retain their existing fallback.
+not a global front/back partition. Lens/custom projection, legacy GI without secondary structures, and sample
+transport retain their existing geometry-query paths.
 
 Keep first previously treated storage occupancy as visible coverage. After an
 occlusion change, hidden or neighboring observations could fill a primary bucket
@@ -431,3 +431,127 @@ missed by presentation lookup, summed across display peels. These counters compi
 out of ordinary frames. Coverage holes and rejected/evicted samples must be
 measured separately; finding all accepted observations does not guarantee that
 each display pixel contains a retained point.
+
+## GI across secondary planes and views
+
+The GPU rescue cache supports diffuse GI with all three retention policies. The
+viewport observation pass still uses the existing ray generator and path tracer.
+Its secondary hits and GI-walk hits enter a bounded candidate pool, are initialized
+with the same finite-depth integrator, and compete for ordinary own/neighbor
+quotas. Only reprojected records may grow into grace. Overflowed candidates are
+reported as dropped hits; there is no unassigned overflow archive.
+
+Sparse GI records append four state words (updates, last update, transient owner,
+lighting/orientation flags) and one point-hash word per saved neighbor proposal
+to the ordinary ten-word record. The record width is stored in the sparse header
+and used by allocation, capacity copying, inspection and both primary/auxiliary
+codecs. GI-off storage remains 40 bytes. Dense layer zero and sparse deeper layers
+continue to use the same directories.
+
+After migration and primary tracing, fresh hits are admitted before GI indexing.
+An exact position/instance/triangle/oriented-side hash selects one shared node,
+preferring evolved state over new seeds. The temporary hash, work references and
+atomic correction buffers are sized from the allocated sparse arenas rather than
+all theoretical view/layer cells. A small immutable grid-descriptor table lets
+GI address primary and auxiliary sparse payloads through the same accessors,
+including progressive endpoint reuse. GI reads the frozen radiance field, publishes
+signed corrections atomically, commits once per shared node and copies its value
+and counters to matching references. Geometric keys are never rewritten during
+indexing/lighting updates.
+
+GI lookup projects endpoints into all enabled planes and searches neighboring
+cells through every configured layer. Saved neighbor proposals use point hashes
+rather than allocation offsets and are resolved against the current population;
+connections are rechecked for visibility before use. Progressive gathering and
+the independent-path pair preconditioner use the existing equations and shared
+surface reconstruction/path integrator. Newly discovered walk hits are seeded
+and admitted after the update; they become field nodes on the next frame.
+Only populated retained nodes receive GI updates. Pausing GI or setting rendering
+probability to zero preserves migration but suppresses new lighting work.
+
+All active cache layout controls live under **Render → Reprojection**. The
+**Secondary view layout** disclosure stages axis/layer edits until Apply; the
+old separate Multiview cache settings section is removed. Saved settings retain
+their existing multiview keys for compatibility. Lens, custom projection and
+PBR restrictions remain, and experimental sample transport keeps its own path.
+
+Keep first preserves existing point records in a stationary cache; GI continues
+updating their radiance and counters. Retained GI records are presented once.
+Presentation uses retained radiance wherever a visible retained sample exists.
+Fresh finite-depth observations contribute only to otherwise uncovered
+pixels/peels, so they cannot dilute an evolved field. Current background
+observations remain eligible for silhouette coverage. A
+stochastic radiance estimate can increase or decrease as it refines, especially
+while update counts are small; Keep first does not freeze lighting values.
+
+GI arena capacities and workset offsets are runtime descriptor values. Growing
+a sparse payload updates its bindings and GI workset without changing shader
+source or recompiling pipelines. Pixel rendering probability remains a frame
+uniform, including transitions to and from zero.
+
+NEE suppresses secondary emitter hits only in the camera-path estimator. When
+publishing a bounce observation into the GI field, restore that point's own
+emission. Keep the recursion suffix unchanged so preceding vertices do not count
+the same emitter again alongside NEE. Stored field radiance and the
+emission-subtracted indirect continuation must use this same convention.
+
+Reconstructing a GI point from an exit peel follows the same sidedness rule as
+ordinary path tracing: a single-sided material keeps its outward shading and
+ray-offset normals. Only double-sided materials orient both normals to the stored
+side. Flipping only the offset normal launches visibility rays inside the surface
+and can keep otherwise lit retained points self-shadowed after reprojection.
+
+A full storage bucket is not evidence of visible coverage. Camera sampling checks
+the exact visibility and camera peel of its stored points before skipping work.
+A center-anchor tangent-plane match is insufficient at silhouettes: a matching
+point can still be occluded at its own subpixel position. Exact visibility is
+cached in unused GI flag bits, refreshed during camera movement, and reused by
+presentation while the camera is stationary. Reprojected own-group records from
+a hidden sheet move to spare grace slots before new visible observations enter
+the nominal own group; their positions, radiance and GI counters are preserved.
+When hard quotas prevent admission, an already traced visible observation can
+still supply the current uncovered pixel. A small GPU pass uses retained-coverage
+flags in the existing count scratch buffer; no new resident cache is allocated.
+
+Camera film jitter stays a few `f32` ULPs inside its sampling footprint. A unit
+draw below one can otherwise round onto the next integer pixel when added to a
+large screen coordinate; the later world/view round trip then assigns the point
+to a neighbor. Fresh primary GI observations carry their generating ray's known
+camera peel instead of repeating a numerically different visibility ray.
+
+Presentation counts describe eligible records, not successful neighborhood
+discovery. The retired offer scratch column therefore stores one classified
+retained source per output pixel/peel. If geometric gathering finds no finite
+support, presentation reads that exact source without another visibility test.
+Fresh observations remain addressable until gathering finishes and supply only
+otherwise-uncovered pixels; they do not dilute an available retained GI estimate.
+This introduces no persistent sample archive or new resident buffer.
+
+A finite camera observation rejected by retention still uses the progressive GI
+continuation against the frozen retained field. It must not repeatedly display
+its direct-only seed in shadow simply because its subpixel surface did not fit
+a cache bucket. This frame-only lighting evaluation does not publish GI updates
+or admit an unassigned record to persistent history.
+
+**Render → GI accumulation → Warm start new GI points** is enabled by default
+for progressive GI with secondary cache structures. It seeds a new diffuse point
+from a nearby established record on the same instance, triangle and oriented
+side. The search is bounded by a world-space radius corresponding to about two
+primary pixels, and requires at least four GI updates on the source. It never
+copies a neighbor's identity, position, age or update count. Without compatible
+support, ordinary traced initialization remains available.
+
+Initialization is an approximate starting estimate for the iterative GI field,
+not another independent Monte Carlo observation. The new point starts with one
+initialization step, then uses the unchanged diminishing-step update schedule.
+Its own emission is preserved. Frame-only observations rejected by retention
+can use the same starting estimate. Shadows or material detail can therefore
+briefly inherit spatial initialization error before refinement corrects them.
+
+After migration and ownership resolution, one GPU pass reads the frozen surviving
+previous estimates and stages priors in the existing GI correction scratch. A
+second pass commits them and clears that scratch before lighting updates begin.
+New points cannot initialize one another. No additional sample payload or resident
+GPU buffer is allocated. The toggle is a uniform update: it affects subsequent
+initialization without clearing history or recompiling pipelines. It is inactive
+outside the progressive secondary-cache GI path.

@@ -7,7 +7,7 @@ import UI from '../src/UI';
 import { testSettings as defaultSettings } from './support/appState';
 import { validateSampleHistoryAllocation } from '../src/shaders/sampleHistory';
 import MemoryReport from '../src/MemoryReport';
-import { MultiviewSettingsPanel } from '../src/MultiviewSettings';
+import { SecondaryViewSettingsPanel } from '../src/MultiviewSettings';
 import { createTestState } from './support/appState';
 import { defaultMultiviewSettings } from '../src/multiview/types';
 import {
@@ -30,7 +30,7 @@ it('applies multiview drafts without resetting sampling and fits a narrow panel'
   document.body.append(host);
   const dispose = render(
     () => (
-      <MultiviewSettingsPanel
+      <SecondaryViewSettingsPanel
         state={state}
         defaults={defaultMultiviewSettings}
       />
@@ -439,12 +439,25 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     ]) {
       expect(input(name).closest('[role="tabpanel"]')?.id).toBe('panel-Render');
       expect(disclosure('Reprojection').contains(input(name))).toBe(true);
-      expect(disclosure('Multiview cache').contains(input(name))).toBe(false);
+      expect(host.textContent).not.toContain('Multiview cache.');
     }
     edit('Reprojection capacity multiplier', '3');
     edit('Linear depth range b (world units)', '6.5');
     expect(appState.store.multiview.reprojectionCapacityScale).toBe(3);
     expect(appState.store.multiview.linearRange).toBe(6.5);
+    input('Secondary views').click();
+    expect(
+      disclosure('Reprojection').contains(disclosure('Secondary view layout'))
+    ).toBe(true);
+    expect(disclosure('Reprojection').contains(input('Depth axis D'))).toBe(
+      true
+    );
+    expect(
+      [...host.querySelectorAll('summary')].some(
+        (e) => e.textContent === 'Multiview cache'
+      )
+    ).toBe(false);
+    input('Secondary views').click();
     edit('Samples per frame', '3');
     expect(appState.store.gi.samplesPerBounce).toBe(3);
     expect(
@@ -654,6 +667,17 @@ it('exposes conditional transport controls, restores rejected edits and resets t
       'Progressive cached bounces (experimental)'
     )!.querySelector('input')!;
     expect(progressive.checked).toBe(true);
+    appState.setSettings({ reprojection: { secondaryPlanes: true } });
+    const warm = label('Warm start new GI points')!.querySelector('input')!;
+    expect(warm.checked).toBe(true);
+    const warmRevision = appState.runtime.historyRevision;
+    warm.click();
+    expect(appState.store.gi.warmStart).toBe(false);
+    expect(appState.runtime.historyRevision).toBe(warmRevision);
+    warm.click();
+    expect(appState.store.gi.warmStart).toBe(true);
+    appState.setSettings({ reprojection: { secondaryPlanes: false } });
+    expect(label('Warm start new GI points')).toBeUndefined();
     const coherent = label('Coherent GI rays')!.querySelector('input')!;
     expect(coherent.checked).toBe(true);
     const coherenceRevision = appState.runtime.historyRevision;
