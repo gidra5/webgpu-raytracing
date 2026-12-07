@@ -10,12 +10,18 @@ import { SamplingPass, SampleDimension } from '../sampling/types';
 export default (
   store: RendererSettings,
   emitterCount: number,
-  environment = false
+  environment = false,
+  runtime = false
 ) => {
   const gi = usesLegacyGI(store);
   const progressive = gi && store.gi.progressive;
   const coherent = progressive && store.gi.coherentSampling;
   const vertices = store.gi.bouncesDepth + Number(progressive);
+  const bounceCount =
+    runtime && !gi
+      ? 'u32(lightingParameters.shading.z)'
+      : `${store.gi.bouncesDepth}u`;
+  const vertexCount = runtime && !gi ? bounceCount : `${vertices}u`;
   const oneHop = progressive && store.gi.bouncesDepth === 1;
   const recordSuffix = gi && !oneHop;
   const recordVertex = /* wgsl */ `
@@ -39,7 +45,7 @@ export default (
     var ray=initialRay;var throughput=vec3f(1);var color=vec3f(0);var previousBSDFPDF=0.0;
     ${gi ? 'giTraceSunFlags=0u;' : ''}
     ${recordSuffix ? `var giVertices:array<GITraceVertex,${vertices}>;var giStored=0u;var giTerminal=vec3f(0);` : ''}
-    for(var bounce=0u;bounce<${vertices}u;bounce++) {
+    for(var bounce=0u;bounce<${vertexCount};bounce++) {
       sampleContext.vertex=bounce;
       ${progressive ? `if bounce>=${store.gi.bouncesDepth}u&&!reuseCached{break;}` : ''}
       ${gi ? 'giTraceLocal=vec3f(0);' : ''}
@@ -100,6 +106,8 @@ export default (
       var position=ray.pos+ray.dir*hit.barycentric.x;
       ${gi ? 'if bounce==0u&&overrideRoot{position=root.position;}' : ''}
       let point=offsetRay(position,geometric);
+      // Mesh-light NEE below owns direct emission after the first vertex.
+      // Suppress competing BSDF emitter hits so they are not counted twice.
       if bounce==0u||${emitterCount}u==0u{${add('surface.emission')}}
       ${add('directRadiance(surface,point,-ray.dir)')}
       ${
@@ -111,14 +119,14 @@ export default (
         let direction=uv_to_direction(environmentSample.xy);let cosine=max(0.0,dot(normal,direction));
         if cosine>0.0&&environmentSample.z>0.0&&!sceneAnyHit(Ray(point,direction),f32max) {
           let lightPDF=environmentSample.z;
-          let weight=select(1.0,lightPDF/max(1e-10,lightPDF+bsdfPDF(surface,-ray.dir,direction)),bounce+1u<${store.gi.bouncesDepth}u${progressive ? `||(reuseCached&&bounce<${store.gi.bouncesDepth}u)` : ''});
+          let weight=select(1.0,lightPDF/max(1e-10,lightPDF+bsdfPDF(surface,-ray.dir,direction)),bounce+1u<${bounceCount}${progressive ? `||(reuseCached&&bounce<${store.gi.bouncesDepth}u)` : ''});
           ${add('brdf(surface,-ray.dir,direction)*sampleSkyboxTexture(environmentSample.xy)*cosine/lightPDF*weight')}
         }`
           : ''
       }
       ${gi ? 'var sunFlags=0u;' : ''}
       if ${store.skybox === SkyboxType.Plain} {
-        let direction=normalize(vec3f(${store.sunDirection.join(',')}));
+        let direction=normalize(${runtime ? 'lightingParameters.sun.xyz' : `vec3f(${store.sunDirection.join(',')})`});
         var visible=false;
         ${
           gi
@@ -133,7 +141,7 @@ export default (
         `
             : 'visible=!sceneAnyHit(Ray(point,direction),f32max);'
         }
-        if visible{${add(`brdf(surface,-ray.dir,direction)*PI*max(0.0,dot(normal,direction))*${store.sunIntensity}`)}}
+        if visible{${add(`brdf(surface,-ray.dir,direction)*PI*max(0.0,dot(normal,direction))*${runtime ? 'lightingParameters.sun.w' : store.sunIntensity}`)}}
       }
       ${
         recordSuffix

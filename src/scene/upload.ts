@@ -286,25 +286,33 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
               0.7152 * material.emission[1] +
               0.0722 * material.emission[2]);
           if (weight >= 0) {
-            emitterWeight += weight;
             emitterRecords.push({
               object,
               face: layout.faces.offset + face.idx,
               area,
-              weight: emitterWeight,
+              weight,
             });
           }
         }
       });
       const bits = (value: number) =>
         new Uint32Array(new Float32Array([value]).buffer)[0];
-      for (const record of emitterRecords)
+      // Lighting evaluates emitter PDFs at traced endpoints with binary search.
+      emitterRecords.sort((a, b) => a.object - b.object || a.face - b.face);
+      emitterWeight = emitterRecords.reduce(
+        (sum, record) => sum + record.weight,
+        0
+      );
+      let cumulativeWeight = 0;
+      for (const record of emitterRecords) {
+        cumulativeWeight += record.weight;
         primitiveIndices.push(
           record.object,
           record.face,
-          bits(record.weight / Math.max(emitterWeight, 1e-30)),
+          bits(cumulativeWeight / Math.max(emitterWeight, 1e-30)),
           bits(record.area)
         );
+      }
       emitterCount = emitterRecords.length;
     }
     packEmitters();

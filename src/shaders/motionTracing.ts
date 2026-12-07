@@ -6,7 +6,10 @@ import intervals from './intervals';
 import rayIntersect from './rayIntersect';
 import face from './face';
 import { materialModule } from './materials';
-import lightingWGSL from './lighting';
+import lightingWGSL, {
+  visibilityOptions,
+  effectiveMeshSampling,
+} from './lighting';
 import raygen from './raygen';
 import utils from './utils';
 import pathtracing from './pathtracing';
@@ -28,6 +31,7 @@ export function motionTracingShader(
     skybox: string;
     aperture: string;
     environment: boolean;
+    runtimeParameters?: boolean;
   }
 ) {
   const reference = { ...settings, gi: { ...settings.gi, enabled: false } };
@@ -47,13 +51,13 @@ ${intervals}
       ${modules.traversal}
       ${rayIntersect}
 ${modules.scene}
-${face(settings)}
+      ${face(settings, modules.runtimeParameters)}
       ${materialModule(counts.textures, false)}
-      ${lightingWGSL(counts.materials, counts.lights, counts.emitterOffset, counts.emitters, false)}
+      ${lightingWGSL(counts.materials, counts.lights, counts.emitterOffset, counts.emitters, false, effectiveMeshSampling(settings), ...visibilityOptions(settings, modules.runtimeParameters))}
       ${modules.aperture}
 ${raygen(settings, false, true)}
 ${utils}
-      ${pathtracing(reference, counts.emitters, modules.environment)}
+      ${pathtracing(reference, counts.emitters, modules.environment, modules.runtimeParameters)}
       fn trueMotionSample(pixel:vec2u,depthLayer:u32,randomSeed:u32)->vec3f {
         layer=depthLayer;
         rng_state=randomSeed^((pixel.x+pixel.y*viewport.x)*0x9e3779b9u)^(layer*0x68bc21ebu);

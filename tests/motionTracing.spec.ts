@@ -167,6 +167,8 @@ it('traces reevaluated deforming geometry and shutter-time occlusion without ret
               geometry.instanceStackDepth
             ),
             scene: `fn scene(ray:Ray,i:Interval)->BVHIntersectionResult{return rayIntersectBVH(ray,i);}
+        fn primaryCameraInterval(ray:Ray)->Interval{return Interval(${settings.camera.near},${settings.camera.far});}
+        fn primaryScene(ray:Ray,i:Interval)->BVHIntersectionResult{return scene(ray,i);}
         fn sceneAnyHit(ray:Ray,d:f32)->bool{return rayIntersectBVHAnyHit(ray,d);}`,
             skybox: `fn sampleSkybox(dir:vec3f)->vec3f{return vec3f(0);}fn sampleSkyboxBackground(dir:vec3f)->vec3f{return vec3f(0);}`,
             aperture: `fn aperturePosition(uv:vec2f,weighted:bool)->vec2f{return vec2f(0);}`,
@@ -194,6 +196,9 @@ it('traces reevaluated deforming geometry and shutter-time occlusion without ret
       blur.encodeSample(encoder, time, 0);
       gpu.device.queue.submit([encoder.finish()]);
       const pixels = await readTexture(gpu, blur.output()!);
+      const error = await gpu.device.popErrorScope();
+      gpu.device.pushErrorScope('validation');
+      expect(error?.message).toBeUndefined();
       const at = (layer: number) =>
         Array.from(
           pixels.slice(

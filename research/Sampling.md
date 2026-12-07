@@ -856,6 +856,12 @@ https://www.researchgate.net/publication/252576633_Fast_Filtering_and_Tone_Mappi
 https://github.com/electronicarts/importance-sampled-FAST-noise
 
 ## Control variates
+
+![[Pasted image 20261206192152.png]]
+![[Pasted image 20261206193550.png]]
+ratio estimator.
+total variation to estimate noise?
+
 It becomes much more interesting if the proposal is a mixture:
 
 \[ p(x)=\sum_{j=1}^K w_jp_j(x). \]

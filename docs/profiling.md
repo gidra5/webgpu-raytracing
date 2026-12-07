@@ -1314,3 +1314,165 @@ restores the destination after nested owner selection; its depth-range and quota
 checks pass. At footprint 2, the isolated-cube orbit preserves all 126 records.
 The room orbit attributes losses instead of relying on the removed archive;
 older full-population fallback retention claims no longer apply.
+
+## Visibility roulette experiment — December 6, 2026
+
+`npm run benchmark:visibility` runs an isolated browser/GPU workbench using the
+real scene uploader, software BVH, materials and mesh-light samplers. It does not
+enable roulette in the application. `VISIBILITY_CASES`, `VISIBILITY_SAMPLES`,
+`VISIBILITY_REPETITIONS`, `VISIBILITY_ROUNDS` and `VISIBILITY_OUTPUT` select the
+workload and output directory. Defaults are all six cases, 262,144 observations,
+15 timestamped dispatches and three counterbalanced rounds. Each variant sustains
+GPU work for at least 120 ms before measurement to reduce idle-clock effects.
+
+For an unoccluded lighting estimate F and binary visibility V, the experiment uses
+
+    estimate = F * (1 + R * (V - 1) / p),  R ~ Bernoulli(p),  0 < p <= 1.
+
+Unchecked connections contribute F. Checked visible connections also contribute
+F; checked blocked connections contribute F(1 - 1/p). At p=0.25 that correction
+is -3F. Preserve its sign through accumulation. Per-observation clamping changes
+the target: in the fully blocked fixture, clamping the signed mixture observations
+at p=0.25 gives mean luminance about 1.13 instead of zero. Ordinary cache payloads
+already use signed f32 values; enabling this would still need validation through
+GI, reconstruction and presentation, especially with small frozen populations.
+
+The added conditional variance is
+
+    (1-p)/p * E[F² * (1-V)²].
+
+Thus the estimator saves work, rather than reducing variance. Fully visible
+connections have exactly zero correction. Shadowed connections pay the noise
+penalty. This is the nonzero termination-estimate case of
+[Russian roulette](https://www.pbr-book.org/4ed/Monte_Carlo_Integration/Improving_Efficiency#RussianRoulette).
+The related [Billen et al. 2014 experiment](https://graphics.cs.kuleuven.be/publications/BLD14PVUERT/BLD14PVUERT_abstract.pdf)
+uses a different, zero-valued termination estimate inside BVH traversal; its
+reported equal-quality result is not evidence for the always-visible predictor.
+
+Only the area branch of the area/BRDF mixture applies roulette. The BRDF branch
+still needs closest-hit traversal to discover its endpoint. There is one mesh
+lighting estimate per workbench observation and no punctual/environment terms,
+secondary bounces, cache migration, reconstruction or presentation. The room case
+includes primary intersections from the reference overview camera; the controlled
+fixtures start from known receiver points. The synthetic foliage fixture uses
+1,024 small opaque leaf instances, not a downloaded city asset.
+
+Available GPU: RTX 3070, 8 GiB. The renderer was paused for the warmed rerun.
+Values below use the median of three round medians. Some individual dispatches
+still show scheduling outliers; raw per-round timings and ranges are retained.
+Times are per 262,144 observations, not complete frames. The equal-time column is
+the asymptotic independent-sample MSE proxy `variance * GPU time`, normalized to
+the same sampler with all checks; it is not a measured full-frame image MSE.
+
+| Workload / mesh sampler       | Check p | Full checks (ms) | Roulette (ms) | Variance ratio | Equal-time MSE proxy |
+| ----------------------------- | ------: | ---------------: | ------------: | -------------: | -------------------: |
+| Reference room / mixture      |    0.25 |            0.927 |         0.926 |          1.224 |                1.223 |
+| Reference room / area         |    0.25 |            0.710 |         0.460 |          1.784 |                1.156 |
+| Reference room / area         |   0.125 |            0.710 |         0.406 |          2.780 |                1.588 |
+| Foliage / area                |    0.50 |            0.418 |         0.328 |          1.153 |                0.905 |
+| Foliage / mixture             |    0.25 |            0.727 |         0.628 |          1.168 |                1.009 |
+| Half-shadow fixture / mixture |    0.25 |            0.096 |         0.092 |          1.904 |                1.823 |
+| Clear fixture / mixture       |    0.25 |            0.054 |         0.054 |          1.000 |                1.000 |
+
+Raw artifacts: `.cache/visibility-warmed/results.json` and
+`.cache/visibility-warmed.log`. Earlier exploratory/contended runs are in
+`.cache/visibility`, `.cache/visibility-complex`, `.cache/visibility-repeat` and
+`.cache/visibility-isolated`; use the warmed run for the table above.
+
+The simple always-visible predictor is not a useful default for the current
+mixture/room. The best synthetic-foliage result suggests only a marginal potential
+win, with a smaller gain expected in a complete frame. Reducing ray count does
+not remove the remaining BRDF endpoint queries, primary work, shading or stores;
+independent roulette also leaves divergent BVH work within GPU subgroups. A future
+experiment should predict both blocked and visible connections, use confidence
+to choose p, and retain a nonzero correction probability. That is a visibility
+prediction/cache experiment, not evidence that lowering p alone is beneficial.
+
+A separate sampler finding: in the room overview, area/BRDF mixture variance is
+about 5.25 times area-only variance and costs roughly 1.31 times as much GPU time.
+The earlier nearby-light fixture's 92% variance reduction is specific to a large
+nearby emitter. Area-only remains the better choice for this overview; the
+application settings/defaults are unchanged by this visibility experiment.
+
+## Analytic diffuse and ratio lighting — December 7, 2026
+
+The runtime now exposes the earlier assume-visible RR experiment and two analytic
+ratio variants under **Render → Sampling**. The original learned predictor,
+which multiplied a noisy light sample by its visibility ratio, did not implement
+the analytic factor in [Heitz, Hill and McGuire (2018)](https://casual-effects.com/research/Heitz2018Shadow/index.html).
+The updated implementation evaluates U, the unoccluded diffuse illumination,
+using the closed-form cosine integral over each uniform-emission triangle. The
+triangle is clipped against the receiver hemisphere before integrating its
+spherical edges. Transforms, unequal scale and emitter sidedness are included.
+Textured/cutout emitters stay in a separate, fully traced stochastic term. PBR
+and experimental transport retain their existing traced evaluation.
+
+**Analytic diffuse + ratio shadows** is selectable independently of RR. With the
+visibility toggles off it uses all shadow checks and the paired RGB ratio
+`U * sum(F*V) / sum(F)`. The learned sums are checked observations weighted by
+`1/p`, and use identical samples/PDFs in both terms. The implementation stores
+blocked energy and total energy and obtains visible energy by subtraction; this
+keeps fully visible ratios exactly one despite floating-point addition order.
+The previous-frame world-cell snapshot supplies warm ratios. Cold cells use a
+current one-observation ratio until sufficient past observations exist. This is
+a finite-sample approximation, with additional approximation from spatial reuse
+and one-frame latency. Only shadow modulation is stochastic; U is evaluated at
+the current shading point. No LTC fit for general BRDFs is claimed.
+
+**Ratio visibility RR** instead uses the analytic control variate
+`U*r + R/p * F*(V-r)`. Its ratio r is frozen independently of the current draw.
+For the supported diffuse integral, the residual correction preserves the physical
+expectation even if the spatial ratio prediction is imperfect. Signed observations
+must remain signed. **Visibility RR** with analytic mesh lighting uses the same
+formula with r=1 and needs no learning table. **Direct visibility ratio** omits
+that correction and uses the ratio approximation above. Ratio modes override the
+mesh sampler with paired area-light samples so the learned numerator and
+denominator represent the same complete eligible-light integral.
+
+Ratio RR now uses ordinary shadow-tested `F*V` while its predictor is cold or
+when the check probability is 1. Previously a cold ratio of 1 produced `U-F`
+even for a fully blocked connection. Although this cancels in expectation,
+Keep first could freeze positive and negative startup residuals indefinitely;
+clamping the final displayed color left apparent light in dark regions. Small
+world cells made this more persistent by limiting opportunities to warm the
+predictor. A renderer regression reproduces the nonzero blocked result before
+the fix and verifies exact zero afterward with Keep first at both p=1 and cold
+p=0.25. The full-check branch still trains ratio statistics but skips the
+all-emitter analytic integral. Analytic lighting with direct ratio scaling
+retains its separate approximation; warm corrected RR at p<1 keeps signed
+residuals.
+
+The optional learning table has 32,768 tagged surface cells at 64 bytes each
+(2 MiB), with RGB energy sums and an immutable frame snapshot. Hash collisions
+remain cold rather than merging unrelated cells. It is owned by the scene/frame
+pipeline, reset on history invalidation, and released when no learning mode is
+active. The initial toggle failure was a missing `COPY_DST` flag on the buffer
+cleared at frame boundaries; the usage is corrected and GPU errors now preserve
+the original validation diagnosis instead of a cascading invalid-command echo.
+
+GPU regressions compare analytic triangle integrals against independent area
+quadrature for horizon crossing, winding, degeneracy and distance. Renderer tests
+check constant clear-region radiance across random observations, transformed
+emitters, learned colored shadows, signed corrections, optional resource release,
+and primary/rescue shader bindings. The earlier roulette timing tables measure
+the stochastic unoccluded estimator, not this newly analytic baseline; they do
+not establish the performance of the analytic variants. Evaluating every eligible
+emitting triangle per shading point is an explicit current cost.
+
+## Settings and pipeline compilation
+
+`tests/pipelineInvalidation.spec.ts` counts native pipeline-creation calls in a
+real 8×8 renderer fixture with primary and secondary-plane cache passes. Editing
+sun intensity, visibility probability, ratio cell size/warmup, environment
+intensity, normals mode, ordinary bounce count and exposure creates zero compute
+or render pipelines. Doubling sun intensity also doubles captured linear radiance.
+Changing Ratio RR to Assume-visible RR creates only the main lighting kernel;
+returning to Ratio RR creates none. These are dependency/reuse checks, not timing
+measurements or a guarantee that every structural setting affects only one pass.
+
+Each compute entry point links only its transitive WGSL declarations and used
+bindings. Dynamic buffer layout entries remain even when unused, because pass
+dispatchers still provide their offsets. Regression coverage reproduces that
+contract, concurrent compile deduplication, fresh resource bindings and bounded
+variant retention. Browser/driver caching already made some revisits quick;
+the application now explicitly retains compiled pipeline objects as well.

@@ -13,6 +13,8 @@ import {
   BloomEstimator,
   reconstructionParameters,
   SkyboxType,
+  MeshLightSampling,
+  VisibilityMode,
   BlitView,
   SampleRetention,
   ShadingModel,
@@ -217,10 +219,10 @@ export default function UI(props: { actions: UIActions }) {
     title: string,
     children: JSX.Element,
     open = false,
-    keys: string[] = []
-  ) => (
-    <details open={open}>
-      <summary>{title}</summary>
+    keys: string[] = [],
+    collapsible = true
+  ) => {
+    const body = (
       <div class="group-body">
         {children}
         <Show when={keys.length}>
@@ -241,8 +243,19 @@ export default function UI(props: { actions: UIActions }) {
           </button>
         </Show>
       </div>
-    </details>
-  );
+    );
+    return collapsible ? (
+      <details open={open}>
+        <summary>{title}</summary>
+        {body}
+      </details>
+    ) : (
+      <section class="settings-subsection" aria-label={title}>
+        <h4>{title}</h4>
+        {body}
+      </section>
+    );
+  };
   return (
     <aside class="settings-panel" aria-label="Renderer settings">
       <header>
@@ -389,6 +402,15 @@ export default function UI(props: { actions: UIActions }) {
                 </Show>
               </>,
               true
+            )}
+            {group(
+              'Surface shading',
+              <>
+                {select('Shading model', 'shadingModel', ShadingModel)}
+                {select('Surface normals', 'normalsType', NormalsType)}
+              </>,
+              false,
+              ['shadingModel', 'normalsType']
             )}
             {group(
               'Environment and lighting',
@@ -649,6 +671,130 @@ export default function UI(props: { actions: UIActions }) {
               false,
               ['camera.speed', 'camera.runSpeed', 'camera.sensitivity']
             )}
+            {group(
+              'Stochastic bloom',
+              <>
+                {check('Enable bloom', 'bloom.enabled')}
+                <Show when={store.bloom.enabled}>
+                  {select('Bloom estimator', 'bloom.estimator', BloomEstimator)}
+                  {number('Bloom strength', 'bloom.strength', 0, 5)}
+                  {number('Diffraction scale (pixels)', 'bloom.radius', 1, 256)}
+                  {number('HDR threshold', 'bloom.threshold', 0, 10000)}
+                  {number(
+                    'Bloom candidates per pixel',
+                    'bloom.samples',
+                    1,
+                    64,
+                    1
+                  )}
+                  {number(
+                    'Bloom history frames',
+                    'bloom.historyFrames',
+                    1,
+                    256,
+                    1
+                  )}
+                  <Show
+                    when={store.bloom.estimator === BloomEstimator.ReservoirPSF}
+                  >
+                    {check('Spatial reservoir reuse', 'bloom.spatialReuse')}
+                    {check('Temporal reservoir reuse', 'bloom.temporalReuse')}
+                    <Show when={store.bloom.temporalReuse}>
+                      {number(
+                        'Reservoir history frames',
+                        'bloom.reservoirHistoryFrames',
+                        1,
+                        32,
+                        1
+                      )}
+                    </Show>
+                  </Show>
+                  <Show
+                    when={store.bloom.estimator === BloomEstimator.AperturePair}
+                  >
+                    {check(
+                      'Reduce aperture-pair variance',
+                      'bloom.apertureVarianceReduction'
+                    )}
+                  </Show>
+                  <p class="hint">
+                    Diffraction uses the camera aperture texture before exposure
+                    and tone mapping. Variance reduction stabilizes aperture
+                    pairs; disable it to inspect the raw signed estimator.
+                    Reservoirs reproject with camera movement and refresh source
+                    colors each frame.
+                  </p>
+                </Show>
+              </>,
+              false,
+              ['bloom']
+            )}
+            {group(
+              'Motion blur',
+              <>
+                {check('Enable motion blur', 'motionBlur.enabled')}
+                <Show when={store.motionBlur.enabled}>
+                  {check('Sample true motion blur', 'motionBlur.sampleTrue')}
+                  <Show when={store.motionBlur.sampleTrue}>
+                    {number(
+                      'True shutter samples',
+                      'motionBlur.trueSamples',
+                      1,
+                      16,
+                      1
+                    )}
+                    {number(
+                      'Control variate strength',
+                      'motionBlur.controlVariate',
+                      0,
+                      1
+                    )}
+                  </Show>
+                  {number(
+                    'Shutter frame rate (fps)',
+                    'motionBlur.frameRate',
+                    1,
+                    240
+                  )}
+                  {number(
+                    'Shutter angle (°)',
+                    'motionBlur.shutterAngle',
+                    0,
+                    360
+                  )}
+                  {number(
+                    'Maximum blur radius (pixels)',
+                    'motionBlur.maxRadius',
+                    0,
+                    256
+                  )}
+                  {number(
+                    'Control variate taps',
+                    'motionBlur.samples',
+                    2,
+                    64,
+                    1
+                  )}
+                  {number(
+                    'Depth rejection threshold',
+                    'motionBlur.depthThreshold',
+                    0,
+                    1
+                  )}
+                  <p class="hint">
+                    Samples actual animated geometry, visibility, lighting and
+                    camera poses over the shutter. Motion-vector blur reduces
+                    variance; its radius, taps and depth rejection change the
+                    approximation only. Strength 0 gives ordinary shutter
+                    sampling. Disable true sampling for an approximate preview.
+                    A 180° shutter at 60 fps spans 1/120 second. More true
+                    samples cost additional path traces and animation updates.
+                  </p>
+                </Show>
+              </>,
+              false,
+              ['motionBlur']
+            )}
           </section>
           <section
             id="panel-Render"
@@ -657,9 +803,17 @@ export default function UI(props: { actions: UIActions }) {
             hidden={tab() !== 'Render'}
           >
             {group(
-              'Quality and sampling',
+              'Quality',
               <>
                 {number('Resolution scale', 'resolutionScale', 0.1, 2, 0.05)}
+                {number('Pixel jitter', 'camera.jitterStrength', 0, 1, 0.1)}
+              </>,
+              false,
+              ['resolutionScale', 'camera.jitterStrength']
+            )}
+            {group(
+              'Sampling',
+              <>
                 {number(
                   'Pixel rendering probability',
                   'pixelRenderProbability',
@@ -670,9 +824,120 @@ export default function UI(props: { actions: UIActions }) {
                   Skipped pixels retain reprojected samples. 0 runs reprojection
                   only; 1 samples every pixel.
                 </p>
-                {number('Pixel jitter', 'camera.jitterStrength', 0, 1, 0.1)}
-                {select('Shading model', 'shadingModel', ShadingModel)}
-                {select('Surface normals', 'normalsType', NormalsType)}
+                {select('Mesh light sampling', 'meshLightSampling', {
+                  'Area only': MeshLightSampling.Area,
+                  'Area + BRDF mixture': MeshLightSampling.AreaBRDFMixture,
+                  'Analytic diffuse + ratio shadows':
+                    MeshLightSampling.AnalyticDiffuse,
+                })}
+                <Show when={store.transport.method !== TransportMethod.Off}>
+                  <p>Sample transport uses area-light sampling.</p>
+                </Show>
+                <fieldset disabled={usesTransportHistory(store)}>
+                  <For
+                    each={
+                      [
+                        [
+                          'Visibility RR (experimental)',
+                          VisibilityMode.AssumeVisible,
+                        ],
+                        [
+                          'Ratio visibility RR (experimental)',
+                          VisibilityMode.RatioRR,
+                        ],
+                        [
+                          'Direct visibility ratio (approximate)',
+                          VisibilityMode.RatioScale,
+                        ],
+                      ] as const
+                    }
+                  >
+                    {([label, mode]) =>
+                      field(
+                        label,
+                        <input
+                          type="checkbox"
+                          checked={store.sampling.visibilityMode === mode}
+                          onChange={(e) =>
+                            change({
+                              sampling: {
+                                visibilityMode: e.currentTarget.checked
+                                  ? mode
+                                  : VisibilityMode.Off,
+                              },
+                            })
+                          }
+                        />
+                      )
+                    }
+                  </For>
+                  <Show
+                    when={store.sampling.visibilityMode !== VisibilityMode.Off}
+                  >
+                    {number(
+                      'Visibility check probability',
+                      'sampling.visibilityCheckProbability',
+                      0.01,
+                      1,
+                      0.01
+                    )}
+                  </Show>
+                  <Show
+                    when={
+                      store.sampling.visibilityMode >= VisibilityMode.RatioRR ||
+                      (store.meshLightSampling ===
+                        MeshLightSampling.AnalyticDiffuse &&
+                        store.sampling.visibilityMode === VisibilityMode.Off)
+                    }
+                  >
+                    {number(
+                      'Ratio cell size (world units)',
+                      'sampling.visibilityCellSize',
+                      0.001,
+                      1000
+                    )}
+                    {number(
+                      'Ratio warm-up checks',
+                      'sampling.visibilityWarmup',
+                      1,
+                      64,
+                      1
+                    )}
+                    <p class="hint">
+                      Paired visibility samples learn RGB shadowed / unoccluded
+                      energy. Ratio RR uses full traced lighting while cold or
+                      at check probability 1. Otherwise it uses analytic
+                      triangle lighting and the previous frame's ratio. Analytic
+                      cost grows with emitting triangle count.
+                    </p>
+                  </Show>
+                </fieldset>
+                <p class="hint">
+                  Assume-visible RR skips some mesh-light shadow checks and adds
+                  signed error corrections. Ratio modes use paired area-light
+                  samples, overriding the mesh sampler. Choose one visibility
+                  mode. Direct ratio scaling uses analytic lighting and is a
+                  finite-sample approximation; ratio RR keeps the residual
+                  correction.
+                </p>
+                <Show when={usesTransportHistory(store)}>
+                  <p class="hint">
+                    Visibility RR is inactive during sample transport.
+                  </p>
+                </Show>
+                <Show
+                  when={
+                    store.shadingModel !== ShadingModel.Diffuse &&
+                    (store.sampling.visibilityMode >= VisibilityMode.RatioRR ||
+                      store.meshLightSampling ===
+                        MeshLightSampling.AnalyticDiffuse)
+                  }
+                >
+                  <p class="hint">
+                    Analytic diffuse lighting and ratio modes are inactive for
+                    PBR shading. Full traced lighting is used.
+                  </p>
+                </Show>
                 {select('Sampling pattern', 'sampling.method', SamplingMethod)}
                 <details>
                   <summary>Sampling sources and licenses</summary>
@@ -717,12 +982,13 @@ export default function UI(props: { actions: UIActions }) {
               </>,
               false,
               [
-                'resolutionScale',
                 'pixelRenderProbability',
-                'camera.jitterStrength',
-                'shadingModel',
-                'normalsType',
                 'sampling.method',
+                'meshLightSampling',
+                'sampling.visibilityMode',
+                'sampling.visibilityCheckProbability',
+                'sampling.visibilityCellSize',
+                'sampling.visibilityWarmup',
               ]
             )}
             {group(
@@ -900,130 +1166,6 @@ export default function UI(props: { actions: UIActions }) {
               </>,
               false,
               ['reconstruction', 'reconstructionOptions']
-            )}
-            {group(
-              'Stochastic bloom',
-              <>
-                {check('Enable bloom', 'bloom.enabled')}
-                <Show when={store.bloom.enabled}>
-                  {select('Bloom estimator', 'bloom.estimator', BloomEstimator)}
-                  {number('Bloom strength', 'bloom.strength', 0, 5)}
-                  {number('Diffraction scale (pixels)', 'bloom.radius', 1, 256)}
-                  {number('HDR threshold', 'bloom.threshold', 0, 10000)}
-                  {number(
-                    'Bloom candidates per pixel',
-                    'bloom.samples',
-                    1,
-                    64,
-                    1
-                  )}
-                  {number(
-                    'Bloom history frames',
-                    'bloom.historyFrames',
-                    1,
-                    256,
-                    1
-                  )}
-                  <Show
-                    when={store.bloom.estimator === BloomEstimator.ReservoirPSF}
-                  >
-                    {check('Spatial reservoir reuse', 'bloom.spatialReuse')}
-                    {check('Temporal reservoir reuse', 'bloom.temporalReuse')}
-                    <Show when={store.bloom.temporalReuse}>
-                      {number(
-                        'Reservoir history frames',
-                        'bloom.reservoirHistoryFrames',
-                        1,
-                        32,
-                        1
-                      )}
-                    </Show>
-                  </Show>
-                  <Show
-                    when={store.bloom.estimator === BloomEstimator.AperturePair}
-                  >
-                    {check(
-                      'Reduce aperture-pair variance',
-                      'bloom.apertureVarianceReduction'
-                    )}
-                  </Show>
-                  <p class="hint">
-                    Diffraction uses the camera aperture texture before exposure
-                    and tone mapping. Variance reduction stabilizes aperture
-                    pairs; disable it to inspect the raw signed estimator.
-                    Reservoirs reproject with camera movement and refresh source
-                    colors each frame.
-                  </p>
-                </Show>
-              </>,
-              false,
-              ['bloom']
-            )}
-            {group(
-              'Motion blur',
-              <>
-                {check('Enable motion blur', 'motionBlur.enabled')}
-                <Show when={store.motionBlur.enabled}>
-                  {check('Sample true motion blur', 'motionBlur.sampleTrue')}
-                  <Show when={store.motionBlur.sampleTrue}>
-                    {number(
-                      'True shutter samples',
-                      'motionBlur.trueSamples',
-                      1,
-                      16,
-                      1
-                    )}
-                    {number(
-                      'Control variate strength',
-                      'motionBlur.controlVariate',
-                      0,
-                      1
-                    )}
-                  </Show>
-                  {number(
-                    'Shutter frame rate (fps)',
-                    'motionBlur.frameRate',
-                    1,
-                    240
-                  )}
-                  {number(
-                    'Shutter angle (°)',
-                    'motionBlur.shutterAngle',
-                    0,
-                    360
-                  )}
-                  {number(
-                    'Maximum blur radius (pixels)',
-                    'motionBlur.maxRadius',
-                    0,
-                    256
-                  )}
-                  {number(
-                    'Control variate taps',
-                    'motionBlur.samples',
-                    2,
-                    64,
-                    1
-                  )}
-                  {number(
-                    'Depth rejection threshold',
-                    'motionBlur.depthThreshold',
-                    0,
-                    1
-                  )}
-                  <p class="hint">
-                    Samples actual animated geometry, visibility, lighting and
-                    camera poses over the shutter. Motion-vector blur reduces
-                    variance; its radius, taps and depth rejection change the
-                    approximation only. Strength 0 gives ordinary shutter
-                    sampling. Disable true sampling for an approximate preview.
-                    A 180° shutter at 60 fps spans 1/120 second. More true
-                    samples cost additional path traces and animation updates.
-                  </p>
-                </Show>
-              </>,
-              false,
-              ['motionBlur']
             )}
             {group(
               'Display',
@@ -1373,7 +1515,8 @@ export default function UI(props: { actions: UIActions }) {
                     'gBuffer.policy',
                     'multiview.reprojectionCapacityScale',
                     'multiview.linearRange',
-                  ]
+                  ],
+                  false
                 )}
                 {check('Reproject retained samples', 'reprojection.enabled')}
                 <fieldset

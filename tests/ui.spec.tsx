@@ -19,6 +19,8 @@ import {
   TransportMethod,
   TransportCorrectness,
   SamplingMethod,
+  MeshLightSampling,
+  VisibilityMode,
 } from '../src/store';
 it('applies multiview drafts without resetting sampling and fits a narrow panel', () => {
   const state = createTestState(),
@@ -182,6 +184,71 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
   };
   try {
     expect(tab('Scene').getAttribute('aria-selected')).toBe('true');
+    tab('Render').click();
+    disclosure('Sampling').open = true;
+    const meshLight = host.querySelector<HTMLSelectElement>(
+      'select[aria-label="Mesh light sampling"]'
+    )!;
+    meshLight.value = String(MeshLightSampling.AreaBRDFMixture);
+    appState.setRuntime('counter', 10);
+    meshLight.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.meshLightSampling).toBe(
+      MeshLightSampling.AreaBRDFMixture
+    );
+    expect(appState.runtime.counter).toBe(0);
+    [...host.querySelectorAll('button')]
+      .find((e) => e.textContent === 'Reset sampling')!
+      .click();
+    expect(appState.store.meshLightSampling).toBe(
+      defaultSettings.meshLightSampling
+    );
+    for (const [label, panel] of [
+      ['Mesh light sampling', 'Render'],
+      ['Sampling pattern', 'Render'],
+      ['Shading model', 'Scene'],
+      ['Surface normals', 'Scene'],
+    ])
+      expect(
+        host
+          .querySelector(`select[aria-label="${label}"]`)!
+          .closest('[role="tabpanel"]')!.id
+      ).toBe('panel-' + panel);
+    expect(disclosure('Quality').closest('[role="tabpanel"]')!.id).toBe(
+      'panel-Render'
+    );
+    expect(
+      disclosure('Stochastic bloom').closest('[role="tabpanel"]')!.id
+    ).toBe('panel-Camera');
+    expect(disclosure('Motion blur').closest('[role="tabpanel"]')!.id).toBe(
+      'panel-Camera'
+    );
+    const retention = host.querySelector(
+      'section[aria-label="Viewport observations and sample retention"]'
+    )!;
+    expect(retention).toBeTruthy();
+    expect(retention.querySelector('summary')).toBeNull();
+    expect(retention.closest('details')).toBe(disclosure('Reprojection'));
+    input('Visibility RR (experimental)').click();
+    expect(appState.store.sampling.visibilityMode).toBe(
+      VisibilityMode.AssumeVisible
+    );
+    edit('Visibility check probability', '0.5');
+    expect(appState.store.sampling.visibilityCheckProbability).toBe(0.5);
+    input('Ratio visibility RR (experimental)').click();
+    expect(appState.store.sampling.visibilityMode).toBe(VisibilityMode.RatioRR);
+    expect(input('Visibility RR (experimental)').checked).toBe(false);
+    edit('Ratio cell size (world units)', '0.2');
+    input('Direct visibility ratio (approximate)').click();
+    expect(appState.store.sampling.visibilityMode).toBe(
+      VisibilityMode.RatioScale
+    );
+    expect(input('Ratio visibility RR (experimental)').checked).toBe(false);
+    input('Direct visibility ratio (approximate)').click();
+    expect(appState.store.sampling.visibilityMode).toBe(VisibilityMode.Off);
+    expect(
+      host.querySelector('input[aria-label="Visibility check probability"]')
+    ).toBeNull();
+    tab('Scene').click();
     expect(disclosure('Help').open).toBe(false);
     tab('Scene').dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })

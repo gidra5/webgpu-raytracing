@@ -268,6 +268,9 @@ describeIf('GPU texture binding builder', () => {
       const [next, groups] = pipeline();
       expect(next).not.toBe(first);
       expect(sync).not.toHaveBeenCalled();
+      setValue(1);
+      await pipeline.prepare();
+      expect(pipeline()[0]).toBe(first);
       const encoder = device.createCommandEncoder();
       gpu.computePass(encoder, {}, (pass) => {
         pass.setPipeline(next);
@@ -282,6 +285,110 @@ describeIf('GPU texture binding builder', () => {
     } finally {
       sync.mockRestore();
       dispose();
+    }
+  });
+
+  it('isolates entry-point dependencies and deduplicates concurrent compilation', async () => {
+    const output = createStorageBuffer(4, 'Linked cache result');
+    const unused = createStorageBuffer(4, 'Unused lighting binding');
+    resources.push(output, unused);
+    let lighting = 3;
+    const shader = (x: PipelineBuilder) => `
+      ${x.bindVarBuffer('storage', 'cacheResult:array<u32>', output)}
+      ${x.bindVarBuffer('storage', 'lightingResult:array<u32>', unused)}
+      fn lightingOnly()->u32{return ${lighting}u;}
+      @compute @workgroup_size(1) fn cacheOnly(){cacheResult[0]=17u;}
+      @compute @workgroup_size(1) fn shadeOnly(){lightingResult[0]=lightingOnly();}
+    `;
+    const native = vi.spyOn(device, 'createComputePipelineAsync');
+    try {
+      const [first, concurrent] = await Promise.all([
+        gpu.computePipelineAsync({ shader, entryPoint: 'cacheOnly' }),
+        gpu.computePipelineAsync({ shader, entryPoint: 'cacheOnly' }),
+      ]);
+      expect(concurrent.pipeline).toBe(first.pipeline);
+      expect(native).toHaveBeenCalledTimes(1);
+      const shade = await gpu.computePipelineAsync({
+        shader,
+        entryPoint: 'shadeOnly',
+      });
+      lighting = 9;
+      const cache = await gpu.computePipelineAsync({
+        shader,
+        entryPoint: 'cacheOnly',
+      });
+      expect(cache.pipeline).toBe(first.pipeline);
+      const changed = await gpu.computePipelineAsync({
+        shader,
+        entryPoint: 'shadeOnly',
+      });
+      expect(changed.pipeline).not.toBe(shade.pipeline);
+      lighting = 3;
+      expect(
+        (await gpu.computePipelineAsync({ shader, entryPoint: 'shadeOnly' }))
+          .pipeline
+      ).toBe(shade.pipeline);
+      expect(native).toHaveBeenCalledTimes(3);
+      // Pruning also removes unused bindings from both the layout and group.
+      const encoder = device.createCommandEncoder();
+      gpu.computePass(encoder, {}, (pass) => {
+        pass.setPipeline(cache.pipeline);
+        cache.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+        pass.dispatchWorkgroups(1);
+      });
+      device.queue.submit([encoder.finish()]);
+      await device.queue.onSubmittedWorkDone();
+    } finally {
+      native.mockRestore();
+    }
+  });
+
+  it('preserves unused dynamic bindings required by the dispatcher', async () => {
+    const frame = gpu.createUniformBuffer(256, 'Unused dynamic frame');
+    const output = createStorageBuffer(4, 'Dynamic layout output');
+    resources.push(frame, output);
+    const job = await gpu.computePipelineAsync({
+      shader: (x) => `
+        ${x.bindVarBuffer('storage', 'dynamicResult:array<u32>', output)}
+        ${x.bindGroup()}
+        ${x.bindVarBuffer('uniform', 'unusedFrame:vec4f', frame, { size: 16, dynamic: true })}
+        @compute @workgroup_size(1) fn main(){dynamicResult[0]=8u;}
+      `,
+    });
+    const encoder = device.createCommandEncoder();
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(job.pipeline);
+      pass.setBindGroup(0, job.bindGroups[0]);
+      pass.setBindGroup(1, job.bindGroups[1], [0]);
+      pass.dispatchWorkgroups(1);
+    });
+    device.queue.submit([encoder.finish()]);
+    await device.queue.onSubmittedWorkDone();
+  });
+
+  it('reuses render variants while keeping target and multisample state distinct', () => {
+    const shader = {
+      vertexShader: () =>
+        `@vertex fn main()->@builtin(position) vec4f{return vec4f(0,0,0,1);}`,
+      fragmentShader: () =>
+        `@fragment fn main()->@location(0) vec4f{return vec4f(1);}`,
+    };
+    const native = vi.spyOn(device, 'createRenderPipeline');
+    try {
+      const first = gpu.renderPipeline(shader);
+      const masked = gpu.renderPipeline({
+        ...shader,
+        fragmentPresentationFormatTarget: { writeMask: 0 },
+      });
+      const msaa = gpu.renderPipeline({ ...shader, multisample: { count: 4 } });
+      expect(masked.pipeline).not.toBe(first.pipeline);
+      expect(msaa.pipeline).not.toBe(first.pipeline);
+      const reused = gpu.renderPipeline(shader);
+      expect(reused.pipeline).toBe(first.pipeline);
+      expect(reused.bindGroups[0]).not.toBe(first.bindGroups[0]);
+      expect(native).toHaveBeenCalledTimes(3);
+    } finally {
+      native.mockRestore();
     }
   });
 

@@ -32,7 +32,7 @@ it('edits enum estimators and shares the camera texture control with bloom witho
       .find((e) => e.querySelector('span')?.textContent === label)
       ?.querySelector<HTMLInputElement>('input');
   try {
-    host.querySelector<HTMLButtonElement>('#tab-Render')!.click();
+    host.querySelector<HTMLButtonElement>('#tab-Camera')!.click();
     const revision = appState.runtime.historyRevision;
     input('Enable bloom')!.checked = true;
     input('Enable bloom')!.dispatchEvent(

@@ -307,6 +307,17 @@ export enum SkyboxType {
   Plain,
   Exr,
 }
+export enum MeshLightSampling {
+  Area,
+  AreaBRDFMixture,
+  AnalyticDiffuse,
+}
+export enum VisibilityMode {
+  Off,
+  AssumeVisible,
+  RatioRR,
+  RatioScale,
+}
 export enum SampleRetention {
   ReplaceOldest,
   UniformReservoir,
@@ -377,8 +388,16 @@ export const defaultSettings = {
     historyFrames: 32,
   },
   multiview: defaultMultiviewSettings(),
-  sampling: { method: SamplingMethod.FAST, giBlueNoiseBase: false },
+  sampling: {
+    method: SamplingMethod.FAST,
+    giBlueNoiseBase: false,
+    visibilityMode: VisibilityMode.Off,
+    visibilityCheckProbability: 0.25,
+    visibilityCellSize: 0.1,
+    visibilityWarmup: 4,
+  },
   shadingModel: ShadingModel.Diffuse,
+  meshLightSampling: MeshLightSampling.AreaBRDFMixture,
   randomSeed: 0,
   exposure: 1,
   normalsType: NormalsType.Interpolated,
@@ -633,6 +652,9 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'gi.bouncesDepth': [1, 16, true],
   'gi.samplesPerBounce': [1, 16, true],
   randomSeed: [0, 0xffffffff, true],
+  'sampling.visibilityCheckProbability': [0.01, 1],
+  'sampling.visibilityCellSize': [0.001, 1000],
+  'sampling.visibilityWarmup': [1, 64, true],
   'camera.fov': [Math.PI / 180, Math.PI * 0.99],
   'camera.near': [0.0001, 1000],
   'camera.far': [0.001, 1e7],
@@ -753,6 +775,14 @@ export function normalizeSettings(
     throw new Error('Invalid sampling method');
   if (typeof next.sampling.giBlueNoiseBase !== 'boolean')
     throw new Error('Invalid GI tile source');
+  if (
+    !Object.values(VisibilityMode).includes(next.sampling.visibilityMode) ||
+    typeof next.sampling.visibilityMode !== 'number' ||
+    typeof next.sampling.visibilityCheckProbability !== 'number' ||
+    typeof next.sampling.visibilityCellSize !== 'number' ||
+    typeof next.sampling.visibilityWarmup !== 'number'
+  )
+    throw new Error('Invalid visibility RR setting');
   for (const p of reconstructionParameters)
     if (
       typeof next.reconstructionOptions[p.key] !==
@@ -775,6 +805,7 @@ export function normalizeSettings(
     reconstruction: ReconstructionFilter,
     skybox: SkyboxType,
     shadingModel: ShadingModel,
+    meshLightSampling: MeshLightSampling,
     blitView: BlitView,
   }))
     if (!Object.values(values).includes(next[key]))

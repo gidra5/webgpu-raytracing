@@ -76,7 +76,12 @@ import { loadSkybox } from './scene/environment';
 import { createSceneUploader } from './scene/upload';
 import { uploadTextures } from './scene/textures';
 import { materialModule } from './shaders/materials';
-import lightingWGSL from './shaders/lighting';
+import lightingWGSL, {
+  visibilityOptions,
+  effectiveMeshSampling,
+} from './shaders/lighting';
+import { createVisibilityCache } from './visibilityCache';
+import { createLightingParameters } from './lightingParameters';
 import type { SceneAsset } from './scene/gltf';
 import intervals from './shaders/intervals';
 import rayIntersect from './shaders/rayIntersect';
@@ -335,6 +340,8 @@ function createFramePipeline(
     viewInvMatrix,
   } = state;
   const sampling = createSamplingResources(gpu, state);
+  const lightingParameters = createLightingParameters(gpu, store);
+  const visibilityCache = createVisibilityCache(gpu, store, true);
   const aperture = createAperture(gpu, store, state.resetCounter);
   let frameTiles:
     | (() => {
@@ -956,6 +963,7 @@ function createFramePipeline(
       ${tonemapping}
       ${utils}
       ${constants}
+      ${lightingParameters.bindings(x)}
 
       ${x.bindStorageTexture('imageTexture', 'read-only', imageTextureArray(), true)}
       ${x.bindStorageTexture('prevImageTexture', 'read-only', prevImageTextureArray(), true)}
@@ -991,7 +999,6 @@ function createFramePipeline(
 
       const viewport = vec2u(${runtime.view[0]}, ${runtime.view[1]});
       const viewportf = vec2f(viewport);
-      const exposure = ${store.exposure};
 
       fn imageColor(color: vec3f) -> vec3f {
         let tonemapped = tonemap(max(color,vec3f(0)));
@@ -999,6 +1006,7 @@ function createFramePipeline(
       }
 
       fn getColor(idx: u32, pos: vec2f) -> vec3f {
+        let exposure = lightingParameters.shading.w;
         let upos = vec2u(pos);
         let clampedLayer = clamp(${store.depthLayer}, 0, max(${store.gBuffer.layers} - 1, 0));
         var layer = u32(clampedLayer);
@@ -1072,7 +1080,7 @@ function createFramePipeline(
           let u=(dot(dp,f.e1)*bb-dot(dp,f.e2)*ab)/denominator;
           let v=(dot(dp,f.e2)*aa-dot(dp,f.e1)*ab)/denominator;
           var n=f.plane.xyz;
-          if ${store.normalsType}==1 {n=normals[f.points[0].normal]*(1-u-v)+normals[f.points[1].normal]*u+normals[f.points[2].normal]*v;}
+          if u32(lightingParameters.shading.y)==1 {n=normals[f.points[0].normal]*(1-u-v)+normals[f.points[1].normal]*u+normals[f.points[2].normal]*v;}
           return normalize(transpose(mat3x3f(m.inverseWorld[0].xyz,m.inverseWorld[1].xyz,m.inverseWorld[2].xyz))*n)*0.5+0.5;
         } else if ${store.blitView == BlitView.HistorySamples} {
           let count=textureLoad(imageTexture,upos,layer).w;
@@ -1172,14 +1180,14 @@ function createFramePipeline(
         let base=vec2i(floor(position));let fraction=fract(position);
         let a=mix(backgroundTexel(base),backgroundTexel(base+vec2i(1,0)),fraction.x);
         let b=mix(backgroundTexel(base+vec2i(0,1)),backgroundTexel(base+vec2i(1,1)),fraction.x);
-        return mix(a,b,fraction.y)*${store.environmentIntensity};
+        return mix(a,b,fraction.y)*lightingParameters.shading.x;
       }
 
 
       // Function to sample the skybox
       fn sampleSkyboxTexture(uv: vec2f) -> vec3f {
         let color = textureSampleLevel(skyboxTexture, textureSampler, uv, 0);
-        return color.xyz * ${store.environmentIntensity};
+        return color.xyz * lightingParameters.shading.x;
       }
 
       // Function to sample the skybox
@@ -1238,7 +1246,7 @@ function createFramePipeline(
     fn sampleSkyboxBackground(dir:vec3f)->vec3f { return sampleSkybox(dir); }
     // Function to sample the skybox
     fn sampleSkybox(dir: vec3f) -> vec3f {
-      return vec3f(${store.skybox === SkyboxType.None ? 0 : 0.2 * store.environmentIntensity});
+      return vec3f(${store.skybox === SkyboxType.None ? '0.' : '0.2*lightingParameters.shading.x'});
     }
   `;
   };
@@ -1399,6 +1407,8 @@ function createFramePipeline(
     ${sceneGPU.materialTextures.map((texture, i) => x.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
     ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
     ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
+    ${visibilityCache.bindings(x)}
+    ${lightingParameters.bindings(x)}
     ${usesLegacyGI(store) ? x.bindVarBuffer('uniform', 'giParameters:GIParameters', giParametersBuffer) : ''}
     struct FrameParameters {counter:u32,motion:u32,offset:vec2u,paused:u32,retainedOnly:u32,sampleOffset:u32,renderProbability:f32,inheritNeighbors:u32}
     ${x.bindGroup()}
@@ -1414,12 +1424,12 @@ function createFramePipeline(
     ${bvh(sceneGPU.tlasOffset, sceneGPU.meshStackDepth, sceneGPU.instanceStackDepth)}
     ${rayIntersect}
     ${scene()}
-    ${face(store)}
+    ${face(store, true)}
     ${materialModule(sceneGPU.materialTextures.length, true)}
-    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true)}
+    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true, effectiveMeshSampling(store), ...visibilityOptions(store, true))}
     ${raygen(store, true, true)}
     ${reproject(store)}
-    ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
+    ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox(), true)}
     ${utils}
     ${!usesTransportHistory(store) ? sampleResolve(store, secondaryEnabled(), geometryMaps.active()) : transportResolve(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox())}
     ${usesLegacyGI(store) ? giAccumulation(store) : ''}
@@ -1565,6 +1575,8 @@ function createFramePipeline(
       ${sceneGPU.materialTextures.map((texture, i) => x.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
       ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
       ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
+      ${visibilityCache.bindings(x)}
+      ${lightingParameters.bindings(x)}
       `,
         traversal: bvh(
           sceneGPU.tlasOffset,
@@ -1575,6 +1587,7 @@ function createFramePipeline(
         skybox: skyboxModule(x),
         aperture: aperture.sampling(x),
         environment: store.skybox === SkyboxType.Exr && !!skybox(),
+        runtimeParameters: true,
       }
     );
   }
@@ -1602,6 +1615,8 @@ function createFramePipeline(
     ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
     ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
     ${x.bindVarBuffer('uniform', 'seed:u32', seedUniformBuffer)}
+    ${visibilityCache.bindings(x)}
+    ${lightingParameters.bindings(x)}
     const viewport=vec2u(${runtime.view[0]},${runtime.view[1]});const viewportf=vec2f(viewport);const jitter=vec2f(0);
     var<private> counter:u32;var<private> layer:u32;
     ${skyboxModule(x)}
@@ -1611,9 +1626,9 @@ function createFramePipeline(
     ${bvh(sceneGPU.tlasOffset, sceneGPU.meshStackDepth, sceneGPU.instanceStackDepth)}
     ${rayIntersect}
     ${scene()}
-    ${face(store)}
+    ${face(store, true)}
     ${materialModule(sceneGPU.materialTextures.length, false)}
-    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, false)}
+    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, false, effectiveMeshSampling(store), ...visibilityOptions(store, true))}
     ${aperture.sampling(x)}
     ${raygen(store, false, true)}
     ${utils}
@@ -1653,7 +1668,7 @@ function createFramePipeline(
       ${x.bindStorageTexture('previousProbes', 'read-only', reconstructionData().probes[prevHistoryIndex()], true)}
       ${x.bindStorageTexture('currentProbes', 'write-only', reconstructionData().probes[historyIndex()], true)}
       ${reconstructionTypes}
-      ${pathtracing({ ...store, gi: { ...store.gi, enabled: false } }, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox()).replace('fn tracePath(', 'fn traceReconstructionPath(')}
+      ${pathtracing({ ...store, gi: { ...store.gi, enabled: false } }, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox(), true).replace('fn tracePath(', 'fn traceReconstructionPath(')}
       ${gradientShader(store.camera.circleOfConfusion > 0, store.reconstructionOptions)}
 
     `,
@@ -1675,7 +1690,7 @@ function createFramePipeline(
       ${x.bindStorageTexture('directSignal', 'write-only', reconstructionData().signals[0], true)}
       ${x.bindStorageTexture('indirectSignal', 'write-only', reconstructionData().signals[1], true)}
 
-      ${diffusePrepareShader(store, store.skybox === SkyboxType.Exr && !!skybox())}
+      ${diffusePrepareShader(store, store.skybox === SkyboxType.Exr && !!skybox(), true)}
     `,
           entryPoint: 'prepareDiffuse',
         },
@@ -2019,6 +2034,7 @@ function createFramePipeline(
     await environmentPromise;
     await sampling.ready();
     await aperture.ready();
+    await visibilityCache.prepare();
     if (disposed || !gpu.isCurrent) return;
     motionBlur.prepareTrace();
     await prepareTracingPipeline();
@@ -2059,6 +2075,11 @@ function createFramePipeline(
     const submittedHistory = currentGeometryData();
     const submittedIndex = historyIndex();
     let encoder = device.createCommandEncoder();
+    visibilityCache.begin(
+      encoder,
+      runtime.historyRevision,
+      sampling.clock.frame
+    );
     sparsePrimary()?.begin(encoder, submittedIndex, runtime.counter <= 1);
     const stageDiagnostics =
       import.meta.env.DEV &&
@@ -3028,9 +3049,16 @@ export async function createRenderer(
   const removeValidator = state.validateSettings((settings) =>
     validateFrameSize(gpu, surface, settings)
   );
-  gpu.device.addEventListener('uncapturederror', (event) =>
-    state.setRuntime('error', event.error.message)
-  );
+  gpu.device.addEventListener('uncapturederror', (event) => {
+    // Submission failures cascade from the first validation error. Preserve the
+    // useful resource/pipeline diagnosis instead of replacing it with that echo.
+    if (
+      state.runtime.error &&
+      event.error.message.includes('[Invalid CommandBuffer]')
+    )
+      return;
+    state.setRuntime('error', event.error.message);
+  });
   state.setRuntime({
     renderThread: typeof window === 'undefined' ? 'worker' : 'main',
     gpuDescription: [

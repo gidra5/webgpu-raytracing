@@ -27,6 +27,7 @@
     "benchmark:rescue": "node scripts/benchmark-rescue.mjs",
     "benchmark:cache-depth": "node scripts/benchmark-cache-depth.mjs",
     "benchmark:sampling": "node scripts/benchmark-sampling.mjs",
+    "benchmark:visibility": "node scripts/benchmark-visibility.mjs",
     "sampling:prepare": "node scripts/sampling-assets.mjs",
     "sampling:verify": "node scripts/sampling-assets.mjs --verify",
     "sampling:analyze": "tsx scripts/sampling-analyze.mjs",

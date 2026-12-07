@@ -12,7 +12,8 @@ export const diffuseTypes = /* wgsl */ `
  */
 export function diffusePrepareShader(
   settings: RendererSettings,
-  environment: boolean
+  environment: boolean,
+  runtime = false
 ) {
   const gi = usesLegacyGI(settings);
   return /* wgsl */ `
@@ -37,8 +38,8 @@ export function diffusePrepareShader(
     ${
       settings.skybox === SkyboxType.Plain
         ? `
-    let direction=normalize(vec3f(${settings.sunDirection.join(',')}));
-    if !sceneAnyHit(Ray(point,direction),f32max){value+=surface.base*max(0.0,dot(surface.normal,direction))*${settings.sunIntensity};}
+    let direction=normalize(${runtime ? 'lightingParameters.sun.xyz' : `vec3f(${settings.sunDirection.join(',')})`});
+    if !sceneAnyHit(Ray(point,direction),f32max){value+=surface.base*max(0.0,dot(surface.normal,direction))*${runtime ? 'lightingParameters.sun.w' : settings.sunIntensity};}
     `
         : ''
     }

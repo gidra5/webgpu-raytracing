@@ -49,6 +49,10 @@
 .settings-panel button {
   cursor: pointer;
 }
+.settings-subsection h4 {
+  margin: 10px 0 4px;
+  font-size: inherit;
+}
 .settings-panel button:hover {
   background: #474a50;
 }

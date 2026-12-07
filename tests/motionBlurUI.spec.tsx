@@ -3,7 +3,7 @@ import { render } from 'solid-js/web';
 import UI from '../src/UI';
 import { appState, defaultSettings } from '../src/store';
 
-it('edits and resets the Render motion blur section without clearing history', () => {
+it('edits and resets the Camera motion blur section without clearing history', () => {
   appState.setSettings(structuredClone(defaultSettings));
   const host = document.createElement('div');
   document.body.append(host);
@@ -27,7 +27,7 @@ it('edits and resets the Render motion blur section without clearing history', (
       .find((e) => e.querySelector('span')?.textContent === label)
       ?.querySelector<HTMLInputElement>('input');
   try {
-    host.querySelector<HTMLButtonElement>('#tab-Render')!.click();
+    host.querySelector<HTMLButtonElement>('#tab-Camera')!.click();
     const revision = appState.runtime.historyRevision;
     expect(input('Enable motion blur')!.checked).toBe(false);
     expect(input('Shutter angle (°)')).toBeUndefined();

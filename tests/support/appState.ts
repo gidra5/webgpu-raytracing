@@ -4,10 +4,12 @@ import {
   SampleRetention,
   TransportMethod,
   SamplingMethod,
+  MeshLightSampling,
 } from '../../src/store';
 /** Fixtures declare their baseline independently of interactive app defaults. */
 export const testSettings = {
   ...structuredClone(defaultSettings),
+  meshLightSampling: MeshLightSampling.Area,
   resolutionScale: 1,
   reprojection: {
     ...defaultSettings.reprojection,
@@ -26,7 +28,11 @@ export const testSettings = {
     reprojectionCapacityScale: 1,
   },
   pixelRenderProbability: 1,
-  sampling: { method: SamplingMethod.WhiteNoise, giBlueNoiseBase: false },
+  sampling: {
+    ...defaultSettings.sampling,
+    method: SamplingMethod.WhiteNoise,
+    giBlueNoiseBase: false,
+  },
   gi: {
     ...defaultSettings.gi,
     enabled: false,

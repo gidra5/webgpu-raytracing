@@ -1390,6 +1390,7 @@ Together with broad scattering simulated in raytracing directly, it gives a comp
 ### Microfacet theory
 https://d1qx31qr3h6wln.cloudfront.net/publications/microfacet-theory-non-uniform-heightfields_1.pdf
 https://jcgt.org/published/0003/02/03/paper.pdf
+https://blog.selfshadow.com/categories/rendering/
 The fresnel terms define reflection and transmission for ideal smooth surfaces. But that misses the imperfection of real world. Lets define a map from surface coords to world coords $H: R^2\to R^3$. If we assume that for a local patch $A$ the function $H$ is a heightmap, we can apply microfacet theory.
 
 We define geometric surface properties as a combination of two functions:

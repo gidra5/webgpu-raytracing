@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
+  effectiveMeshSampling,
+  visibilityOptions,
+} from '../src/shaders/lighting';
+import {
   reconstructionSteps,
   holeFillingSteps,
   reconstructionOutputIndex,
@@ -14,12 +18,95 @@ import {
   TransportMethod,
   TransportCorrectness,
   ShadingModel,
+  MeshLightSampling,
+  VisibilityMode,
   BlitView,
   ProjectionType,
   FovOrientation,
   validateCameraProjection,
 } from '../src/store';
 describe('settings changes', () => {
+  it('resolves analytic diffuse sampling independently of RR and keeps PBR/transport traced', () => {
+    const state = createAppState();
+    try {
+      state.setSettings({
+        meshLightSampling: MeshLightSampling.AnalyticDiffuse,
+        sampling: { visibilityMode: VisibilityMode.Off },
+      });
+      expect(visibilityOptions(state.store)).toEqual([
+        1,
+        VisibilityMode.RatioScale,
+      ]);
+      state.setSettings({
+        sampling: {
+          visibilityMode: VisibilityMode.AssumeVisible,
+          visibilityCheckProbability: 0.25,
+        },
+      });
+      expect(visibilityOptions(state.store)).toEqual([
+        0.25,
+        VisibilityMode.AssumeVisible,
+      ]);
+      state.setSettings({
+        shadingModel: ShadingModel.MetallicRoughness,
+        sampling: { visibilityMode: VisibilityMode.RatioRR },
+      });
+      expect(visibilityOptions(state.store)).toEqual([1, VisibilityMode.Off]);
+      expect(effectiveMeshSampling(state.store)).toBe(MeshLightSampling.Area);
+    } finally {
+      state.disposeState();
+    }
+  });
+  it('validates visibility modes, keeps nonzero correction probability and resets incompatible history', () => {
+    const state = createAppState();
+    try {
+      expect(state.store.sampling.visibilityMode).toBe(VisibilityMode.Off);
+      state.setRuntime('counter', 12);
+      state.setSettings({
+        sampling: {
+          visibilityMode: VisibilityMode.RatioRR,
+          visibilityCheckProbability: 0,
+          visibilityCellSize: 0,
+          visibilityWarmup: 2.5,
+        },
+      });
+      expect(state.runtime.counter).toBe(0);
+      expect(state.store.sampling.visibilityCheckProbability).toBe(0.01);
+      expect(state.store.sampling.visibilityCellSize).toBe(0.001);
+      expect(state.store.sampling.visibilityWarmup).toBe(3);
+      expect(() =>
+        state.setSettings({
+          sampling: { visibilityMode: 99 as VisibilityMode },
+        })
+      ).toThrow('visibility');
+      expect(() =>
+        state.setSettings({ sampling: { visibilityCheckProbability: NaN } })
+      ).toThrow('finite');
+      expect(state.store.sampling.visibilityMode).toBe(VisibilityMode.RatioRR);
+    } finally {
+      state.disposeState();
+    }
+  });
+  it('validates mesh-light sampling and invalidates incompatible lighting history', () => {
+    const state = createAppState();
+    try {
+      expect(state.store.meshLightSampling).toBe(
+        MeshLightSampling.AreaBRDFMixture
+      );
+      state.setRuntime('counter', 12);
+      state.setSettings({ meshLightSampling: MeshLightSampling.Area });
+      expect(state.runtime.counter).toBe(0);
+      expect(
+        classifySettings({ meshLightSampling: MeshLightSampling.Area })
+      ).toBe('history');
+      expect(() =>
+        state.setSettings({ meshLightSampling: 99 as MeshLightSampling })
+      ).toThrow('meshLightSampling');
+      expect(state.store.meshLightSampling).toBe(MeshLightSampling.Area);
+    } finally {
+      state.disposeState();
+    }
+  });
   it('migrates retired multiview controls without retaining backend switches', () => {
     const state = createAppState();
     try {

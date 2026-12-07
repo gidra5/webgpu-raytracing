@@ -17,7 +17,11 @@ it('selects scene coherence defaults while preserving the other GI preferences',
   const scene = sceneFromDocument(document().doc);
   const resources = resourcePreferences({
     ...structuredClone(defaultSettings),
-    sampling: { method: SamplingMethod.STBN, giBlueNoiseBase: false },
+    sampling: {
+      ...defaultSettings.sampling,
+      method: SamplingMethod.STBN,
+      giBlueNoiseBase: false,
+    },
     gi: {
       ...defaultSettings.gi,
       enabled: true,

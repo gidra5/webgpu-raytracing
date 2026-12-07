@@ -4,6 +4,7 @@ import { vec2, vec3 } from 'gl-matrix';
 import { CreateTextureOptions } from 'webgpu-utils';
 import { createMemoryTracker } from './gpuMemory';
 import { createFrameProfiler } from './profiling';
+import { linkComputeModule, LRUCache } from './shaderModule';
 
 /** Include inherited WebIDL getters; object spread omits adapter limits. */
 export function highestSupportedLimits(limits: GPUSupportedLimits) {
@@ -425,7 +426,7 @@ export async function createGPU(context: GPUCanvasContext) {
     bindGroups: GPUBindGroup[];
   };
 
-  type Binding =
+  type Binding = { symbol: string } & (
     | {
         kind: 'buffer';
         visibility: GPUShaderStage;
@@ -456,10 +457,18 @@ export async function createGPU(context: GPUCanvasContext) {
         visibility: GPUShaderStage;
         type: GPUSamplerBindingType;
         sampler: GPUSampler;
-      };
+      }
+  );
 
   const createBindingBuilder = () => {
     const bindings: Binding[][] = [[]];
+    let symbols: Set<string> | undefined;
+    // Dispatchers supply dynamic offsets by layout, even when an entry point
+    // does not read that buffer. Preserve their explicit binding contract.
+    const used = (binding: Binding) =>
+      (binding.kind === 'buffer' && binding.dynamic) ||
+      !symbols ||
+      symbols.has(binding.symbol);
     const createPipelineBuilder = (
       visibility: GPUShaderStage
     ): PipelineBuilder => ({
@@ -477,6 +486,7 @@ export async function createGPU(context: GPUCanvasContext) {
         const binding = bindings[group].length;
         bindings[group].push({
           kind: 'buffer',
+          symbol: type.slice(0, type.indexOf(':')).trim(),
           buffer,
           visibility,
           type: access,
@@ -504,6 +514,7 @@ export async function createGPU(context: GPUCanvasContext) {
             : texture.dimension;
         bindings[group].push({
           kind: 'texture',
+          symbol: name,
           texture,
           visibility,
           type,
@@ -537,6 +548,7 @@ export async function createGPU(context: GPUCanvasContext) {
         const binding = bindings[group].length;
         bindings[group].push({
           kind: 'storageTexture',
+          symbol: name,
           texture,
           visibility,
           access,
@@ -571,99 +583,116 @@ export async function createGPU(context: GPUCanvasContext) {
       ) {
         const group = bindings.length - 1;
         const binding = bindings[group].length;
-        bindings[group].push({ kind: 'sampler', sampler, visibility, type });
+        bindings[group].push({
+          kind: 'sampler',
+          symbol: name,
+          sampler,
+          visibility,
+          type,
+        });
 
         return `@group(${group}) @binding(${binding}) var ${name}: sampler;`;
       },
     });
 
-    return {
-      createPipelineBuilder,
-      bindingGroupLayouts: () =>
-        bindings.map((group) =>
-          device.createBindGroupLayout({
-            entries: group.map((binding, i): GPUBindGroupLayoutEntry => {
-              if (binding.kind === 'texture') {
-                const { visibility, type, dimension, multisampled } = binding;
-                return {
-                  binding: i,
-                  visibility: visibility as unknown as number,
-                  texture: {
-                    sampleType: type,
-                    viewDimension: dimension,
-                    multisampled,
-                  },
-                };
-              }
-              if (binding.kind === 'storageTexture') {
-                const { visibility, dimension, access, texture } = binding;
-                return {
-                  binding: i,
-                  visibility: visibility as unknown as number,
-                  storageTexture: {
-                    viewDimension: dimension,
-                    access,
-                    format: texture.format,
-                  },
-                };
-              }
-              if (binding.kind === 'sampler') {
-                const { visibility, type } = binding;
-                return {
-                  binding: i,
-                  visibility: visibility as unknown as number,
-                  sampler: { type },
-                };
-              }
-
+    const layoutDescriptors = () =>
+      bindings.map((group) => ({
+        entries: group
+          .map((binding, i): GPUBindGroupLayoutEntry => {
+            if (binding.kind === 'texture') {
+              const { visibility, type, dimension, multisampled } = binding;
+              return {
+                binding: i,
+                visibility: visibility as unknown as number,
+                texture: {
+                  sampleType: type,
+                  viewDimension: dimension,
+                  multisampled,
+                },
+              };
+            }
+            if (binding.kind === 'storageTexture') {
+              const { visibility, dimension, access, texture } = binding;
+              return {
+                binding: i,
+                visibility: visibility as unknown as number,
+                storageTexture: {
+                  viewDimension: dimension,
+                  access,
+                  format: texture.format,
+                },
+              };
+            }
+            if (binding.kind === 'sampler') {
               const { visibility, type } = binding;
               return {
                 binding: i,
                 visibility: visibility as unknown as number,
-                buffer: {
-                  type,
-                  ...(binding.dynamic ? { hasDynamicOffset: true } : {}),
-                  ...(binding.size ? { minBindingSize: binding.size } : {}),
-                },
+                sampler: { type },
               };
-            }),
+            }
+
+            const { visibility, type } = binding;
+            return {
+              binding: i,
+              visibility: visibility as unknown as number,
+              buffer: {
+                type,
+                ...(binding.dynamic ? { hasDynamicOffset: true } : {}),
+                ...(binding.size ? { minBindingSize: binding.size } : {}),
+              },
+            };
           })
+          .filter((_, i) => used(group[i])),
+      }));
+    return {
+      createPipelineBuilder,
+      useSymbols: (next: Set<string> | undefined) => {
+        symbols = next;
+      },
+      layoutKey: () => JSON.stringify(layoutDescriptors()),
+      bindingGroupLayouts: () =>
+        layoutDescriptors().map((descriptor) =>
+          device.createBindGroupLayout(descriptor)
         ),
       bindingGroups: (pipeline: GPURenderPipeline | GPUComputePipeline) =>
         bindings.map((group, i) =>
           device.createBindGroup({
             layout: pipeline.getBindGroupLayout(i),
-            entries: group.map((binding, i): GPUBindGroupEntry => {
-              if (binding.kind === 'texture') {
-                const { texture, dimension } = binding;
+            entries: group
+              .map((binding, i): GPUBindGroupEntry | undefined => {
+                if (!used(binding)) return;
+                if (binding.kind === 'texture') {
+                  const { texture, dimension } = binding;
+                  return {
+                    binding: i,
+                    resource: texture.createView({ dimension }),
+                  };
+                }
+                if (binding.kind === 'storageTexture') {
+                  const { texture, dimension } = binding;
+                  return {
+                    binding: i,
+                    resource: texture.createView({ dimension }),
+                  };
+                }
+
+                if (binding.kind === 'sampler') {
+                  const { sampler } = binding;
+                  return { binding: i, resource: sampler };
+                }
+
+                const { buffer } = binding;
                 return {
                   binding: i,
-                  resource: texture.createView({ dimension }),
+                  resource: {
+                    buffer,
+                    ...(binding.size ? { size: binding.size } : {}),
+                    ...(binding.offset ? { offset: binding.offset } : {}),
+                  },
                 };
-              }
-              if (binding.kind === 'storageTexture') {
-                const { texture, dimension } = binding;
-                return {
-                  binding: i,
-                  resource: texture.createView({ dimension }),
-                };
-              }
-
-              if (binding.kind === 'sampler') {
-                const { sampler } = binding;
-                return { binding: i, resource: sampler };
-              }
-
-              const { buffer } = binding;
-              return {
-                binding: i,
-                resource: {
-                  buffer,
-                  ...(binding.size ? { size: binding.size } : {}),
-                  ...(binding.offset ? { offset: binding.offset } : {}),
-                },
-              };
-            }),
+              })
+              .filter((entry): entry is GPUBindGroupEntry => !!entry),
           })
         ),
     };
@@ -673,12 +702,20 @@ export async function createGPU(context: GPUCanvasContext) {
     GPURenderPipeline | GPUComputePipeline,
     string
   >();
+  const computeVariants = new LRUCache<GPUComputePipeline>(96);
+  const renderVariants = new LRUCache<GPURenderPipeline>(24);
+  const linkedModules = new LRUCache<ReturnType<typeof linkComputeModule>>(64);
+  const pendingCompute = new Map<string, Promise<GPUComputePipeline>>();
   const renderPipeline = (
     x: RenderPipelineDescriptor,
     prev?: GPURenderPipeline
   ): RenderPipelineBuilderResult => {
-    const { createPipelineBuilder, bindingGroupLayouts, bindingGroups } =
-      createBindingBuilder();
+    const {
+      createPipelineBuilder,
+      bindingGroupLayouts,
+      bindingGroups,
+      layoutKey,
+    } = createBindingBuilder();
 
     const fragmentCode = x.fragmentShader?.(
       createPipelineBuilder(
@@ -695,46 +732,47 @@ export async function createGPU(context: GPUCanvasContext) {
       x.vertex,
       x.primitive,
       x.depthStencil,
+      x.multisample,
+      x.fragmentPresentationFormatTarget,
+      layoutKey(),
     ]);
     if (prev && pipelineSources.get(prev) === key)
       return { pipeline: prev, bindGroups: bindingGroups(prev) };
-    prev = undefined;
+    const cached = renderVariants.get(key);
+    if (cached) return { pipeline: cached, bindGroups: bindingGroups(cached) };
     const fragmentShaderModule = fragmentCode
       ? device.createShaderModule({ code: fragmentCode })
       : undefined;
     const vertexShaderModule = device.createShaderModule({ code: vertexCode });
-    if (!prev) {
-      const d: any = {
-        layout: device.createPipelineLayout({
-          bindGroupLayouts: bindingGroupLayouts(),
-        }),
-        vertex: {
-          module: vertexShaderModule,
-          ...x.vertex,
-        },
-        ...omit(x, ['vertex']),
+    const d: any = {
+      layout: device.createPipelineLayout({
+        bindGroupLayouts: bindingGroupLayouts(),
+      }),
+      vertex: {
+        module: vertexShaderModule,
+        ...x.vertex,
+      },
+      ...omit(x, ['vertex']),
+    };
+
+    if (fragmentShaderModule) {
+      d.fragment = {
+        module: fragmentShaderModule,
+        targets: x.fragment?.targets ?? [
+          {
+            format: presentationFormat,
+            ...x.fragmentPresentationFormatTarget,
+          },
+        ],
       };
-
-      if (fragmentShaderModule) {
-        d.fragment = {
-          module: fragmentShaderModule,
-          targets: x.fragment?.targets ?? [
-            {
-              format: presentationFormat,
-              ...x.fragmentPresentationFormatTarget,
-            },
-          ],
-        };
-      }
-
-      const pipeline = device.createRenderPipeline(
-        d as GPURenderPipelineDescriptor
-      );
-      pipelineSources.set(pipeline, key);
-      return { pipeline, bindGroups: bindingGroups(pipeline) };
-    } else {
-      return { pipeline: prev, bindGroups: bindingGroups(prev) };
     }
+
+    const pipeline = device.createRenderPipeline(
+      d as GPURenderPipelineDescriptor
+    );
+    pipelineSources.set(pipeline, key);
+    renderVariants.set(key, pipeline);
+    return { pipeline, bindGroups: bindingGroups(pipeline) };
   };
 
   type ComputePipelineDescriptor = {
@@ -745,14 +783,29 @@ export async function createGPU(context: GPUCanvasContext) {
     bindGroups: GPUBindGroup[];
   };
   const computeDefinition = (x: ComputePipelineDescriptor) => {
-    const { createPipelineBuilder, bindingGroupLayouts, bindingGroups } =
-      createBindingBuilder();
+    const {
+      createPipelineBuilder,
+      bindingGroupLayouts,
+      bindingGroups,
+      useSymbols,
+      layoutKey,
+    } = createBindingBuilder();
 
-    const code = x.shader(
+    const source = x.shader(
       createPipelineBuilder(GPUShaderStage.COMPUTE as unknown as GPUShaderStage)
     );
+    const moduleKey = (x.entryPoint ?? 'main') + '\0' + source;
+    const module =
+      linkedModules.get(moduleKey) ??
+      linkedModules.set(
+        moduleKey,
+        linkComputeModule(source, x.entryPoint ?? 'main')
+      );
+    const code = module.code;
+    useSymbols(module.symbols);
     const key =
-      JSON.stringify([x.entryPoint ?? 'main', x.constants ?? {}]) + code;
+      JSON.stringify([x.entryPoint ?? 'main', x.constants ?? {}, layoutKey()]) +
+      code;
     return {
       key,
       bindingGroups,
@@ -772,8 +825,10 @@ export async function createGPU(context: GPUCanvasContext) {
     const pipeline =
       prev && pipelineSources.get(prev) === definition.key
         ? prev
-        : device.createComputePipeline(definition.descriptor());
+        : (computeVariants.get(definition.key) ??
+          device.createComputePipeline(definition.descriptor()));
     pipelineSources.set(pipeline, definition.key);
+    computeVariants.set(definition.key, pipeline);
     return { pipeline, bindGroups: definition.bindingGroups(pipeline) };
   };
   const computePipelineAsync = async (
@@ -784,8 +839,7 @@ export async function createGPU(context: GPUCanvasContext) {
     const definition = computeDefinition(x);
     let pipeline = prev;
     if (!pipeline || pipelineSources.get(pipeline) !== definition.key) {
-      onCompile?.();
-      pipeline = await compileCompute(definition.descriptor());
+      pipeline = await prepareDefinition(definition, onCompile);
     }
     pipelineSources.set(pipeline, definition.key);
     return { pipeline, bindGroups: definition.bindingGroups(pipeline) };
@@ -814,6 +868,29 @@ export async function createGPU(context: GPUCanvasContext) {
     }
   };
 
+  const prepareDefinition = async (
+    definition: ReturnType<typeof computeDefinition>,
+    onCompile?: () => void
+  ) => {
+    const cached = computeVariants.get(definition.key);
+    if (cached) return cached;
+    let pending = pendingCompute.get(definition.key);
+    if (!pending) {
+      onCompile?.();
+      pending = compileCompute(definition.descriptor()).then((pipeline) => {
+        pipelineSources.set(pipeline, definition.key);
+        computeVariants.set(definition.key, pipeline);
+        return pipeline;
+      });
+      pendingCompute.set(definition.key, pending);
+    }
+    try {
+      return await pending;
+    } finally {
+      if (pendingCompute.get(definition.key) === pending)
+        pendingCompute.delete(definition.key);
+    }
+  };
   const reactiveComputePipeline = (x: ComputePipelineDescriptor) => {
     // Shader definitions can react to a resize without submitting synchronous
     // native compilation from a Solid update. Renderers prepare large kernels
@@ -826,8 +903,11 @@ export async function createGPU(context: GPUCanvasContext) {
     const get = () => {
       const next = definition();
       if (!previous || pipelineSources.get(previous) !== next.key) {
-        previous = device.createComputePipeline(next.descriptor());
+        previous =
+          computeVariants.get(next.key) ??
+          device.createComputePipeline(next.descriptor());
         pipelineSources.set(previous, next.key);
+        computeVariants.set(next.key, previous);
         bound = undefined;
       }
       if (bound !== next) {
@@ -840,8 +920,7 @@ export async function createGPU(context: GPUCanvasContext) {
       async prepare(onCompile?: () => void) {
         const next = definition();
         if (previous && pipelineSources.get(previous) === next.key) return;
-        onCompile?.();
-        previous = await compileCompute(next.descriptor());
+        previous = await prepareDefinition(next, onCompile);
         pipelineSources.set(previous, next.key);
         bound = undefined;
       },
@@ -912,6 +991,10 @@ export async function createGPU(context: GPUCanvasContext) {
     },
     requestedLimits,
     dispose() {
+      computeVariants.clear();
+      renderVariants.clear();
+      linkedModules.clear();
+      pendingCompute.clear();
       for (const resource of resources) resource.destroy();
       resources.clear();
       memoryListeners.clear();

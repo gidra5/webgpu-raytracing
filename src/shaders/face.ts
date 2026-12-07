@@ -1,7 +1,7 @@
 import type { RendererSettings } from '../store';
 import { NormalsType } from '../store';
 
-export default (store: RendererSettings) => /* wgsl */ `
+export default (store: RendererSettings, runtime = false) => /* wgsl */ `
   fn faceVertex(face: Face, i: u32) -> vec3f {
     if i==0u{return face.p0;}
     return face.p0+select(face.e1,face.e2,i==2u);
@@ -48,7 +48,7 @@ export default (store: RendererSettings) => /* wgsl */ `
   }
 
   fn faceNormal(face: Face, uv: vec2f) -> vec3f {
-    if ${store.normalsType} == ${NormalsType.Interpolated} {
+    if ${runtime ? 'u32(lightingParameters.shading.y)' : store.normalsType} == ${NormalsType.Interpolated} {
       let n1 = faceVertexNormal(face, 0);
       let n2 = faceVertexNormal(face, 1);
       let n3 = faceVertexNormal(face, 2);
