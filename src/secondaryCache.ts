@@ -875,17 +875,23 @@ export function createSecondaryCache(
     rayClassify(encoder: GPUCommandEncoder, dispatch: Dispatch) {
       const r = resources();
       if (!r) return;
-      encoder.clearBuffer(
-        r.input,
-        r.offerCountWord * 4,
-        (r.width * r.height + r.sparseLayout.dense) * 4
-      );
+      const classifiedPresentation =
+        !!r.presentation &&
+        r.primaryLayout.shared &&
+        !r.independentOwners &&
+        !r.backwardOnly;
+      if (!classifiedPresentation)
+        encoder.clearBuffer(
+          r.input,
+          r.offerCountWord * 4,
+          (r.width * r.height + r.sparseLayout.dense) * 4
+        );
       encoder.clearBuffer(
         r.input,
         r.inverseWord * 4,
         r.width * r.height * r.layers * 4
       );
-      if (giResources())
+      if (!classifiedPresentation && giResources())
         encoder.clearBuffer(
           r.input,
           r.offerWord * 4,

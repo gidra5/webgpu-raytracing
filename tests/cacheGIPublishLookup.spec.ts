@@ -126,7 +126,8 @@ it.each([13, 14])(
     const buffer = (data: Uint32Array) => {
       const result = gpu.createStorageBuffer(
         data.byteLength,
-        'Publication lookup fixture'
+        'Publication lookup fixture',
+        GPUBufferUsage.COPY_DST
       );
       gpu.device.queue.writeBuffer(result, 0, data);
       return result;
@@ -241,6 +242,9 @@ it.each([13, 14])(
       const mapped = readback.getMappedRange();
       const integers = new Uint32Array(mapped);
       const values = new Float32Array(mapped);
+      // Report initialization/dispatch validation before zero-filled results
+      // can disguise a fixture failure as an exact-query mismatch.
+      expect(errors).toEqual([]);
       for (let mode = 0; mode < 3; mode++)
         for (let i = 0; i < cases; i++) {
           const at = (mode * cases + i) * 12;

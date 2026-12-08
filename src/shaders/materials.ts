@@ -38,13 +38,17 @@ export function textureSamplingModule(arrayCount = 1) {
 }
 export const textureSamplingWGSL = textureSamplingModule();
 const materialBody = (
-  indexed: boolean
+  indexed: boolean,
+  hasMaterialTextures: boolean
 ) => /* wgsl */ ` fn worldNormalForGeometry(g:Geometry)->vec3f {
     let inverse=models[g.objectIdx].inverseWorld;
     return normalize(transpose(mat3x3f(inverse[0].xyz,inverse[1].xyz,inverse[2].xyz))*faces[g.faceIdx].plane.xyz);
   }
   // UV density and world area determine texel density; distance alone over-blurs buildings.
   fn textureLOD(hit:BVHIntersectionResult,ray:Ray)->f32 {
+    ${
+      hasMaterialTextures
+        ? /* wgsl */ `
     let face=faces[hit.faceIdx];let model=models[hit.objectIdx];
     let a=(model.world*vec4f(face.e1,0)).xyz;let b=(model.world*vec4f(face.e2,0)).xyz;
     let duv1=faceVertexTexture(face,1u)-faceVertexTexture(face,0u);
@@ -58,6 +62,9 @@ const materialBody = (
     if projectionType==3 {footprint=2.0*cameraFovDistance/sensorPixels;}
     let grazing=sqrt(max(0.05,abs(dot(normal,ray.dir))));
     return max(0.0,log2(max(1e-8,materialTextureMaxDimension()*footprint*sqrt(uvArea/area)/grazing)));
+    `
+        : 'return 0.;'
+    }
   }
   fn visibleMaterial(face:Face,uv:vec2f,front:bool)->bool {
     let m=materials[face.materialIdx];
@@ -136,6 +143,11 @@ const materialBody = (
     return BSDFSample(direction,brdf(s,v,direction)*nl/max(pdf,1e-8),pdf);
   }
 `;
-export const materialModule = (arrayCount = 1, indexed = false) =>
-  textureSamplingModule(arrayCount) + materialBody(indexed);
+export const materialModule = (
+  arrayCount = 1,
+  indexed = false,
+  hasMaterialTextures = true
+) =>
+  textureSamplingModule(arrayCount) +
+  materialBody(indexed, hasMaterialTextures);
 export default materialModule();

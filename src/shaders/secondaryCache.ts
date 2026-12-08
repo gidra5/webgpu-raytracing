@@ -64,6 +64,7 @@ export default (
     !r.backwardOnly;
   const compactSources =
     r.primaryLayout.shared && !r.independentOwners && !r.backwardOnly;
+  const classifiedPresentation = !!r.presentation && compactSources;
   const radius = Math.ceil(
     Math.max(
       s.reprojection.searchRadius,
@@ -982,10 +983,14 @@ export default (
         ? 'return;'
         : `
     rescueSetValue(4u+cacheMetadata(source,true),CACHE_NONE);
-    // Reuse the finished offer-count column as one layer mask per grid cell.
+    ${
+      classifiedPresentation
+        ? ''
+        : `// Reuse the finished offer-count column as one layer mask per grid cell.
     // Packed assigned prefixes let exactly one source publish each occupied cell.
     if source<CACHE_SOURCE_COUNT&&source%${C}u==0u{
       let cell=source/${C}u;if cacheCount(cell)>0u{let info=cacheInfo(cell);atomicOr(&rescueInput.offerCounts[cacheLayerChain(info.x,info.yz)],1u<<info.w);}
+    }`
     }
     if source>=CACHE_SOURCE_COUNT&&cacheOwnerState(cacheMetadata(source,false))==1u{return;}
     if cacheBirth(source,true)==0u{return;}
@@ -998,7 +1003,7 @@ export default (
     ${r.diagnosticCapacity ? 'atomicAdd(&rescueInput.counters[16],1u);' : ''}
     let visible=${usesLegacyGI(s) ? 'giDisplayLayer(sample);if source<CACHE_SOURCE_COUNT{giSetFlags(source,giDisplayFlags(sample.gi.flags,visible));}' : 'visibleSampleLayer(sample,CACHE_NONE);'}
     if visible<${L}u{${r.diagnosticCapacity ? 'atomicAdd(&rescueInput.counters[17],1u);' : ''}let pixel=vec2u(floor(p.xy));let cell=pixel.x+pixel.y*viewport.x+visible*viewport.x*viewport.y;rescueSetValue(4u+cacheMetadata(source,true),cell);${
-      usesLegacyGI(s)
+      usesLegacyGI(s) && !classifiedPresentation
         ? `
       if source<CACHE_SOURCE_COUNT{atomicMax(&rescueInput.transient[rescueOfferIndex(cell)],source+1u);atomicOr(&rescueInput.inverse[cell],0x80000000u);atomicAdd(&rescueInput.inverse[cell],1u);}
       else if sample.objectIdx==MISS_OBJECT{atomicAdd(&rescueInput.inverse[cell],1u);}

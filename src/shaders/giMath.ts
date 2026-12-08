@@ -1,7 +1,8 @@
 /** Shared signed accumulation; publication is consumed only by a later dispatch. */
 export const giAtomicWGSL = /* wgsl */ `
   fn giAtomicAdd(slot:u32,component:u32,value:f32) {
-    if !(abs(value)<3.402823e38){return;}
+    // Zero channels still count as observations, but need no accumulator CAS.
+    if value==0.||!(abs(value)<3.402823e38){return;}
     var old=atomicLoad(&currentHistory.giAccum[slot].values[component]);
     loop {
       let sum=bitcast<f32>(old)+value;

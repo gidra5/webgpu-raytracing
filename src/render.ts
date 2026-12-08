@@ -319,6 +319,7 @@ function createFramePipeline(
       >
     > & {
       materialTextures: GPUTexture[];
+      hasMaterialTextures: boolean;
       environmentURL?: string;
     }
 ) {
@@ -1452,7 +1453,7 @@ function createFramePipeline(
     ${rayIntersect}
     ${scene()}
     ${face(store, true)}
-    ${materialModule(sceneGPU.materialTextures.length, true)}
+    ${materialModule(sceneGPU.materialTextures.length, true, sceneGPU.hasMaterialTextures)}
     ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true, effectiveMeshSampling(store), ...visibilityOptions(store, true))}
     ${raygen(store, true, true)}
     ${reproject(store)}
@@ -2034,7 +2035,7 @@ function createFramePipeline(
     ${rayIntersect}
     ${scene()}
     ${face(store, true)}
-    ${materialModule(sceneGPU.materialTextures.length, false)}
+    ${materialModule(sceneGPU.materialTextures.length, false, sceneGPU.hasMaterialTextures)}
     ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, false, effectiveMeshSampling(store), ...visibilityOptions(store, true))}
     ${aperture.sampling(x)}
     ${raygen(store, false, true)}
@@ -3664,6 +3665,14 @@ export async function createRenderer(
           ...geometry,
           ...materials,
           materialTextures: textureData.textures,
+          // A receiver without textures can still sample a textured emitter.
+          hasMaterialTextures: input.materials.some(
+            (material) =>
+              material.baseColorTexture ||
+              material.normalTexture ||
+              material.metallicRoughnessTexture ||
+              material.emissiveTexture
+          ),
           environmentURL: input.environmentURL,
         });
       });
