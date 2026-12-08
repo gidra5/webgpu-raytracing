@@ -425,6 +425,14 @@ export const defaultSettings = {
   depthLayer: 0,
   resolutionScale: 0.5,
   pixelRenderProbability: 1,
+  rayBudget: {
+    enabled: true,
+    // Compatibility with saved settings; dispatch budgets count jobs.
+    unit: 'samples' as 'queries' | 'samples',
+    scaling: 'per-pixel' as 'per-pixel' | 'fixed',
+    perPixel: 1,
+    fixed: 65536,
+  },
   gi: {
     enabled: true,
     warmStart: true,
@@ -695,6 +703,8 @@ const ranges: Record<string, [number, number, boolean?]> = {
   sunIntensity: [0, 10000],
   resolutionScale: [0.1, 2],
   pixelRenderProbability: [0, 1],
+  'rayBudget.perPixel': [0, 64],
+  'rayBudget.fixed': [0, 16777216, true],
   'camera.jitterStrength': [0, 1],
   'camera.sensitivity': [0.0001, 0.1],
   'camera.speed': [0.001, 10000],
@@ -751,6 +761,14 @@ export function normalizeSettings(
     }
   }
   validateMultiview(next.multiview);
+  if (
+    typeof next.rayBudget.enabled !== 'boolean' ||
+    !['queries', 'samples'].includes(next.rayBudget.unit) ||
+    !['per-pixel', 'fixed'].includes(next.rayBudget.scaling) ||
+    typeof next.rayBudget.perPixel !== 'number' ||
+    typeof next.rayBudget.fixed !== 'number'
+  )
+    throw Error('Invalid ray budget');
   for (const key of ['neighborSamples', 'graceSamples'] as const) {
     if (
       typeof next.gBuffer[key] !== 'number' ||
@@ -887,6 +905,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
   );
   const controls = ['camera.speed', 'camera.runSpeed', 'camera.sensitivity'];
   const preservesHistory = (path: string) =>
+    path.startsWith('rayBudget.') ||
     controls.includes(path) ||
     path.startsWith('multiview.') ||
     path.startsWith('reconstructionOptions.') ||
@@ -930,6 +949,7 @@ export function createAppState() {
     );
     const [runtime, setRuntime] = createStore({
       sampling: { ...initialSamplingStatus },
+      rays: { active: false, allowance: 0 },
       multiview: emptyMultiviewMetrics(),
       position: vec3.fromValues(0, 0, 0),
       orientation: quat.create(),

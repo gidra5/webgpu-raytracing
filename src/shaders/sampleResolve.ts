@@ -48,6 +48,7 @@ export default (
 
     var interval = primaryCameraInterval(ray);
     for (var l = 0u; l < ${settings.gBuffer.layers}u; l++) {
+
       let hit = primaryScene(ray, interval);
       if !hit.hit {
         if background && l <= s.faceIdx { return s.faceIdx; }
@@ -153,7 +154,7 @@ export default (
           let slot=idx*SAMPLE_CAPACITY+i;
           if previousSampleBirth(slot)==0u {continue;}
           var s=loadPreviousSample(slot);
-          ${usesLegacyGI(settings) ? 'if s.birth!=0u&&!all(abs(s.contribution)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}' : ''}
+          ${usesLegacyGI(settings) ? 'if s.birth!=0u&&!all(abs(s.contribution)<vec3f(3.402823e38)){continue;}' : ''}
           ${usesLegacyGI(settings) ? 'giRetainReference' : 'retainSample'}(&selected,&count,s);
         }
         ${usesLegacyGI(settings) ? 'giTryPending(&selected,&count,idx,pixel,layer);' : ''}
@@ -195,7 +196,7 @@ export default (
                     var s=loadPreviousGeometry(slot);
                     let projected=projectHistorySample(s);
                     if !all(abs(projected)<vec3f(3.402823e38))||!(projected.z>0.0)||!all(projected.xy>=vec2f(0))||!all(projected.xy<viewportf){
-                      ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[20],1u);' : ''}
+
                       continue;
                     }
                     // Search neighboring source buckets, but never duplicate a
@@ -206,20 +207,20 @@ export default (
                     // Reject them before fetching triangle normals or testing a
                     // tangent-plane match; keep the same surface/visibility rules.
                     ${settings.reprojection.visibilityCheck ? '' : 'if gatherAttempt==0u&&!matchesLayerSurface(s,layerAnchor){continue;}'}
-                    ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[19],1u);' : ''}
+
                     ${
                       settings.reprojection.visibilityCheck
                         ? `if visibleSampleLayer(s,oldLayer)!=layer {
-                      ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[21],1u);' : ''}
+
                       continue;
                     }`
                         : `if gatherAttempt==1u&&visibleSampleLayer(s,oldLayer)!=layer {
-                      ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[21],1u);' : ''}
+
                       continue;
                     }`
                     }
                     s.contribution=loadPreviousRadiance(slot);
-                    ${usesLegacyGI(settings) ? 'if !all(abs(s.contribution)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}s.gi=previousHistory.states[previousNodeSlot(slot)];s.gi.flags=previousHistory.states[slot].flags;visibleHistory++;' : ''}
+                    ${usesLegacyGI(settings) ? 'if !all(abs(s.contribution)<vec3f(3.402823e38)){continue;}s.gi=previousHistory.states[previousNodeSlot(slot)];s.gi.flags=previousHistory.states[slot].flags;visibleHistory++;' : ''}
                     ${usesLegacyGI(settings) ? 'giRetainReference' : 'retainSample'}(&selected,&count,s);
                   }
                   ${usesLegacyGI(settings) ? `${!settings.reprojection.visibilityCheck ? 'if gatherAttempt==0u{' : ''}giTryPending(&selected,&count,bucket,pixel,oldLayer);${!settings.reprojection.visibilityCheck ? '}' : ''}` : ''}
@@ -244,7 +245,7 @@ export default (
         let ray = cameraRay(film, viewMatrix);
         var hit: BVHIntersectionResult;
         let contribution = tracePath(&hit, ray);
-        ${usesLegacyGI(settings) ? 'if !all(abs(contribution)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);continue;}' : ''}
+        ${usesLegacyGI(settings) ? 'if !all(abs(contribution)<vec3f(3.402823e38)){continue;}' : ''}
         // For a miss, position stores the environment ray's world direction.
         let position = select(ray.dir, ray.pos + ray.dir * hit.barycentric.x, hit.hit);
         let object = select(MISS_OBJECT, hit.objectIdx, hit.hit);
@@ -290,9 +291,9 @@ export default (
       usesLegacyGI(settings)
         ? `
     if frame.motion!=0u&&counter>0u {
-      atomicAdd(&currentHistory.giMetrics[22],visibleHistory-min(visibleHistory,retainedHistory));
-      atomicAdd(&currentHistory.giMetrics[23],retainedHistory);
-      atomicAdd(&currentHistory.giMetrics[24],freshPrimary);
+
+
+
     }`
         : ''
     }
@@ -303,16 +304,11 @@ export default (
     `
         : ''
     }
-    ${usesLegacyGI(settings) ? 'atomicAdd(&currentHistory.giMetrics[0],transportQueries.x);atomicAdd(&currentHistory.giMetrics[1],transportQueries.y);' : ''}
+
   }
-`
-    .replaceAll(
-      'giHasPrimary(&selected,count)',
-      secondary
-        ? 'giHasPrimaryForCell(idx,&selected,count)'
-        : 'giHasPrimary(&selected,count)'
-    )
-    .replaceAll(
-      'currentHistory.giMetrics',
-      secondary ? 'cacheGI.metrics' : 'currentHistory.giMetrics'
-    );
+`.replaceAll(
+    'giHasPrimary(&selected,count)',
+    secondary
+      ? 'giHasPrimaryForCell(idx,&selected,count)'
+      : 'giHasPrimary(&selected,count)'
+  );

@@ -4,12 +4,12 @@ export function createGpuPassProfiler(device) {
   if (!device.features.has('timestamp-query'))
     throw Error('GPU pass profiling requires timestamp-query support');
   const count = 4096;
-  const queries = device.createQuerySet({ type: 'timestamp', count });
-  const resolved = device.createBuffer({
+  const queries = [device.createQuerySet({ type: 'timestamp', count })];
+  let resolved = device.createBuffer({
     size: count * 8,
     usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
   });
-  const readback = device.createBuffer({
+  let readback = device.createBuffer({
     size: resolved.size,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
@@ -46,8 +46,13 @@ export function createGpuPassProfiler(device) {
         let record;
         if (recording) {
           const index = records.length * 2;
-          if (index + 2 > count)
-            throw Error('GPU profile query capacity exceeded');
+          const chunk = Math.floor(index / count),
+            local = index % count;
+          if (chunk >= 32) throw Error('GPU profile query capacity exceeded');
+          queries[chunk] ??= device.createQuerySet({
+            type: 'timestamp',
+            count,
+          });
           record = {
             index,
             name: kind + ':' + (descriptor.label ?? 'unlabelled'),
@@ -56,9 +61,9 @@ export function createGpuPassProfiler(device) {
           descriptor = {
             ...descriptor,
             timestampWrites: {
-              querySet: queries,
-              beginningOfPassWriteIndex: index,
-              endOfPassWriteIndex: index + 1,
+              querySet: queries[chunk],
+              beginningOfPassWriteIndex: local,
+              endOfPassWriteIndex: local + 1,
             },
           };
         }
@@ -83,8 +88,28 @@ export function createGpuPassProfiler(device) {
     async end() {
       recording = false;
       if (!records.length) return {};
+      const bytes = records.length * 16;
+      if (resolved.size < bytes) {
+        resolved.destroy();
+        readback.destroy();
+        resolved = device.createBuffer({
+          size: queries.length * count * 8,
+          usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+        });
+        readback = device.createBuffer({
+          size: resolved.size,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+      }
       const encoder = originalEncoder.call(device);
-      encoder.resolveQuerySet(queries, 0, records.length * 2, resolved, 0);
+      for (let chunk = 0; chunk * count < records.length * 2; chunk++)
+        encoder.resolveQuerySet(
+          queries[chunk],
+          0,
+          Math.min(count, records.length * 2 - chunk * count),
+          resolved,
+          chunk * count * 8
+        );
       encoder.copyBufferToBuffer(resolved, 0, readback, 0, records.length * 16);
       device.queue.submit([encoder.finish()]);
       await readback.mapAsync(GPUMapMode.READ);
@@ -112,7 +137,7 @@ export function createGpuPassProfiler(device) {
       device.createCommandEncoder = originalEncoder;
       readback.destroy();
       resolved.destroy();
-      queries.destroy();
+      queries.forEach((q) => q.destroy());
     },
   };
 }

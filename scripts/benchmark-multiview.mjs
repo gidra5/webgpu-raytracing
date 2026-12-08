@@ -49,6 +49,7 @@ try {
       }) => {
         const { state, renderer } = window.rendererTest;
         state.setSettings({
+          rayBudget: { enabled: false },
           resolutionScale: 0.5,
           randomSeed: 20250802,
           pixelRenderProbability: 0.125,

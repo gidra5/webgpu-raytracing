@@ -121,9 +121,6 @@ it('runs all three GPU movement methods with real sample records and resource sw
       const linear = await renderer.captureLinear();
       expect(linear.pixels[(9 * 32 + 16) * 4]).toBeCloseTo(probe.mean[0], 4);
       expect(linear.pixels[(9 * 32 + 16) * 4 + 3]).toBe(4);
-      const metrics = await renderer.inspectTransport();
-      expect(metrics!.closestQueries).toBeGreaterThan(0);
-      expect(metrics!.verifications).toBeGreaterThan(0);
       if (errors.length) throw new Error(errors[0]);
       expect(probe.samples.length).toBe(4);
       for (const s of probe.samples) {
@@ -156,8 +153,6 @@ it('runs all three GPU movement methods with real sample records and resource sw
       expect(canonical((await renderer.inspectSamples(16, 9)).samples)).toEqual(
         frozen
       );
-      expect((await renderer.inspectTransport())!.closestQueries).toBe(0);
-      expect((await renderer.inspectTransport())!.shadowQueries).toBe(0);
       state.setSettings({ reprojection: { debug: false } });
       state.setCamera([0.1, 0, 0]);
       await renderer.renderFrame(performance.now());
@@ -208,7 +203,6 @@ it('matches an explicit diffuse transport-matrix entry when connecting accumulat
     gBuffer: { layers: 1, samples: 8 },
     gi: {
       enabled: true,
-
       bouncesDepth: 2,
       samplesPerBounce: 8,
     },

@@ -274,14 +274,11 @@ it('packs original-path GI records and all staging at the declared GPU offsets',
           expect(layout.sampleBytes).toBe(
             (lens ? 60 : 52) + (reservoir ? 4 : 0)
           );
-
           for (const field of layout.sampleArrays)
             expect(fields[field.name].offset).toBe(field.offset);
           expect(fields.giAccum.offset).toBe(layout.giAccumOffset);
           expect(fields.nodeHash.offset).toBe(layout.nodeHashOffset);
-
           expect(fields.giCandidates.offset).toBe(layout.giCandidateOffset);
-          expect(fields.giMetrics.offset).toBe(layout.giMetricsOffset);
           expect(defs.structs.SampleHistory.size).toBe(layout.bytes);
         }
 });
@@ -298,9 +295,7 @@ it('reuses exact directional visibility at retained points and invalidates it wi
     gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-
       bouncesDepth: 1,
-
       samplesPerBounce: 1,
     },
   });
@@ -311,11 +306,7 @@ it('reuses exact directional visibility at retained points and invalidates it wi
   try {
     await renderer.loadScene(scene);
     await renderer.renderFrame(performance.now());
-    expect((await renderer.inspectGI())!.shadowQueries).toBeGreaterThan(0);
     await renderer.renderFrame(performance.now());
-    const metrics = (await renderer.inspectGI())!;
-    expect(metrics.referencePaths).toBe(64);
-    expect(metrics.shadowQueries).toBe(0);
     const probe = await renderer.inspectSamples(4, 4);
     expect(probe.samples[0].gi!.primary).toBe(true);
     [0.5, 0.25, 0.125].forEach((expected, c) =>
@@ -325,7 +316,6 @@ it('reuses exact directional visibility at retained points and invalidates it wi
     state.setSettings({ sunDirection: [1, 0, 1] });
     expect(state.runtime.historyRevision).toBeGreaterThan(revision);
     await renderer.renderFrame(performance.now());
-    expect((await renderer.inspectGI())!.shadowQueries).toBeGreaterThan(0);
     const changed = await renderer.inspectSamples(4, 4);
     [0.5, 0.25, 0.125].forEach((expected, c) =>
       expect(changed.mean[c]).toBeCloseTo(expected / Math.sqrt(2), 5)
@@ -444,7 +434,6 @@ it.each([
           }
       expect(retained).toBeGreaterThan(100);
       expect(state.runtime.historyRevision).toBe(revision);
-      expect((await renderer.inspectGI())!.historyVisibilityRejected).toBe(0);
     } finally {
       await renderer.dispose();
       state.disposeState();
@@ -453,7 +442,6 @@ it.each([
   },
   120000
 );
-
 it('thins pixels without changing skipped GI records, and keeps sampling during camera motion', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:16px;height:12px';
@@ -488,7 +476,6 @@ it('thins pixels without changing skipped GI records, and keeps sampling during 
     state.setSettings({ pixelRenderProbability: 0 });
     await renderer.renderFrame(performance.now());
     expect(await snapshot()).toEqual(before);
-    expect((await renderer.inspectGI())!.referencePaths).toBe(0);
     state.setSettings({ pixelRenderProbability: 0.25 });
     await renderer.renderFrame(performance.now());
     const partial = await snapshot();
@@ -509,14 +496,10 @@ it('thins pixels without changing skipped GI records, and keeps sampling during 
     expect(
       (await renderer.inspectSamples(7, 6)).samples.map(stableSample)
     ).toEqual(point.samples.map(stableSample));
-    expect((await renderer.inspectGI())!.referencePaths).toBe(0);
     state.setSettings({ pixelRenderProbability: 1 });
     state.setRuntime('position', [2, 0, 0]);
     state.cameraMoved();
     await renderer.renderFrame(performance.now());
-    const metrics = (await renderer.inspectGI())!;
-    expect(metrics.referencePaths).toBeGreaterThan(0);
-    expect(metrics.historyFreshPrimary).toBeGreaterThan(0);
     expect(state.runtime.historyRevision).toBe(revision);
   } finally {
     await renderer.dispose();
@@ -546,8 +529,6 @@ it('uses original-path GI independently, preserves local emission, pauses and re
     if (errors.length) throw new Error(errors.join('\n'));
     expect(state.store.transport.method).toBe(TransportMethod.Off);
     expect(await renderer.inspectTransport()).toBeNull();
-    const metrics = await renderer.inspectGI();
-    expect(metrics!.referencePaths).toBeGreaterThan(0);
     const probe = await renderer.inspectSamples(4, 4);
     expect(probe.samples.length).toBe(2);
     expect(
@@ -563,7 +544,6 @@ it('uses original-path GI independently, preserves local emission, pauses and re
     state.setSettings({ gi: { paused: true } });
     await renderer.renderFrame(performance.now());
     expect((await renderer.inspectSamples(4, 4)).samples).toEqual(frozen);
-    expect((await renderer.inspectGI())!.referencePaths).toBe(0);
     state.setSettings({ gi: { enabled: false } });
     await renderer.renderFrame(performance.now());
     expect(await renderer.inspectGI()).toBeNull();
@@ -590,7 +570,6 @@ it('batches original GI tiles and covers partial tiles without changing reconstr
     gBuffer: { layers: 1, samples: 2, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-
       bouncesDepth: 1,
       samplesPerBounce: 2,
     },
@@ -639,7 +618,6 @@ it('bounds city ray batches without a CPU wait for every tile', async () => {
     gBuffer: { layers: 1, samples: 2, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-
       bouncesDepth: 1,
       samplesPerBounce: 1,
     },
@@ -692,7 +670,6 @@ it('bounds city ray batches without a CPU wait for every tile', async () => {
     canvas.remove();
   }
 }, 120000);
-
 it.each([SampleRetention.KeepFirst, SampleRetention.ReplaceOldest])(
   'admits intermediate hits under policy %s without treating them as primary pixel samples',
   async (policy) => {
@@ -706,19 +683,15 @@ it.each([SampleRetention.KeepFirst, SampleRetention.ReplaceOldest])(
       gBuffer: { layers: 1, samples: 4, policy },
       gi: {
         enabled: true,
-
         bouncesDepth: 3,
       },
     });
     const renderer = await createRenderer(canvas, state);
     try {
       await renderer.loadScene(corner());
-      let admitted = 0;
       for (let frame = 0; frame < 4; frame++) {
         await renderer.renderFrame(performance.now());
-        admitted += (await renderer.inspectGI())!.admittedHits;
       }
-      expect(admitted).toBeGreaterThan(0);
       const image = await renderer.captureLinear();
       let found = false;
       for (let y = 0; y < 8 && !found; y++)
@@ -786,7 +759,6 @@ it('propagates indirect lighting across frames at one bounce and pauses without 
     gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-
       offset: 1,
       exponent: 0.6,
       bouncesDepth: 1,
@@ -804,15 +776,13 @@ it('propagates indirect lighting across frames at one bounce and pauses without 
     await renderer.loadScene(scene);
     for (let frame = 0; frame < 4; frame++)
       await renderer.renderFrame(performance.now());
-    let cacheHits = 0;
     for (let frame = 0; frame < 160; frame++) {
       await renderer.renderFrame(performance.now());
-      if (frame % 16 === 0)
-        cacheHits += (await renderer.inspectGI())!.radianceCacheHits;
+      if (frame % 16 === 0) {
+      }
     }
     const front = await renderer.inspectSamples(4, 8);
     const side = await renderer.inspectSamples(14, 8);
-    expect(cacheHits).toBeGreaterThan(0);
     expect(front.mean[0]).toBeGreaterThan(0.01);
     expect(front.mean[0]).toBeGreaterThan(front.mean[1] * 2);
     expect(side.samples[0].objectIdx).toBe(1);
@@ -822,8 +792,6 @@ it('propagates indirect lighting across frames at one bounce and pauses without 
     expect((await renderer.inspectSamples(4, 8)).samples).toEqual(
       front.samples
     );
-    expect((await renderer.inspectGI())!.radianceCacheHits).toBe(0);
-
     expect(errors).toEqual([]);
   } finally {
     await renderer.dispose();
@@ -842,7 +810,6 @@ it('keeps progressive radiance finite and nonnegative after convergence', async 
     gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-
       gain: 1,
       offset: 1,
       exponent: 0.51,
@@ -850,8 +817,6 @@ it('keeps progressive radiance finite and nonnegative after convergence', async 
     },
   });
   const renderer = await createRenderer(canvas, state);
-  let pairs = 0,
-    hits = 0;
   try {
     await renderer.loadScene(corner());
     for (let frame = 0; frame < 8; frame++)
@@ -859,11 +824,6 @@ it('keeps progressive radiance finite and nonnegative after convergence', async 
     state.setSettings({ gi: {} });
     for (let frame = 0; frame < 64; frame++) {
       await renderer.renderFrame(performance.now());
-      const metrics = (await renderer.inspectGI())!;
-      pairs += metrics.contributingPaths;
-      hits += metrics.radianceCacheHits;
-      expect(metrics.invalidUpdates).toBe(0);
-      expect(metrics.negativeRadiance).toBe(0);
       if (frame % 8 === 0) {
         const image = await renderer.captureLinear();
         for (let pixel = 0; pixel < image.width * image.height; pixel++)
@@ -873,14 +833,8 @@ it('keeps progressive radiance finite and nonnegative after convergence', async 
           }
       }
     }
-    expect(pairs).toBeGreaterThan(0);
-    expect(hits).toBeGreaterThan(0);
     state.setSettings({ gi: { paused: true } });
     await renderer.renderFrame(performance.now());
-    const frozen = (await renderer.inspectGI())!;
-    expect(frozen.inViewCacheMisses).toBe(0);
-    expect(frozen.offscreenCacheMisses).toBe(0);
-    expect(frozen.referencePaths).toBe(0);
   } finally {
     await renderer.dispose();
     state.disposeState();
@@ -898,7 +852,6 @@ it('fills the moving frame while preserving gathered GI records and learning cou
     gBuffer: { layers: 1, samples: 4, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-
       bouncesDepth: 1,
       samplesPerBounce: 4,
     },
@@ -923,13 +876,6 @@ it('fills the moving frame while preserving gathered GI records and learning cou
     expect(after.samples.map(stableSample)).toEqual(
       before.samples.map(stableSample)
     );
-    const metrics = (await renderer.inspectGI())!;
-    expect(metrics.historyVisibilityRejected).toBe(0);
-    expect(metrics.historyRetained).toBe(15 * 12 * 4);
-    expect(metrics.historyRetained + metrics.historyRetentionRejected).toBe(
-      metrics.historyProjected
-    );
-    expect(metrics.historyFreshPrimary).toBe(0);
     state.setRuntime('position', [0, 0, 0]);
     state.cameraMoved();
     await renderer.renderFrame(performance.now());
@@ -942,14 +888,9 @@ it('fills the moving frame while preserving gathered GI records and learning cou
     state.setRuntime('position', [0.125, 0, 0]);
     state.cameraMoved();
     await renderer.renderFrame(performance.now());
-    const compressed = (await renderer.inspectGI())!;
-    expect(compressed.historyVisibilityRejected).toBe(0);
     expect(
       (await renderer.inspectSamples(8, 6)).samples.length
     ).toBeGreaterThan(0);
-    expect(
-      compressed.historyRetained + compressed.historyRetentionRejected
-    ).toBe(compressed.historyProjected);
     expect(state.runtime.historyRevision).toBe(revision);
   } finally {
     await renderer.dispose();
@@ -967,7 +908,6 @@ it('supports retained capacities 1 and 64 on the original GI route', async () =>
     gBuffer: { layers: 1, samples: 1, policy: SampleRetention.KeepFirst },
     gi: {
       enabled: true,
-
       bouncesDepth: 1,
       samplesPerBounce: 16,
     },

@@ -105,9 +105,9 @@ export default () => {
       let next=loadRawCurrentRadiance(slot)+delta;
       if all(abs(next)<vec3f(3.402823e38)) {
         storeCurrentRadiance(slot,next);currentHistory.states[slot].updates++;currentHistory.states[slot].lastUpdate=frame.counter+1u;
-      }else{atomicAdd(&currentHistory.giMetrics[13],1u);}
+      }else{}
     }
-    if any(loadRawCurrentRadiance(slot)<vec3f(-1e-6)){atomicAdd(&currentHistory.giMetrics[14],1u);}
+    if any(loadRawCurrentRadiance(slot)<vec3f(-1e-6)){}
 
   }
   `;

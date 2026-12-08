@@ -4,6 +4,7 @@ import { createServer } from 'vite';
 import { cpus, platform, release, totalmem } from 'node:os';
 
 const options = {
+  batch: Number(process.env.PROFILE_BATCH ?? 65536),
   width: Number(process.env.PROFILE_WIDTH ?? 160),
   height: Number(process.env.PROFILE_HEIGHT ?? 90),
   warmup: Number(process.env.PROFILE_WARMUP ?? 12),
@@ -11,6 +12,8 @@ const options = {
   cpuFrames: Number(process.env.PROFILE_CPU_FRAMES ?? 6),
   gpuFrames: Number(process.env.PROFILE_GPU_FRAMES ?? 3),
   probability: Number(process.env.PROFILE_PROBABILITY ?? 0.25),
+  rays: process.env.PROFILE_RAYS === '1',
+  queriesPerPixel: Number(process.env.PROFILE_QUERIES ?? 1),
   samples: Number(process.env.PROFILE_SAMPLES ?? 1),
   grace: Number(process.env.PROFILE_GRACE ?? 2),
   method: Number(process.env.PROFILE_SAMPLER ?? 0),
@@ -109,7 +112,8 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(
     'http://127.0.0.1:3109/webgpu-raytracing/?capture&manual=1' +
-      (options.scopes ? '&profile' : '')
+      (options.scopes ? '&profile' : '') +
+      ('&ray-batch=' + options.batch)
   );
   await page.waitForFunction(() => window.rendererTest, undefined, {
     timeout: 120000,
@@ -267,19 +271,24 @@ try {
           s = Math.sin(a / 2),
           c = Math.cos(a / 2),
           q = pose.q;
-        t.state.setCamera(
-          [
+        t.state.setRuntime(
+          'position',
+          new Float32Array([
             pose.p[0] + (options.acceptance ? 0 : 0.01 * Math.sin(a)),
             pose.p[1],
             pose.p[2],
-          ],
-          [
+          ])
+        );
+        t.state.setRuntime(
+          'orientation',
+          new Float32Array([
             q[0] * c - q[2] * s,
             q[1] * c + q[3] * s,
             q[2] * c + q[0] * s,
             q[3] * c - q[1] * s,
-          ]
+          ])
         );
+        t.state.cameraMoved();
       }
       stats = {
         submissions: 0,
@@ -355,6 +364,12 @@ try {
           debugCacheStatistics: options.statistics,
           randomSeed: 20250802,
           pixelRenderProbability: options.probability,
+          rayBudget: {
+            enabled: options.rays,
+            unit: 'queries',
+            scaling: 'per-pixel',
+            perPixel: options.queriesPerPixel,
+          },
           sampling: { method: options.method },
           gBuffer: {
             samples: options.samples,
@@ -389,7 +404,10 @@ try {
         if (!options.acceptance)
           for (let i = 0; i < options.warmup; i++) await frame(false);
         if (variant.frozen) {
-          t.state.setSettings({ pixelRenderProbability: 0 });
+          t.state.setSettings({
+            pixelRenderProbability: 0,
+            rayBudget: { perPixel: 0, fixed: 0 },
+          });
           // Flush the previous frame's dirty upload before measuring cache reuse.
           await frame(false);
           await frame(false);
@@ -403,7 +421,9 @@ try {
       },
       async warmup(moving) {
         step = 0;
-        t.state.setCamera(pose.p, pose.q);
+        t.state.setRuntime('position', new Float32Array(pose.p));
+        t.state.setRuntime('orientation', new Float32Array(pose.q));
+        t.state.cameraMoved();
         for (let i = 0; i < options.warmup; i++) await frame(moving);
       },
       dispose() {

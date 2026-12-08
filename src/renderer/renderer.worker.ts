@@ -6,9 +6,9 @@ import { createRenderer } from '../render';
 import {
   loadCatalogScene,
   resetScene,
-  resourcePreferences,
   sceneCamera,
   settingsForScene,
+  sceneCatalog,
 } from '../scene/catalog';
 import type { SceneAsset, SceneCamera } from '../scene/gltf';
 import type { RenderViewport } from '../renderSurface';
@@ -115,6 +115,7 @@ function publish(force = false) {
     timings: clone(r.timings),
     animation: clone(r.animation),
     sampling: clone(r.sampling),
+    rays: clone(r.rays),
   };
   if (r.clips !== lastClips) {
     patch.clips = clone(r.clips);
@@ -183,8 +184,14 @@ async function load(
   abort: AbortController,
   request: number
 ) {
+  if (!sceneCatalog.some((entry) => entry.id === id))
+    throw Error('Unknown scene: ' + id);
   state.setRuntime('loadingTitle', 'Loading scene…');
   const start = performance.now();
+  await renderer.unloadScene();
+  scene = undefined;
+  resetCamera = undefined;
+  abort.signal.throwIfAborted();
   const input = await loadCatalogScene(
     id,
     profile,
@@ -196,12 +203,11 @@ async function load(
     renderer.textureCompressionSupported
   );
   abort.signal.throwIfAborted();
+  // Prepare the final scene configuration once, before allocating its caches
+  // and compiling pipelines. Applying it afterward compiled the old layout first.
+  resetScene(state, input, id, true);
   await renderer.loadScene(input, abort.signal);
   abort.signal.throwIfAborted();
-  state.setSettings(
-    settingsForScene(input, id, resourcePreferences(state.store))
-  );
-  resetScene(state, input, id, true);
   resetCamera = {
     name: 'Reset',
     position: Array.from(state.runtime.position),

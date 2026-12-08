@@ -63,8 +63,8 @@ export default (
       }
     }
     currentHistory.guides[index]=guide;
-    atomicAdd(&currentHistory.metrics[0],transportQueries.x);atomicAdd(&currentHistory.metrics[1],transportQueries.y);
-    if evaluated{atomicAdd(&currentHistory.metrics[2],1u);}
+
+    if evaluated{}
   }
   fn transportCompatible(a:HistorySample,b:HistorySample)->bool {
     let footprint=max(a.transport.area/max(a.weight,1e-20),b.transport.area/max(b.weight,1e-20));
@@ -128,9 +128,9 @@ export default (
     if ${t.adaptiveVerification} && probability>0.0 && !trusted{probability=1.0;}
     s.transport.verificationProbability=probability;
     let verify=random_1()<probability;
-    atomicAdd(&currentHistory.metrics[3],1u);
-    if verify{atomicAdd(&currentHistory.metrics[4],1u);}
-    if transportIsIndirect(u){atomicAdd(&currentHistory.metrics[7],1u);if prediction.a>0.0{atomicAdd(&currentHistory.metrics[8],1u);}}
+
+    if verify{}
+    if transportIsIndirect(u){if prediction.a>0.0{}}
     var observation=prediction.rgb;var corrected=prediction.rgb;
     if verify {
       observation=transportFullReference(info,u);
@@ -249,7 +249,7 @@ export default (
         let forward=transportProposalPDF(proposal,u,${t.step},TRANSPORT_SPATIAL);let reverse=transportProposalPDF(u,proposal,${t.step},TRANSPORT_SPATIAL);
         let alpha=min(1.0,transportDensity(proposal,TRANSPORT_SPATIAL)*reverse/(transportDensity(u,TRANSPORT_SPATIAL)*forward));
         accepted=u32(random_1()<alpha);if accepted!=0u{u=proposal;}
-        atomicAdd(&currentHistory.metrics[5],1u);atomicAdd(&currentHistory.metrics[6],accepted);
+
         weight=mass/transportDensity(u,TRANSPORT_SPATIAL);`
         }
         currentHistory.samples[idx*SAMPLE_CAPACITY+index]=transportObservation(old,parent,u,base,weight,mass,pixel,guideIndex,accepted);
@@ -261,7 +261,7 @@ export default (
       if s.birth!=0u {sum+=s.contribution*s.weight;actual++;}
     }
     textureStore(imageTexture,pixel,layer,vec4f(sum,f32(actual)));
-    atomicAdd(&currentHistory.metrics[0],transportQueries.x);atomicAdd(&currentHistory.metrics[1],transportQueries.y);
+
   }
   @compute @workgroup_size(16,16)
   fn publishField(@builtin(global_invocation_id) id:vec3u) {

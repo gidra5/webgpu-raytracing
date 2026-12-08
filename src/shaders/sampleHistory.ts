@@ -74,16 +74,15 @@ export function sampleHistoryLayout(
   const guideOffset =
     fieldOffset + (transport ? pixels * LIGHT_FIELD_BYTES : 0);
   guides = transport ? Math.max(1, guides) : 0;
-  const metricsOffset = guideOffset + guides * GUIDE_BYTES;
+  const fieldsEnd = guideOffset + guides * GUIDE_BYTES;
   const nodeHashSlots = gi ? slots * 2 + 1 : 0;
-  const nodeHashOffset = metricsOffset + (transport ? 64 : 0);
+  const nodeHashOffset = fieldsEnd;
   const giAccumOffset = nodeHashOffset + nodeHashSlots * 4;
   const giScratchEnd = giAccumOffset + (gi ? slots * 32 : 0);
   const giCandidateOffset = Math.ceil(giScratchEnd / 16) * 16;
   const giCandidateBytes = gi ? (lens ? 72 : reservoir ? 60 : 56) : 0;
-  const giMetricsOffset =
-    giCandidateOffset + (gi ? pixels * giCandidateBytes : 0);
-  const bytes = gi ? Math.ceil((giMetricsOffset + 128) / 8) * 8 : giAccumOffset;
+  const giEnd = giCandidateOffset + (gi ? pixels * giCandidateBytes : 0);
+  const bytes = gi ? Math.ceil(giEnd / 8) * 8 : giAccumOffset;
   return {
     pixels,
     capacity,
@@ -101,13 +100,11 @@ export function sampleHistoryLayout(
     fieldOffset,
     guideOffset,
     guides,
-    metricsOffset,
     headsOffset,
     linksOffset,
     bytes,
     giAccumOffset,
     giCandidateOffset,
-    giMetricsOffset,
   };
 }
 /** Preserve columnar viewport records when only its grace reservation changes.
@@ -314,7 +311,6 @@ export function sampleHistoryTypes(
     guides:array<TransportGuide,${Math.max(1, guides)}>,`
         : ''
     }
-    ${transport ? `metrics:array<${word},16>,` : ''}
     ${
       gi && !sparse
         ? `
@@ -335,7 +331,6 @@ export function sampleHistoryTypes(
         return padding ? `_giAlign:array<u32,${padding}>,` : '';
       })()}
       giCandidates:array<GICandidate,${pixels}>,
-      giMetrics:array<${word},32>,
     `
         : ''
     }

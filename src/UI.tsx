@@ -36,6 +36,10 @@ import {
 } from './MultiviewSettings';
 import type { CacheSnapshot } from './multiview/inspection';
 import { samplingNotices } from './sampling/notices';
+import {
+  raySchedulerActive,
+  raySchedulerInactiveReason,
+} from './rays/settings';
 import { secondaryCacheActive } from './secondaryCache';
 import { sampleHistoryLayout, guideTileCount } from './shaders/sampleHistory';
 export type UIActions = {
@@ -91,38 +95,6 @@ export default function UI(props: { actions: UIActions }) {
   };
   const [tab, setTab] = createSignal('Scene'),
     [collapsed, setCollapsed] = createSignal(false);
-  const [transportMetrics, setTransportMetrics] = createSignal('');
-  const [giMetrics, setGIMetrics] = createSignal('');
-  const readGIMetrics = async () => {
-    try {
-      const m = (await props.actions.inspectGI?.()) as
-        | Record<string, number>
-        | null
-        | undefined;
-      setGIMetrics(
-        m
-          ? `${m.referencePaths} observation paths · ${m.radianceCacheHits} radiance-cache hits · ${m.inViewCacheMisses} in-view misses (${m.sideMismatchCacheMisses} wrong side) · ${m.offscreenCacheMisses} outside-view misses · ${m.invalidUpdates} invalid updates · ${m.negativeRadiance} negative records · ${m.historyRetained} gathered records · ${m.historyRetentionRejected} unselected candidates · ${m.historyVisibilityRejected} visibility rejections · ${m.historyOutOfView} outside-view candidates · ${m.historyFreshPrimary} fresh primaries · ${m.admittedHits} admitted hits`
-          : 'Render a GI frame to read statistics.'
-      );
-    } catch (e) {
-      setGIMetrics(String(e));
-    }
-  };
-  const readTransportMetrics = async () => {
-    try {
-      const value = (await props.actions.inspectTransport?.()) as
-        | Record<string, number>
-        | null
-        | undefined;
-      setTransportMetrics(
-        value
-          ? `${value.closestQueries.toLocaleString()} intersection queries · ${value.shadowQueries.toLocaleString()} visibility queries. ${value.verifications.toLocaleString()} / ${value.refinements.toLocaleString()} sample updates verified; ${value.cacheHits.toLocaleString()} / ${value.indirectEvaluations.toLocaleString()} indirect cache hits.`
-          : 'Render a frame to read statistics.'
-      );
-    } catch (error) {
-      setRuntime('error', String(error));
-    }
-  };
   const [bvh, setBvh] = createSignal({ ...store.bvh });
   createEffect(() =>
     setBvh({
@@ -203,7 +175,14 @@ export default function UI(props: { actions: UIActions }) {
         aria-label={label}
         value={get(path)}
         onChange={(e) => {
-          if (!set(path, Number(e.currentTarget.value)))
+          if (
+            !set(
+              path,
+              typeof get(path) === 'string'
+                ? e.currentTarget.value
+                : Number(e.currentTarget.value)
+            )
+          )
             e.currentTarget.value = String(get(path));
         }}
       >
@@ -827,16 +806,51 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Sampling',
               <>
-                {number(
-                  'Pixel rendering probability',
-                  'pixelRenderProbability',
-                  0,
-                  1
-                )}
-                <p class="hint">
-                  Skipped pixels retain reprojected samples. 0 runs reprojection
-                  only; 1 samples every pixel.
-                </p>
+                {check('Adaptive ray scheduling', 'rayBudget.enabled')}
+                <Show
+                  when={raySchedulerActive(store)}
+                  fallback={
+                    <>
+                      {number(
+                        'Pixel rendering probability',
+                        'pixelRenderProbability',
+                        0,
+                        1
+                      )}
+                      <p class="hint">
+                        Skipped pixels retain reprojected samples. 0 runs
+                        reprojection only; 1 samples every pixel.
+                      </p>
+                      <p class="hint">{raySchedulerInactiveReason(store)}</p>
+                    </>
+                  }
+                >
+                  {select('Budget scaling', 'rayBudget.scaling', {
+                    'Per render pixel': 'per-pixel',
+                    'Fixed per frame': 'fixed',
+                  })}
+                  <Show
+                    when={store.rayBudget.scaling === 'per-pixel'}
+                    fallback={number(
+                      'Sampling/GI jobs per frame',
+                      'rayBudget.fixed',
+                      0,
+                      16777216,
+                      1
+                    )}
+                  >
+                    {number(
+                      'Sampling/GI jobs per pixel',
+                      'rayBudget.perPixel',
+                      0,
+                      64
+                    )}
+                  </Show>
+                  <p class="hint">
+                    The budget sets sampling/GI jobs per frame. Zero pauses
+                    lighting.
+                  </p>
+                </Show>
                 {select('Mesh light sampling', 'meshLightSampling', {
                   'Area only': MeshLightSampling.Area,
                   'Area + BRDF mixture': MeshLightSampling.AreaBRDFMixture,
@@ -996,6 +1010,11 @@ export default function UI(props: { actions: UIActions }) {
               false,
               [
                 'pixelRenderProbability',
+                'rayBudget.unit',
+                'rayBudget.enabled',
+                'rayBudget.scaling',
+                'rayBudget.perPixel',
+                'rayBudget.fixed',
                 'sampling.method',
                 'meshLightSampling',
                 'sampling.visibilityMode',
@@ -1258,12 +1277,7 @@ export default function UI(props: { actions: UIActions }) {
                     samples; independent rays correct their errors. Requires
                     diffuse shading and a pinhole camera.
                   </p>
-                  <Show when={props.actions.inspectTransport}>
-                    <button onClick={() => void readTransportMetrics()}>
-                      Read transport statistics
-                    </button>
-                    <output class="hint">{transportMetrics()}</output>
-                  </Show>
+
                   <Show
                     when={
                       store.transport.correctness ===
@@ -1296,7 +1310,9 @@ export default function UI(props: { actions: UIActions }) {
               <>
                 {check('Shared indirect lighting', 'gi.enabled')}
                 {number('Bounces', 'gi.bouncesDepth', 1, 16, 1)}
-                {number('Samples per frame', 'gi.samplesPerBounce', 1, 16, 1)}
+                <Show when={!raySchedulerActive(store)}>
+                  {number('Samples per frame', 'gi.samplesPerBounce', 1, 16, 1)}
+                </Show>
                 <Show when={store.gi.enabled}>
                   <Show when={store.transport.method === TransportMethod.Off}>
                     {check('Pause GI updates', 'gi.paused')}
@@ -1337,12 +1353,6 @@ export default function UI(props: { actions: UIActions }) {
                       frames. Bounces limits fresh tracing per update; uncached
                       endpoints receive fresh direct lighting.
                     </p>
-                    <Show when={props.actions.inspectGI}>
-                      <button onClick={() => void readGIMetrics()}>
-                        Read GI statistics
-                      </button>
-                      <output class="hint">{giMetrics()}</output>
-                    </Show>
                   </Show>
                   <button onClick={() => appState.resetCounter()}>
                     Restart GI and samples

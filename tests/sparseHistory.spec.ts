@@ -8,6 +8,145 @@ import {
   gatherSparseSamples,
 } from '../src/sparseHistory';
 
+it('drops unused reservation slack when layers shrink and preserves matching grids', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let dispose = () => {},
+    change = (n: number) => {
+      void n;
+    };
+  const history = createRoot((stop) => {
+    dispose = stop;
+    const [layers, setLayers] = createSignal(8);
+    change = setLayers;
+    return createSparseHistory(gpu, () => ({
+      grids: [
+        { key: 'a', width: 16, height: 16, layers: layers() },
+        { key: 'b', width: 8, height: 8, layers: 2 },
+      ],
+      capacity: 2,
+      recordWords: 13,
+      label: 'Layer reduction',
+    }));
+  });
+  try {
+    const previous = history()!;
+    await previous.ensure(4096);
+    const source = previous.buffers()[0];
+    const pipeline = gpu.computePipeline({
+      shader: (x) =>
+        `struct Words{values:array<atomic<u32>>}${x.bindVarBuffer('storage', 'current:Words', source)}${sparseHistoryWGSL('s', previous.layout, 'current', 'current')}@compute @workgroup_size(1)fn main(){var w:array<u32,13>;w[0]=11u;w[8]=99u;sStore(${(16 * 16 * 8 + 64) * 2}u,w);}`,
+    });
+    const e = gpu.device.createCommandEncoder();
+    gpu.computePass(e, {}, (p) => {
+      p.setPipeline(pipeline.pipeline);
+      pipeline.bindGroups.forEach((g, i) => p.setBindGroup(i, g));
+      p.dispatchWorkgroups(1);
+    });
+    gpu.device.queue.submit([e.finish()]);
+    change(1);
+    const current = history()!,
+      buffer = current.buffers()[0],
+      read = gpu.device.createBuffer({
+        size: buffer.size,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+    try {
+      const e = gpu.device.createCommandEncoder();
+      e.copyBufferToBuffer(buffer, read);
+      gpu.device.queue.submit([e.finish()]);
+      await read.mapAsync(GPUMapMode.READ);
+      const words = new Uint32Array(read.getMappedRange());
+      const at = sparseHistoryAddress(current.layout, words, (256 + 64) * 2);
+      expect(at).toBeGreaterThan(0);
+      expect(words[at]).toBe(11);
+      expect(words[at + 8]).toBe(99);
+      expect(current.reservation).toBeLessThan(previous.reservation);
+      read.unmap();
+    } finally {
+      read.destroy();
+    }
+  } finally {
+    dispose();
+    gpu.dispose();
+  }
+});
+
+it('resizes both banks without moving live handles and recovers from allocation failure', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let dispose = () => {};
+  const arena = createRoot((stop) => {
+    dispose = stop;
+    return createSparseHistory(gpu, () => ({
+      grids: [{ width: 16, height: 16, layers: 8 }],
+      capacity: 4,
+      recordWords: 13,
+      label: 'Managed arena',
+    }));
+  })()!;
+  try {
+    for (let bank = 0; bank < 2; bank++) {
+      const source = arena.buffers()[bank];
+      const p = gpu.computePipeline({
+        shader: (x) =>
+          `struct Words{values:array<atomic<u32>>}${x.bindVarBuffer('storage', 'current:Words', source)}${sparseHistoryWGSL('s', arena.layout, 'current', 'current')}@compute @workgroup_size(1)fn main(){var w:array<u32,13>;w[0]=${bank + 17}u;w[8]=71u;w[9]=19u;sStore(${256 * 4}u,w);}`,
+      });
+      const e = gpu.device.createCommandEncoder();
+      gpu.computePass(e, {}, (pass) => {
+        pass.setPipeline(p.pipeline);
+        p.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
+        pass.dispatchWorkgroups(1);
+      });
+      gpu.device.queue.submit([e.finish()]);
+    }
+    await arena.ensure(4096);
+    await arena.repack(8);
+    for (let bank = 0; bank < 2; bank++) {
+      const source = arena.buffers()[bank],
+        read = gpu.device.createBuffer({
+          size: source.size,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        });
+      try {
+        const e = gpu.device.createCommandEncoder();
+        e.copyBufferToBuffer(source, read);
+        gpu.device.queue.submit([e.finish()]);
+        await read.mapAsync(GPUMapMode.READ);
+        const words = new Uint32Array(read.getMappedRange());
+        const at = sparseHistoryAddress(arena.layout, words, 256 * 4);
+        expect(at).toBeGreaterThan(0);
+        expect(Array.from(words.slice(at, at + 10))).toMatchObject({
+          0: bank + 17,
+          8: 71,
+          9: 19,
+        });
+        expect(words[14]).toBe(1);
+        expect(words[15]).toBe(8);
+        read.unmap();
+      } finally {
+        read.destroy();
+      }
+    }
+    const old = arena.buffers(),
+      create = gpu.device.createBuffer;
+    gpu.device.createBuffer = (d) => {
+      if (d.label === 'Managed arena 1') throw Error('Injected failure');
+      return create.call(gpu.device, d);
+    };
+    try {
+      await expect(arena.ensure(64)).rejects.toThrow(
+        'previous cache is retained'
+      );
+      expect(arena.buffers()).toBe(old);
+      expect(arena.sampleReservation).toBe(8);
+    } finally {
+      gpu.device.createBuffer = create;
+    }
+  } finally {
+    dispose();
+    gpu.dispose();
+  }
+});
+
 it('allocates no payload for empty quotas, including layer zero', async () => {
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
   let dispose = () => {};

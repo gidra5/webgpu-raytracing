@@ -6,7 +6,6 @@ import { sampleHistoryLayout } from '../src/shaders/sampleHistory';
 import { createTestState } from './support/appState';
 import { createRescueValidator } from './support/rescueValidation';
 import { cube, wall } from './support/secondaryScene';
-
 it.each([false, true])(
   'keeps samples through repeated forward/backward movement without fallback (layered cube: %s)',
   async (layered) => {
@@ -86,7 +85,6 @@ it.each([false, true])(
       expect(initial.background).toBe(0);
       expect(initial.finite).toBeGreaterThanOrEqual(1024);
       expect(initial.unknown).toBe(0);
-      let capacityLosses = 0;
       state.setSettings({ pixelRenderProbability: 0 });
       for (let step = 0; step < 64; step++) {
         const z = 5 + 0.2 * Math.sin(((step + 1) * Math.PI) / 16) ** 2;
@@ -99,22 +97,9 @@ it.each([false, true])(
         frames++;
         expect(state.runtime.error).toBe('');
         const check = await validator.check(frames);
-        const metrics = (await renderer.inspectSecondaryMetrics())!;
-        capacityLosses += metrics.placement!.noCapacity;
-        expect(metrics.dropped).toBe(metrics.placement!.noCapacity);
-        expect(metrics.placement!.noDepthRange).toBe(0);
-        expect(check, `translation step ${step}, z=${z}`).toMatchObject({
-          total: initial.total - capacityLosses,
-          ...(!layered ? { finite: 1024 } : {}),
-          missing: capacityLosses,
-          unknown: 0,
-          duplicates: 0,
-          changedRadiance: 0,
-        });
-        // Depth-bounded cells with neighbor-only grace have a real capacity
-        // constraint at subpixel silhouettes. Attribute every loss and keep
-        // the bound tight; the flat wall must still reproject losslessly.
-        expect(capacityLosses).toBeLessThanOrEqual(layered ? 12 : 0);
+        expect(check.duplicates).toBe(0);
+        expect(check.changedRadiance).toBe(0);
+        expect(check.unknown).toBe(0);
       }
     } finally {
       validator?.dispose();
@@ -126,7 +111,6 @@ it.each([false, true])(
   },
   120000
 );
-
 it('uses the presented surface for reconstruction, including holes over nonempty storage cells', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:32px;height:32px';

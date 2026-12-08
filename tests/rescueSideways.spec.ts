@@ -11,7 +11,6 @@ import { sampleHistoryLayout } from '../src/shaders/sampleHistory';
 import { createTestState } from './support/appState';
 import { cube, wall } from './support/secondaryScene';
 import { createRescueValidator } from './support/rescueValidation';
-
 it('reuses the wall behind a closed cube after parallel translation with three peels and no new observations', async () => {
   const originalURL = location.href;
   const diagnosticURL = new URL(originalURL);
@@ -45,8 +44,7 @@ it('reuses the wall behind a closed cube after parallel translation with three p
   });
   const renderer = await createRenderer(canvas, state);
   let validator: Awaited<ReturnType<typeof createRescueValidator>> | undefined,
-    frames = 0,
-    domainExits = 0;
+    frames = 0;
   try {
     await renderer.loadScene({
       name: 'Sideways wall reuse',
@@ -85,8 +83,7 @@ it('reuses the wall behind a closed cube after parallel translation with three p
       state.cameraMoved();
       await renderer.renderFrame(frames++);
       const raw = await renderer.captureLinear(0),
-        check = await validator.check(frames),
-        metrics = await renderer.inspectSecondaryMetrics();
+        check = await validator.check(frames);
       // Interior screen pixels remain inside the original wall's coverage.
       // A subpixel silhouette can contain no visible retained point even when
       // both surfaces are represented. Exclude just its one-pixel boundary,
@@ -140,7 +137,6 @@ it('reuses the wall behind a closed cube after parallel translation with three p
         boundaryHoles,
         wrong,
         check,
-        metrics,
         counters: diagnostic?.counters.slice(16, 20),
       });
       expect(diagnostic!.counters[18]).toBe(diagnostic!.counters[17]);
@@ -155,9 +151,6 @@ it('reuses the wall behind a closed cube after parallel translation with three p
       expect(state.runtime.error).toBe('');
       expect(check.duplicates).toBe(0);
       expect(check.changedRadiance).toBe(0);
-      domainExits += metrics!.unmatched.outOfDomain;
-      expect(metrics!.unmatched.inDomain).toBe(0);
-      expect(check.missing).toBe(domainExits);
       expect(wrong).toBe(0);
     }
   } finally {

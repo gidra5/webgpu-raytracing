@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 
 // Exercise the real startup route, including the compositor. GPU-test flags and
 // tiny manual captures can conceal cold native pipeline compilation failures.
-const output = '.cache/worker-startup';
+const output = process.env.WORKER_OUTPUT ?? '.cache/worker-startup';
 await mkdir(output, { recursive: true });
 const server = await createServer({
   server: { host: '127.0.0.1', port: 3138, strictPort: true, hmr: false },
@@ -95,7 +95,7 @@ try {
   await page.getByRole('tab', { name: 'Render', exact: true }).click();
   await page
     .locator('summary')
-    .filter({ hasText: /^Quality and sampling/ })
+    .filter({ hasText: /^Quality$/ })
     .click();
   const scale = page.getByRole('spinbutton', {
     name: 'Resolution scale',

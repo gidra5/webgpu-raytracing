@@ -22,6 +22,64 @@ import {
   MeshLightSampling,
   VisibilityMode,
 } from '../src/store';
+it('edits adaptive dispatch sizes without resetting history and fits the narrow sampling panel', async () => {
+  appState.setSettings({
+    ...structuredClone(defaultSettings),
+    rayBudget: { ...defaultSettings.rayBudget, enabled: true },
+    reprojection: { ...defaultSettings.reprojection, secondaryPlanes: true },
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const original = { width: window.innerWidth, height: window.innerHeight };
+  const dispose = render(
+    () => (
+      <UI
+        actions={{
+          selectScene: async () => {},
+          scenes: () => [],
+          resetCamera: () => {},
+          resetSettings: () => {},
+          defaults: () => defaultSettings,
+          cameras: () => [],
+        }}
+      />
+    ),
+    host
+  );
+  try {
+    host.querySelector<HTMLButtonElement>('#tab-Render')!.click();
+    const section = [...host.querySelectorAll('summary')].find(
+      (s) => s.textContent === 'Sampling'
+    )!.parentElement as HTMLDetailsElement;
+    section.open = true;
+    const revision = appState.runtime.historyRevision;
+    expect(host.querySelector('[aria-label="Budget unit"]')).toBeNull();
+    const scaling = host.querySelector<HTMLSelectElement>(
+      '[aria-label="Budget scaling"]'
+    )!;
+    scaling.value = 'fixed';
+    scaling.dispatchEvent(new Event('change', { bubbles: true }));
+    const fixed = [...section.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('Sampling/GI jobs per frame'))!
+      .querySelector('input')!;
+    fixed.value = '7';
+    fixed.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.rayBudget.fixed).toBe(7);
+    expect(appState.runtime.historyRevision).toBe(revision);
+    expect(section.textContent).not.toContain('lighting queries');
+    expect(section.textContent).not.toContain('credits');
+    await page.viewport(320, 480);
+    await new Promise((r) => requestAnimationFrame(r));
+    const scroll = host.querySelector<HTMLElement>('.settings-scroll')!;
+    expect(scroll.scrollWidth).toBeLessThanOrEqual(scroll.clientWidth);
+  } finally {
+    dispose();
+    host.remove();
+    await page.viewport(original.width, original.height);
+    appState.setSettings(structuredClone(defaultSettings));
+    appState.setRuntime('rays', { allowance: 0 });
+  }
+});
 it('applies multiview drafts without resetting sampling and fits a narrow panel', () => {
   const state = createTestState(),
     host = document.createElement('div');

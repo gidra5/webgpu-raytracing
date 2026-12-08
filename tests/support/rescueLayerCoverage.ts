@@ -3,6 +3,7 @@ import { sampleHistoryLayout } from '../../src/shaders/sampleHistory';
 import {
   sparseHistoryAddress,
   sparseHistoryLayoutFromHeader,
+  sparseSamplePayload,
 } from '../../src/sparseHistory';
 
 /** Opt-in readback, outside measured frames. Measures a hypothetical prefix of
@@ -31,6 +32,9 @@ export async function rescueLayerCoverage(
   const scratch = new Uint32Array(
     await renderer.readBuffer('Cell admission and presentation scratch')
   );
+  const offers = scratch[3] + (secondaryLayout.dense + secondary[2]) * capacity;
+  const transient = scratch.length - (4 + scratch[2] * 2 + offers);
+  if (transient < 0) throw Error('Invalid compact cache scratch layout');
   const { device, resources } = renderer.debugGPU!;
   const geometry = [...resources].find(
     (r) => r.label === 'Layer geometry normals and depth'
@@ -96,20 +100,30 @@ export async function rescueLayerCoverage(
   );
   let visible = 0;
   for (let source = 0; source < layout.slots + secondarySlots; source++) {
+    const isPrimary = source < layout.slots;
+    const words = isPrimary ? primary : secondary;
+    const storage = isPrimary ? primaryLayout : secondaryLayout;
+    const at = sparseHistoryAddress(
+      storage,
+      words,
+      isPrimary ? source : source - layout.slots
+    );
+    if (at < 0) continue;
+    const point =
+      1 + (at - sparseSamplePayload(storage, words[2])) / storage.recordWords;
+    const metadata = point + (isPrimary ? 0 : scratch[0]);
     let birth: number,
       object: number,
       plane = 0,
       layer: number;
     if (source < layout.slots) {
-      const at = sparseHistoryAddress(primaryLayout, primary, source);
-      birth = at < 0 ? 0 : primary[at + 8];
-      object = at < 0 ? 0 : primary[at + 7];
+      birth = primary[at + 8];
+      object = primary[at + 7];
       layer = Math.floor(source / capacity / (width * height));
     } else {
       const slot = source - layout.slots;
-      const at = sparseHistoryAddress(secondaryLayout, secondary, slot);
-      birth = at < 0 ? 0 : secondary[at + 8];
-      object = at < 0 ? 0 : secondary[at + 7];
+      birth = secondary[at + 8];
+      object = secondary[at + 7];
       let cell = Math.floor(slot / capacity);
       for (const axis of [width, width, height, height]) {
         plane++;
@@ -123,7 +137,7 @@ export async function rescueLayerCoverage(
     }
     if (!birth || object === 0xffffffff) continue;
     retainedByLayer[layer!]++;
-    const displayCell = scratch[4 + source];
+    const displayCell = scratch[transient + 4 + metadata];
     // Classification uses the true sample position and current visibility. A
     // hidden sample does not count toward primary image coverage.
     if (displayCell >= width * height) continue;

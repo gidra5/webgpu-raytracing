@@ -66,11 +66,11 @@ export default (
       if reuseCached&&bounce>0u&&hit.hit {
         let lookup=giLookupResult(hit,ray);let cached=lookup.slot;
         if cached==0xffffffffu {
-          if lookup.reason==1u{atomicAdd(&currentHistory.giMetrics[17],1u);}
-          else{atomicAdd(&currentHistory.giMetrics[16],1u);if lookup.reason==3u{atomicAdd(&currentHistory.giMetrics[18],1u);}}
+          if lookup.reason==1u{}
+          else{if lookup.reason==3u{}}
         }
         if cached!=0xffffffffu {
-          atomicAdd(&currentHistory.giMetrics[11],1u);
+
           let sample=${secondary ? 'giLoad' : 'loadCurrentSample'}(cached);
           var incoming=sample.contribution-giEmission(sample);
           ${emitterCount === 0 ? 'surfaceLod=textureLOD(hit,ray);incoming+=surfaceAt(hit,ray).emission;' : ''}
@@ -161,7 +161,7 @@ export default (
         }`
             : ''
       }
-      ${progressive ? `if bounce==${store.gi.bouncesDepth}u{atomicAdd(&currentHistory.giMetrics[12],1u);break;}` : ''}
+      ${progressive ? `if bounce==${store.gi.bouncesDepth}u{break;}` : ''}
       ${
         coherent
           ? `
@@ -210,8 +210,5 @@ export default (
     }`
       : ''
   }
-  `.replaceAll(
-    'currentHistory.giMetrics',
-    secondary ? 'cacheGI.metrics' : 'currentHistory.giMetrics'
-  );
+  `;
 };

@@ -8,17 +8,17 @@ export const giAtomicWGSL = /* wgsl */ `
       if !(abs(sum)<3.402823e38) {
         // Reject the whole slot's correction at commit if any channel overflows.
         atomicStore(&currentHistory.giAccum[slot].values[7],1u);
-        atomicAdd(&currentHistory.giMetrics[13],1u);return;
+        return;
       }
       let exchange=atomicCompareExchangeWeak(&currentHistory.giAccum[slot].values[component],old,bitcast<u32>(sum));
       if exchange.exchanged{break;}old=exchange.old_value;
     }
   }
   fn giPublish(slot:u32,delta:vec3f) {
-    if !all(abs(delta)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);return;}
+    if !all(abs(delta)<vec3f(3.402823e38)){return;}
     giAtomicAdd(slot,0u,delta.x);giAtomicAdd(slot,1u,delta.y);giAtomicAdd(slot,2u,delta.z);
     atomicAdd(&currentHistory.giAccum[slot].values[3],1u);
-    atomicAdd(&currentHistory.giMetrics[4],1u);
+
   }
 `;
 

@@ -28,13 +28,13 @@ On the sparse cache path, ownership is transient. A GPU hash chooses a canonical
 
 Sparse GI records use **52 bytes**, or **56 bytes with Reservoir retention**: position, triangle, radiance, packed instance/side, birth, update count, last update, flags and one `f32` residual-error statistic. Only Reservoir stores a retention priority. GI-off sparse records use 36 or 40 bytes respectively.
 
-Every layer allocates payload for occupied sample slots. Layer-zero cell lookup remains dense; deeper cells use tile masks and compact cell handles. Own, neighbor and grace counts remain independent admission limits. Empty quota slots keep handles but no radiance/geometry payload. Arena growth retries before committing a failed allocation attempt.
+Every layer allocates payload for occupied sample slots. Layer-zero cell lookup remains dense; deeper cells use tile masks and compact cell handles. Own, neighbor and grace counts remain independent admission limits. Empty quota slots keep handles but no radiance/geometry payload. The adaptive scheduler checks allocation before publishing a batch and requests growth when needed; compatibility rendering retries an overflowed allocation attempt.
 
 Normalized RGB residual error is tracked with an EMA, initialized conservatively to 1. **Residual error EMA rate** defaults to 0.1. This statistic is intended for adaptive scheduling; it does not scale the physical observation or change its BRDF/light PDF.
 
 ## Controls and resources
 
-- **Bounces / Samples per frame** control current fresh tracing. Pixel rendering probability remains the compatibility scheduling control while the adaptive ray pipeline is being migrated.
+- **Bounces** limits fresh continuation length. **Render → Sampling** selects complete-sample or lighting-query allowances for the adaptive path, with complete shader-local jobs and no saved path payloads between frames. Samples per frame and pixel rendering probability remain controls for compatibility rendering. See [adaptive ray scheduling](ray-scheduling.md) for supported configurations and budget semantics.
 - **Warm start new GI points** starts from nearby compatible retained lighting, then refines normally. It is optional and spatially approximate.
 - **Coherent GI rays** correlates nearby BRDF/environment directions while preserving marginal PDFs. It can improve software traversal and produce correlated noise.
 - **GI step schedule** exposes gain, offset and exponent, restricted to 0.51–1. Residual error EMA rate is independent of the radiance step.

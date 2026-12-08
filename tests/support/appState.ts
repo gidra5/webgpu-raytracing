@@ -28,6 +28,7 @@ export const testSettings = {
     reprojectionCapacityScale: 1,
   },
   pixelRenderProbability: 1,
+  rayBudget: { ...defaultSettings.rayBudget, enabled: false },
   sampling: {
     ...defaultSettings.sampling,
     method: SamplingMethod.WhiteNoise,

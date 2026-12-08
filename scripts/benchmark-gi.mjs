@@ -233,10 +233,11 @@ try {
             console.log('[benchmark] ' + scene + ' ' + variant.name);
             t.state.setSettings({
               randomSeed: 20250802,
-              reprojection: { secondaryViews: false },
+              rayBudget: { enabled: false },
               pixelRenderProbability: options.probability,
               resolutionScale: 1,
               reprojection: {
+                secondaryViews: false,
                 visibilityCheck: options.visibilityCheck,
                 searchRadius: options.searchRadius,
               },

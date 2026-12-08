@@ -87,13 +87,13 @@ export default (settings: RendererSettings) => {
   fn giTryPending(selected:ptr<function,array<HistorySample,${settings.gBuffer.samples}>>,count:ptr<function,u32>,bucket:u32,pixel:vec2u,oldLayer:u32) {
     if !pixelRenders(pixel)||frame.retainedOnly!=0u||(giParameters.paused!=0u&&counter>0u&&frame.motion==0u){return;}
     if atomicLoad(&previousHistory.giCandidates[bucket].claimed)==0u{return;}
-    ${settings.gBuffer.policy === SampleRetention.KeepFirst ? 'if *count>=SAMPLE_CAPACITY{atomicAdd(&currentHistory.giMetrics[9],1u);return;}' : ''}
+    ${settings.gBuffer.policy === SampleRetention.KeepFirst ? 'if *count>=SAMPLE_CAPACITY{return;}' : ''}
     let s=unpackCandidate(previousHistory.giCandidates[bucket].sample);
     let projected=projectHistorySample(s);
     if !(projected.z>0.0)||!all(projected.xy>=vec2f(0))||!all(projected.xy<viewportf)||any(vec2u(floor(projected.xy))!=pixel){return;}
     if visibleSampleLayer(s,oldLayer)!=layer{return;}
-    if *count>=SAMPLE_CAPACITY&&sampleBefore((*selected)[*count-1u],s){atomicAdd(&currentHistory.giMetrics[9],1u);return;}
-    giRetainReference(selected,count,s);atomicAdd(&currentHistory.giMetrics[8],1u);
+    if *count>=SAMPLE_CAPACITY&&sampleBefore((*selected)[*count-1u],s){return;}
+    giRetainReference(selected,count,s);
   }
   // Preparation owns this record. Initialize new secondary nodes here, before
   // publishing the frozen field, instead of launching an N-slots-wide ray pass.
@@ -105,8 +105,8 @@ export default (settings: RendererSettings) => {
     beginSampling(giPixel(slot),layer,${SamplingPass.GIInitialization}u,slot%SAMPLE_CAPACITY);
     let info=giSurface(s);var firstHit:BVHIntersectionResult;
     let observation=tracePathFromSurface(&firstHit,info);
-    atomicAdd(&currentHistory.giMetrics[2],1u);
-    if !all(abs(observation)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);return s;}
+
+    if !all(abs(observation)<vec3f(3.402823e38)){return s;}
     s.contribution=observation;s.gi.lastUpdate=counter+1u;return s;
   }
   ${giAtomicWGSL}
@@ -146,7 +146,7 @@ export default (settings: RendererSettings) => {
     let bucket=pixelIndex+depth*viewport.x*viewport.y;
     if giAdmissionFull(bucket){return;}
     if atomicCompareExchangeWeak(&currentHistory.giCandidates[bucket].claimed,0u,1u).exchanged {
-      s.priority=${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'};atomicAdd(&currentHistory.giMetrics[15],1u);
+      s.priority=${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'};
       s.contribution=radiance;s.weight=1.0;s.gi=GIState(0u,0u,0u,s0.gi.flags|GI_SECONDARY);
       currentHistory.giCandidates[bucket].sample=packCandidate(s);
     }
@@ -190,7 +190,7 @@ export default (settings: RendererSettings) => {
   }
   fn giPublishSelected(slot:u32,delta:vec3f) {
 
-    if slot>=HISTORY_PIXELS*SAMPLE_CAPACITY||!all(abs(delta)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);return;}
+    if slot>=HISTORY_PIXELS*SAMPLE_CAPACITY||!all(abs(delta)<vec3f(3.402823e38)){return;}
     if !giSlotRenders(slot){return;}
     giPublish(currentNodeSlot(slot),delta);
   }
@@ -216,9 +216,9 @@ export default (settings: RendererSettings) => {
     let initial=s.contribution-info.surface.emission;
     var firstHit:BVHIntersectionResult;
     let observation=traceGIFromSurface(&firstHit,info,id.xy+frame.offset,root%SAMPLE_CAPACITY)-info.surface.emission;
-    atomicAdd(&currentHistory.giMetrics[2],1u);
-    atomicAdd(&currentHistory.giMetrics[0],transportQueries.x);atomicAdd(&currentHistory.giMetrics[1],transportQueries.y);
-    if !all(abs(observation)<vec3f(3.402823e38)){atomicAdd(&currentHistory.giMetrics[13],1u);return;}
+
+
+    if !all(abs(observation)<vec3f(3.402823e38)){return;}
     let updated=initial+giAlpha(s.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(observation-initial);
     giPublishSelected(root,updated-initial);
   }

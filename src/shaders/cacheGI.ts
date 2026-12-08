@@ -1,8 +1,10 @@
+import { stableCacheGIAddress, stableCacheGISeeds } from './cacheGIStable';
 import { giPriorWGSL } from './giPrior';
 import { cacheGIAddress, cacheGIWorkset } from './cacheGIAddress';
 import type { RendererSettings } from '../store';
 import { SampleRetention } from '../store';
 import { SamplingPass } from '../sampling/types';
+import { raySchedulerActive } from '../rays/settings';
 import math, { giAtomicWGSL } from './giMath';
 import { giSurfaceModule } from './giSurface';
 
@@ -14,6 +16,7 @@ export type CacheGILayout = {
 };
 /** Progressive diffuse BRDF gathering over retained points in every cache view. */
 export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
+  const stable = raySchedulerActive(s);
   return /*wgsl*/ `
   ${math}
   ${giSurfaceModule(s)}
@@ -26,7 +29,10 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
     let p=select(bitcast<vec3u>(s.position),vec3u(0),s.position==vec3f(0));
     return (sampleHash(p.x^sampleHash(p.y)^sampleHash(p.z)^sampleHash(s.objectIdx)^sampleHash(s.faceIdx)^s.frontFace)|1u);
   }
-  ${cacheGIAddress(r.recordWords, r.primarySlots)}
+  ${
+    stable
+      ? stableCacheGIAddress(r.recordWords)
+      : `  ${cacheGIAddress(r.recordWords, r.primarySlots)}
   ${cacheGIWorkset}
   fn giFind(s:HistorySample)->u32{
     var cell=giPointHash(s)%giHashCount();
@@ -40,8 +46,9 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
   fn currentNodeSlot(slot:u32)->u32{if !giNodesReady{return slot;}let owner=atomicLoad(&cacheGI.values[giOwnerWord(giPhysical(slot))]);return select(slot,owner-1u,owner!=0u);}
   fn giLoad(slot:u32)->HistorySample{var sample=giRaw(slot);let owner=currentNodeSlot(slot);if owner!=slot{let node=giRaw(owner);sample.contribution=node.contribution;sample.gi=node.gi;sample.giError=node.giError;}return sample;}
   fn giValid(slot:u32)->bool{if slot>=CACHE_SOURCE_COUNT{return false;}let sample=giLoad(slot);return sample.birth!=0u&&sample.objectIdx!=MISS_OBJECT&&all(abs(sample.contribution)<vec3f(3.402823e38))&&sample.gi.lastUpdate!=0u;}
+`
+  }
   ${giAtomicWGSL
-    .replaceAll('currentHistory.giMetrics', 'cacheGI.metrics')
     .replaceAll(
       /currentHistory\.giAccum\[slot\]\.values\[([^\]]+)\]/g,
       'cacheGI.values[giAccumWord(physical,$1)]'
@@ -84,7 +91,7 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
     if s0.objectIdx==MISS_OBJECT||!all(abs(radiance)<vec3f(3.402823e38)){return;}
     if giNodesReady&&!giInitializing{let found=giFind(s0);if found!=CACHE_NONE{if giParameters.paused==0u{let old=giLoad(found);giPublish(found,giAlpha(old.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(radiance-old.contribution));}return;}}
     if giParameters.paused!=0u||frame.retainedOnly!=0u{return;}
-    let index=atomicAdd(&cacheGI.metrics[15],1u);if index>=${r.queueSlots}u{atomicAdd(&cacheGI.metrics[9],1u);return;}
+    let index=atomicAdd(&cacheGI.queueCount,1u);if index>=${r.queueSlots}u{return;}
     var sample=s0;sample.birth=frame.counter+1u;sample.priority=${s.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'};sample.weight=1.;sample.contribution=radiance;
     sample.giError=1.;sample.gi=GIState(0u,${s.gi.bouncesDepth === 1 ? '0u' : 'frame.counter+1u'},0u,s0.gi.flags|GI_SECONDARY);
     rescueWriteFresh(${r.primaryFresh}u+index,sample);
@@ -132,7 +139,10 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
   }
 
 
-  @compute @workgroup_size(64) fn cacheGIIndex(@builtin(global_invocation_id) id:vec3u){
+  ${
+    stable
+      ? ''
+      : `  @compute @workgroup_size(64) fn cacheGIIndex(@builtin(global_invocation_id) id:vec3u){
     let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS{return;}
     let base=cacheBase(cell);for(var k=0u;k<cacheCount(cell);k++){
       let slot=base+k;var sample=giRaw(slot);if !rescueValid(sample){continue;}
@@ -147,70 +157,101 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
       }
     }
   }
-  fn giWorkSlot(id:vec3u)->u32{let i=rescueInvocation(id);if i>=giWorkSize(){return CACHE_NONE;}let entry=atomicLoad(&cacheGI.values[giNodeWord(i)]);return select(CACHE_NONE,entry-1u,entry!=0u);}
+`
+  }
+  fn giWorkSlot(id:vec3u)->u32{let i=rescueInvocation(id);if i>=giWorkSize(){return CACHE_NONE;}${stable ? 'if !pointPoolReferenced(i){return CACHE_NONE;}return i|0x80000000u;' : 'let entry=atomicLoad(&cacheGI.values[giNodeWord(i)]);return select(CACHE_NONE,entry-1u,entry!=0u);'}}
   @compute @workgroup_size(64) fn cacheGISeedCandidates(@builtin(global_invocation_id) id:vec3u){
-    let i=rescueInvocation(id);if i>=min(${r.queueSlots}u,atomicLoad(&cacheGI.metrics[15])){return;}
+    let i=rescueInvocation(id);if i>=min(${r.queueSlots}u,atomicLoad(&cacheGI.queueCount)){return;}
     var sample=rescueFresh(${r.primaryFresh}u+i);if !rescueValid(sample)||sample.gi.lastUpdate!=0u{return;}
     giDiscardCandidates=true;counter=frame.counter;rng_state=seed^sampleHash(i);layer=0u;beginSampling(vec2u(i%viewport.x,(i/viewport.x)%viewport.y),0u,${SamplingPass.GIInitialization}u,i);
-    let info=giSurface(sample);var hit:BVHIntersectionResult;let value=tracePathFromSurface(&hit,info);atomicAdd(&cacheGI.metrics[2],1u);
-    if all(abs(value)<vec3f(3.402823e38)){sample.contribution=value;sample.gi.lastUpdate=counter+1u;sample.gi.flags=(sample.gi.flags&GI_SECONDARY)|giTraceSunFlags;rescueWriteFresh(${r.primaryFresh}u+i,sample);}else{atomicAdd(&cacheGI.metrics[13],1u);sample.birth=0u;rescueWriteFresh(${r.primaryFresh}u+i,sample);}
-    atomicAdd(&cacheGI.metrics[0],transportQueries.x);atomicAdd(&cacheGI.metrics[1],transportQueries.y);
+    let info=giSurface(sample);var hit:BVHIntersectionResult;let value=tracePathFromSurface(&hit,info);
+    if all(abs(value)<vec3f(3.402823e38)){sample.contribution=value;sample.gi.lastUpdate=counter+1u;sample.gi.flags=(sample.gi.flags&GI_SECONDARY)|giTraceSunFlags;rescueWriteFresh(${r.primaryFresh}u+i,sample);}else{sample.birth=0u;rescueWriteFresh(${r.primaryFresh}u+i,sample);}
+
   }
   // A rejected camera observation can still be the only visible subpixel
   // surface this frame. Give it the same progressive continuation as a stored
   // node, rather than repeatedly presenting a direct-only seed in shadow.
   @compute @workgroup_size(64) fn cacheGIShadeUnretained(@builtin(global_invocation_id) id:vec3u){
     let i=rescueInvocation(id);if i>=${r.primaryFresh}u{return;}let source=CACHE_SOURCE_COUNT+i;
-    if atomicLoad(&rescueInput.owners[source])==1u{return;}var sample=rescueFresh(i);
+    if atomicLoad(&rescueInput.transient[rescueOwnerIndex(cacheMetadata(source,false))])==1u{return;}var sample=rescueFresh(i);
     if !rescueValid(sample)||sample.birth!=frame.counter+1u{return;}
-    let destination=rescueInput.values[4u+source];
-    if destination==CACHE_NONE||atomicLoad(&rescueInput.offers[destination])!=0u{return;}
+    let destination=rescueValue(4u+cacheMetadata(source,false));
+    if destination==CACHE_NONE||atomicLoad(&rescueInput.transient[rescueOfferIndex(destination)])!=0u{return;}
     // Late admission can change the point hash. Geometric lookup reads the
     // frozen, committed cell payloads directly and needs no hash/owner mapping.
     giNodesReady=false;giDiscardCandidates=true;counter=frame.counter;layer=i/(viewport.x*viewport.y*${s.gi.samplesPerBounce}u);
     let pixel=vec2u((i/${s.gi.samplesPerBounce}u)%viewport.x,((i/${s.gi.samplesPerBounce}u)/viewport.x)%viewport.y);
     rng_state=seed^sampleHash(i);let info=giSurface(sample);var hit:BVHIntersectionResult;
-    let value=traceGIFromSurface(&hit,info,pixel,i);atomicAdd(&cacheGI.metrics[2],1u);
+    let value=traceGIFromSurface(&hit,info,pixel,i);
     if all(abs(value)<vec3f(3.402823e38)){
       var estimate=value;let prior=giRetainedPrior(sample,false);
       if prior.found{let initial=max(prior.radiance,info.surface.emission);estimate=initial+giAlpha(1u,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-initial);}
       sample.contribution=estimate;rescueWriteFresh(i,sample);
-    }else{atomicAdd(&cacheGI.metrics[13],1u);}
-    atomicAdd(&cacheGI.metrics[0],transportQueries.x);atomicAdd(&cacheGI.metrics[1],transportQueries.y);
+    }else{}
+
   }
   @compute @workgroup_size(64) fn cacheGICountCandidates(@builtin(global_invocation_id) id:vec3u){
-    let i=rescueInvocation(id);if i>=min(${r.queueSlots}u,atomicLoad(&cacheGI.metrics[15])){return;}
+    let i=rescueInvocation(id);if i>=min(${r.queueSlots}u,atomicLoad(&cacheGI.queueCount)){return;}
     let source=CACHE_SOURCE_COUNT+${r.primaryFresh}u+i;if cacheBirth(source,true)==0u{return;}
-    if atomicLoad(&rescueInput.owners[source])==1u{atomicAdd(&cacheGI.metrics[8],1u);}else{atomicAdd(&cacheGI.metrics[9],1u);}
+    if atomicLoad(&rescueInput.transient[rescueOwnerIndex(cacheMetadata(source,false))])==1u{}else{}
   }
-  @compute @workgroup_size(64) fn cacheGIResolve(@builtin(global_invocation_id) id:vec3u){let slot=giWorkSlot(id);if slot==CACHE_NONE{return;}var sample=giRaw(slot);atomicStore(&cacheGI.values[giOwnerWord(giPhysical(slot))],giFind(sample)+1u);if giPrimary(sample)&&sample.gi.lastUpdate==0u{sample.gi.lastUpdate=frame.counter+1u;}giStore(slot,sample);}
+  ${
+    stable
+      ? stableCacheGISeeds
+      : `  @compute @workgroup_size(64) fn cacheGIResolve(@builtin(global_invocation_id) id:vec3u){let slot=giWorkSlot(id);if slot==CACHE_NONE{return;}var sample=giRaw(slot);atomicStore(&cacheGI.values[giOwnerWord(giPhysical(slot))],giFind(sample)+1u);${raySchedulerActive(s) ? '' : 'if giPrimary(sample)&&sample.gi.lastUpdate==0u{sample.gi.lastUpdate=frame.counter+1u;}'}giStore(slot,sample);}
+  // Complete estimates of a new exact point are pooled before it becomes a
+  // readable node. updates temporarily counts those estimates, then becomes
+  // one completed commit. Existing aliases never inflate that count.
+  @compute @workgroup_size(64) fn cacheGISeedCounts(@builtin(global_invocation_id) id:vec3u){
+    giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE{return;}let sample=giRaw(slot);
+    if sample.birth!=frame.counter+1u||sample.gi.lastUpdate!=0u{return;}
+    let owner=currentNodeSlot(slot);atomicAdd(&cacheGI.values[giAccumWord(giPhysical(owner),3u)],sample.gi.updates);
+  }
+  @compute @workgroup_size(64) fn cacheGISeedMeans(@builtin(global_invocation_id) id:vec3u){
+    giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE{return;}let sample=giRaw(slot);
+    if sample.birth!=frame.counter+1u||sample.gi.lastUpdate!=0u{return;}
+    let owner=currentNodeSlot(slot);let total=atomicLoad(&cacheGI.values[giAccumWord(giPhysical(owner),3u)]);if total==0u{return;}
+    let weighted=sample.contribution*(f32(sample.gi.updates)/f32(total));for(var c=0u;c<3u;c++){giAtomicAdd(owner,c,weighted[c]);}
+  }
+  @compute @workgroup_size(64) fn cacheGIFinishSeeds(@builtin(global_invocation_id) id:vec3u){
+    giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot{return;}var sample=giRaw(slot);
+    if sample.birth!=frame.counter+1u||sample.gi.lastUpdate!=0u{return;}
+    let at=giPhysical(slot);var value:vec3f;for(var c=0u;c<3u;c++){value[c]=bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,c)]));}
+    if !all(abs(value)<vec3f(3.402823e38)){return;}sample.contribution=value;sample.gi.updates=1u;sample.gi.lastUpdate=frame.counter+1u;giStore(slot,sample);
+  }
+`
+  }
   @compute @workgroup_size(64) fn cacheGIInitialize(@builtin(global_invocation_id) id:vec3u){
     giNodesReady=true;giInitializing=true;counter=frame.counter;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot{return;}
     var sample=giLoad(slot);if sample.gi.lastUpdate!=0u||giParameters.paused!=0u||frame.retainedOnly!=0u||!giSlotRenders(slot){return;}
     rng_state=seed^sampleHash(slot);layer=cacheInfo(slot/SAMPLE_CAPACITY).w;beginSampling(giPixel(slot),layer,${SamplingPass.GIInitialization}u,slot);
-    let info=giSurface(sample);var hit:BVHIntersectionResult;let value=tracePathFromSurface(&hit,info);atomicAdd(&cacheGI.metrics[2],1u);
-    if all(abs(value)<vec3f(3.402823e38)){sample.contribution=value;sample.gi.lastUpdate=frame.counter+1u;giStore(slot,sample);}else{atomicAdd(&cacheGI.metrics[13],1u);}
+    let info=giSurface(sample);var hit:BVHIntersectionResult;let value=tracePathFromSurface(&hit,info);
+    if all(abs(value)<vec3f(3.402823e38)){sample.contribution=value;sample.gi.lastUpdate=frame.counter+1u;giStore(slot,sample);}else{}
   }
   @compute @workgroup_size(64) fn cacheGIWalk(@builtin(global_invocation_id) id:vec3u){
     giNodesReady=true;counter=frame.counter;let root=giWorkSlot(id);if root==CACHE_NONE||currentNodeSlot(root)!=root||!giValid(root)||giParameters.paused!=0u||frame.retainedOnly!=0u||!giSlotRenders(root){return;}
     layer=cacheInfo(root/SAMPLE_CAPACITY).w;rng_state=seed^sampleHash(root)^sampleHash(frame.counter);let pixel=giPixel(root);beginSampling(pixel,layer,${SamplingPass.GIWalk}u,root);
     let sample=giLoad(root);let info=giSurface(sample);var hit:BVHIntersectionResult;
     let observation=traceGIFromSurface(&hit,info,pixel,root);
-    atomicAdd(&cacheGI.metrics[2],1u);
+
     if all(abs(observation)<vec3f(3.402823e38)){
       giPublish(root,giAlpha(sample.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(observation-sample.contribution));
-    }else{atomicAdd(&cacheGI.metrics[13],1u);}
-    atomicAdd(&cacheGI.metrics[0],transportQueries.x);atomicAdd(&cacheGI.metrics[1],transportQueries.y);
+    }else{}
+
   }
   @compute @workgroup_size(64) fn cacheGIUpdate(@builtin(global_invocation_id) id:vec3u){
-    giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot{return;}let at=giPhysical(slot);let count=atomicLoad(&cacheGI.values[giAccumWord(at,3)]);var sample=giLoad(slot);
-    if count>0u&&atomicLoad(&cacheGI.values[giAccumWord(at,7)])==0u{let delta=vec3f(bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,0)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,1)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,2)])))/f32(count);let value=sample.contribution+delta;if all(abs(value)<vec3f(3.402823e38)){let alpha=giAlpha(sample.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent);let residual=delta/max(alpha,1e-8);let error=giResidualError(sample.contribution,residual);sample.giError=mix(sample.giError,error,giParameters.errorRate);sample.contribution=value;sample.gi.updates++;sample.gi.lastUpdate=frame.counter+1u;}else{atomicAdd(&cacheGI.metrics[13],1u);}}
+    giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot{return;}let at=giPhysical(slot);let count=atomicLoad(&cacheGI.values[giAccumWord(at,3)]);var sample=giLoad(slot);${stable ? 'if sample.gi.lastUpdate==0u{return;}' : ''}
+    if count>0u&&atomicLoad(&cacheGI.values[giAccumWord(at,7)])==0u{let delta=vec3f(bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,0)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,1)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,2)])))/f32(count);let value=sample.contribution+delta;if all(abs(value)<vec3f(3.402823e38)){let alpha=giAlpha(sample.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent);let residual=delta/max(alpha,1e-8);let error=giResidualError(sample.contribution,residual);sample.giError=mix(sample.giError,error,giParameters.errorRate);sample.contribution=value;sample.gi.updates++;sample.gi.lastUpdate=frame.counter+1u;}else{}}
 
-    if any(sample.contribution<vec3f(-1e-6)){atomicAdd(&cacheGI.metrics[14],1u);}giStore(slot,sample);
+    if any(sample.contribution<vec3f(-1e-6)){}giStore(slot,sample);
   }
-  @compute @workgroup_size(64) fn cacheGICommit(@builtin(global_invocation_id) id:vec3u){
+  ${
+    stable
+      ? ''
+      : `  @compute @workgroup_size(64) fn cacheGICommit(@builtin(global_invocation_id) id:vec3u){
     giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)==slot{return;}var sample=giRaw(slot);let node=giLoad(slot);sample.contribution=node.contribution;sample.gi.updates=node.gi.updates;sample.gi.lastUpdate=node.gi.lastUpdate;sample.giError=node.giError;
     giStore(slot,sample);
+  }`
   }
   `;
 }

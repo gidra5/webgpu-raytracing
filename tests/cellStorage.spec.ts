@@ -52,12 +52,7 @@ it.each([
       const c = viewportSampleCapacity(state.store),
         primaryCells = 32 * 32 * 3,
         auxCells = 4 * 32 * 32 * 3;
-      const p = primaryCells * c,
-        s = auxCells * c,
-        f = primaryCells * 4,
-        source = p + s + f;
-      const inverse = Math.ceil((4 + 2 * source) / 4) * 4,
-        countWord = inverse + p;
+      const countWord = 4 + primaryCells * c;
       const scratch = new Uint32Array(
         await renderer.readBuffer('Cell admission and presentation scratch')
       );

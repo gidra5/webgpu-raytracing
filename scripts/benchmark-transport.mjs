@@ -99,6 +99,7 @@ try {
     const reference = await page.evaluate(async ({ referenceFrames }) => {
       const t = window.rendererTest;
       t.state.setSettings({
+        rayBudget: { enabled: false },
         resolutionScale: 1,
         gBuffer: { layers: 1, samples: 16 },
         gi: {

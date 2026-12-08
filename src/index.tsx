@@ -17,7 +17,6 @@ import {
   resetScene,
   sceneCamera,
   settingsForScene,
-  resourcePreferences,
 } from './scene/catalog';
 import { referenceCameras } from './scene/presets';
 import type { SceneAsset } from './scene/gltf';
@@ -74,6 +73,11 @@ function App() {
         return;
       }
       const start = performance.now();
+      if (!sceneCatalog.some((entry) => entry.id === id))
+        throw Error('Unknown scene: ' + id);
+      await renderer.unloadScene();
+      currentScene = undefined;
+      request.signal.throwIfAborted();
       const scene = await loadCatalogScene(
         id,
         profile,
@@ -82,14 +86,11 @@ function App() {
         renderer.textureCompressionSupported
       );
       request.signal.throwIfAborted();
+      resetScene(appState, scene, id, true);
       await renderer.loadScene(scene, request.signal);
       request.signal.throwIfAborted();
-      appState.setSettings(
-        settingsForScene(scene, id, resourcePreferences(appState.store))
-      );
       currentScene = scene;
       setQuality(profile);
-      resetScene(appState, scene, id, true);
       appState.setRuntime({
         sceneId: id,
         sceneTitle: scene.name,

@@ -1,8 +1,30 @@
 import { describe, it, expect } from 'vitest';
+import { raySchedulerActive } from '../src/rays/settings';
 import {
   effectiveMeshSampling,
   visibilityOptions,
 } from '../src/shaders/lighting';
+
+it('validates ray budgets and preserves lighting history when only the budget changes', () => {
+  const state = createAppState();
+  const revision = state.runtime.historyRevision;
+  state.setSettings({
+    rayBudget: { unit: 'samples', scaling: 'fixed', fixed: 7, perPixel: 0.5 },
+  });
+  expect(state.runtime.historyRevision).toBe(revision);
+  expect(state.store.rayBudget.fixed).toBe(7);
+  expect(state.store.rayBudget.unit).toBe('samples');
+  expect(raySchedulerActive(state.store)).toBe(true);
+  expect(() =>
+    normalizeSettings(defaultSettings, {
+      rayBudget: { unit: 'wrong' as never },
+    })
+  ).toThrow('Invalid ray budget');
+  expect(() =>
+    normalizeSettings(defaultSettings, { rayBudget: { perPixel: NaN } })
+  ).toThrow('finite');
+  state.disposeState();
+});
 import {
   reconstructionSteps,
   holeFillingSteps,

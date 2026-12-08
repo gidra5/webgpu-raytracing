@@ -15,7 +15,6 @@ import {
   sparseHistoryAddress,
   sparseHistoryLayoutFromHeader,
 } from '../src/sparseHistory';
-
 it.each([
   { layers: 4, grace: 1 },
   { layers: 8, grace: 1 },
@@ -251,8 +250,7 @@ it.each([
         let rescued = 0;
         let multipleContributors = false;
         let largestBucket = 0;
-        let checkedLegacyControl = false,
-          discarded = 0;
+        let checkedLegacyControl = false;
         for (const angle of fullTurn
           ? Array.from({ length: steps }, (_, i) =>
               i === steps - 1 ? 0.5 : 0.5 + ((i + 1) * Math.PI * 2) / steps
@@ -263,10 +261,6 @@ it.each([
           const kept = await keys();
           if (fullTurn) {
             expect([...kept].every((k) => initial.has(k))).toBe(true);
-            const metrics = await renderer.inspectSecondaryMetrics();
-            discarded += metrics!.dropped;
-            expect(kept.size + discarded).toBe(initial.size);
-            expect(metrics?.retained).toBe((await secondarySamples()).length);
           }
           if (
             !fullTurn &&

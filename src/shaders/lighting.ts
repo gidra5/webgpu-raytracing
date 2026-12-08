@@ -70,9 +70,8 @@ export default (
     while low<high{let mid=(low+high)/2u;let cdf=bitcast<f32>(bvhFaces[${emitterOffset}u+mid*4u+2u]);if cdf<=choice{low=mid+1u;}else{high=mid;}}
     return min(low,${Math.max(0, emitterCount - 1)}u)+1u;
   }
-  fn punctualRadiance(surface:Surface,point:vec3f,view:vec3f,visibility:bool)->vec3f {
-    var color=vec3f(0);
-    for(var i=0u;i<${lightCount}u;i++) {
+  fn punctualLightRadiance(surface:Surface,point:vec3f,view:vec3f,i:u32,visibility:bool)->vec3f {
+      var color=vec3f(0);
       let light=materials[${materialCount}u+i];let kind=u32(light.metallic);
       var direction=-light.textureTransforms[0].xyz;var distance=1e30;var attenuation=light.roughness;
       if kind>0u {let delta=light.emission-point;distance=length(delta);direction=delta/max(distance,1e-8);attenuation/=max(distance*distance,1e-6);
@@ -81,7 +80,11 @@ export default (
       }
       let cosine=max(0.0,dot(surface.normal,direction));
       if cosine>0.0 {if !visibility || !sceneAnyHit(Ray(point,direction),distance-0.0001){color+=brdf(surface,view,direction)*cosine*light.color*attenuation;}}
-    }
+    return color;
+  }
+  fn punctualRadiance(surface:Surface,point:vec3f,view:vec3f,visibility:bool)->vec3f {
+    var color=vec3f(0);
+    for(var i=0u;i<${lightCount}u;i++){color+=punctualLightRadiance(surface,point,view,i,visibility);}
     return color;
   }
   fn emitterRadiance(surface:Surface,point:vec3f,view:vec3f,random:vec3f,visibility:bool)->vec3f {
@@ -236,9 +239,13 @@ export default (
   `
       : ''
   }
+  fn meshRadiance(surface:Surface,point:vec3f,view:vec3f,random:vec3f)->vec3f {
+    if ${emitterCount}u==0u{return vec3f(0);}
+    return ${visibilityMode >= VisibilityMode.RatioRR || method === MeshLightSampling.AnalyticDiffuse ? 'analyticRatioRadiance(surface,point,view,random)' : method === MeshLightSampling.Area ? 'emitterRadiance(surface,point,view,random,true)' : 'mixtureEmitterRadiance(surface,point,view,random)'};
+  }
   fn directRadiance(surface:Surface,point:vec3f,view:vec3f)->vec3f {
     var color=punctualRadiance(surface,point,view,true);
-    if ${emitterCount}u>0u {let choice=${indexed ? `independent1D(${SampleDimension.LightChoice}u)` : 'random_1()'};let uv=${indexed ? `sample2D(${SampleDimension.LightPoint}u)` : 'random_2()'};color+=${visibilityMode >= VisibilityMode.RatioRR || method === MeshLightSampling.AnalyticDiffuse ? 'analyticRatioRadiance(surface,point,view,vec3f(choice,uv))' : method === MeshLightSampling.Area ? 'emitterRadiance(surface,point,view,vec3f(choice,uv),true)' : 'mixtureEmitterRadiance(surface,point,view,vec3f(choice,uv))'};}
+    if ${emitterCount}u>0u {let choice=${indexed ? `independent1D(${SampleDimension.LightChoice}u)` : 'random_1()'};let uv=${indexed ? `sample2D(${SampleDimension.LightPoint}u)` : 'random_2()'};color+=meshRadiance(surface,point,view,vec3f(choice,uv));}
     return color;
   }
 `;

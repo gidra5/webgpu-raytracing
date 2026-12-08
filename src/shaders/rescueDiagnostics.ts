@@ -73,7 +73,7 @@ export default (s: RendererSettings, r: SecondaryCacheLayout) =>
     let flags=xz|((yz-2u)<<1u)|select(0u,4u,xzEligible)|select(0u,8u,yzEligible);
     rescueInput.records[at*8u]=vec4u(bitcast<vec3u>(sample.position),sample.faceIdx);
     rescueInput.records[at*8u+1u]=vec4u(sample.objectIdx|(sample.frontFace<<31u),sample.birth,bitcast<vec2u>(display.xy));
-    rescueInput.records[at*8u+2u]=vec4u(visible,select(0u,1u,primary),select(0u,1u,assigned),rescueInput.values[4u+i]);
+    rescueInput.records[at*8u+2u]=vec4u(visible,select(0u,1u,primary),select(0u,1u,assigned),rescueValue(4u+cacheMetadata(i,false)));
     rescueInput.records[at*8u+3u]=vec4u(bitcast<vec3u>(coord),flags);
     rescueInput.records[at*8u+4u]=vec4u(masks,currentCount,i);
     var previousAnchor=vec3f(-1);var query=vec3f(-1);var queryFlags=0u;

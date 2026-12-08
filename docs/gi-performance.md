@@ -1,5 +1,7 @@
 # GI accumulation performance
 
+These are historical measurements of the pixel-scheduled renderer. For the current adaptive query budgets, occupied-sample allocation and dispatch-size comparisons, see [adaptive ray scheduling](ray-scheduling.md).
+
 The target is roughly 1.5–2× continuous one-bounce tracing at matched resolution,
 pixel probability, layers, retained capacity, and a one-observation update budget. The
 earlier reference-room and Sponza runs reached that range with Keep-first. Source Bistro was closer

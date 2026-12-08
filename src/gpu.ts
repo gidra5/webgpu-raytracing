@@ -147,7 +147,8 @@ export async function createGPU(context: GPUCanvasContext) {
 
   type SubmitHandler = (
     encoder: GPUCommandEncoder,
-    submit: () => void
+    submit: () => void,
+    wait?: boolean
   ) => Promise<void>;
   type TimestampHandler = {
     querySet?: GPUQuerySet;
@@ -188,7 +189,11 @@ export async function createGPU(context: GPUCanvasContext) {
     return {
       querySet,
       canTimestamp: true,
-      async submit(encoder: GPUCommandEncoder, submit: () => void) {
+      async submit(
+        encoder: GPUCommandEncoder,
+        submit: () => void,
+        wait = true
+      ) {
         encoder.resolveQuerySet(querySet, 0, querySet.count, resolveBuffer, 0);
         if (resultBuffer.mapState !== 'unmapped') {
           submit();
@@ -199,10 +204,16 @@ export async function createGPU(context: GPUCanvasContext) {
 
         submit();
 
-        await mapBuffer(resultBuffer, { mode: GPUMapMode.READ }, (buffer) => {
-          const times = new BigInt64Array(buffer);
-          resultHandler(times);
-        });
+        const mapped = mapBuffer(
+          resultBuffer,
+          { mode: GPUMapMode.READ },
+          (buffer) => {
+            const times = new BigInt64Array(buffer);
+            resultHandler(times);
+          }
+        );
+        if (wait) await mapped;
+        else void mapped.catch(() => {});
       },
     };
   };

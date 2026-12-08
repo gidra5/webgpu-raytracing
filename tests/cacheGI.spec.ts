@@ -30,6 +30,12 @@ it.each([
       skybox: SkyboxType.None,
       normalsType: NormalsType.Flat,
       randomSeed: 42,
+      rayBudget: {
+        enabled: true,
+        unit: 'samples',
+        scaling: 'per-pixel',
+        perPixel: 1,
+      },
       camera: { jitterStrength: 0, near: 0.01, far: 20 },
       gBuffer: {
         layers: 2,
@@ -91,14 +97,42 @@ it.each([
         expect(state.runtime.error).toBe('');
         expect(errors).toEqual([]);
       }
+      const poolResource = renderer.memoryReport.resources.find(
+        (r) => r.label === 'Stable cache point pool'
+      )!;
+      expect(poolResource).toBeDefined();
+      const poolWords = new Uint32Array(
+        await renderer.readBuffer(
+          'Stable cache point pool',
+          0,
+          poolResource.bytes
+        )
+      );
+      const words = policy === SampleRetention.UniformReservoir ? 14 : 13;
+      const keys = new Set<string>();
+      let unique = 0;
+      for (let point = 0; point < poolWords[0]; point++) {
+        const at = 4 + point * words;
+        if (!poolWords[at + 8] || !poolWords[4 + poolWords[2] * words + point])
+          continue;
+        const key = [...poolWords.slice(at, at + 4), poolWords[at + 7]].join(
+          '/'
+        );
+        expect(keys.has(key), 'duplicate physical point ' + key).toBe(false);
+        keys.add(key);
+        unique++;
+      }
+      expect(unique).toBeGreaterThan(0);
+      const workset = renderer.memoryReport.resources.find(
+        (r) => r.label === 'Shared cache GI workset'
+      )!;
+      expect(workset.bytes).toBeLessThan(poolWords[2] * 21 + 2048);
       const samples = await renderer.inspectSecondary();
       expect(samples.some((s) => s.view > 0 && s.gi && !s.gi.primary)).toBe(
         true
       );
       expect(samples.some((s) => s.gi && s.gi.updates > 0)).toBe(true);
-      const metrics = await renderer.inspectGI();
-      expect(metrics!.referencePaths).toBeGreaterThan(0);
-      expect(metrics!.invalidUpdates).toBe(0);
+      expect(await renderer.inspectGI()).toBeNull();
       expect(samples.every((s) => s.radiance.every(Number.isFinite))).toBe(
         true
       );

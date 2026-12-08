@@ -1,3 +1,4 @@
+import { linkComputeModule } from './shaderModule';
 import {
   createMemo,
   createSignal,
@@ -23,7 +24,8 @@ export type SparseGrid = {
 export function sparseHistoryLayout(
   grids: SparseGrid[],
   capacity: number,
-  recordWords = 10
+  recordWords = 10,
+  shared = false
 ) {
   let cells = 0,
     dense = 0,
@@ -58,6 +60,7 @@ export function sparseHistoryLayout(
     lookup,
     payload,
     recordWords,
+    shared,
   };
 }
 export type SparseHistoryLayout = ReturnType<typeof sparseHistoryLayout>;
@@ -68,9 +71,10 @@ export function validateSparseHistoryAllocation(
     GPUSupportedLimits,
     'maxBufferSize' | 'maxStorageBufferBindingSize'
   >,
-  recordWords = 10
+  recordWords = 10,
+  shared = false
 ) {
-  const layout = sparseHistoryLayout(grids, capacity, recordWords);
+  const layout = sparseHistoryLayout(grids, capacity, recordWords, shared);
   const limitWords =
     Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) / 4;
   const sampleReserve = Math.min(
@@ -83,7 +87,7 @@ export function validateSparseHistoryAllocation(
       (limitWords -
         layout.payload -
         layout.dense * capacity -
-        sampleReserve * recordWords) /
+        (shared ? 0 : sampleReserve * recordWords)) /
         capacity
     )
   );
@@ -112,7 +116,7 @@ export function validateSparseHistoryAllocation(
     bytes:
       (layout.payload +
         (layout.dense + reserve) * capacity +
-        sampleReserve * recordWords) *
+        (shared ? 0 : sampleReserve * recordWords)) *
       4,
   };
 }
@@ -123,7 +127,7 @@ export const sparseSamplePayload = (
 ) => layout.payload + (layout.dense + cells) * layout.capacity;
 export function sparseHistoryLayoutFromHeader(words: Uint32Array) {
   if (words[3] !== SPARSE_HISTORY_MAGIC) return undefined;
-  if (words[12] === 1) {
+  if (words[12] === 1 || words[12] === 3) {
     if (words.length < 16 + words[5] * 4)
       throw Error('Sparse history descriptor header is truncated');
     return sparseHistoryLayout(
@@ -133,7 +137,8 @@ export function sparseHistoryLayoutFromHeader(words: Uint32Array) {
         layers: words[18 + i * 4],
       })),
       words[4],
-      words[13] || 10
+      words[13] || 10,
+      words[12] === 3
     );
   }
   return sparseHistoryLayout(
@@ -143,7 +148,8 @@ export function sparseHistoryLayoutFromHeader(words: Uint32Array) {
       layers: words[6],
     })),
     words[4],
-    words[13] || 10
+    words[13] || 10,
+    words[12] === 2
   );
 }
 
@@ -170,7 +176,8 @@ export function sparseHistoryAddress(
     words[layout.payload + record * layout.capacity + (slot % layout.capacity)];
   if (!point) return -1;
   return (
-    sparseSamplePayload(layout, words[2]) + (point - 1) * layout.recordWords
+    (layout.shared ? 0 : sparseSamplePayload(layout, words[2])) +
+    (point - 1) * layout.recordWords
   );
 }
 
@@ -184,7 +191,8 @@ export function gatherSparseSamples(
   layout: SparseHistoryLayout,
   first: number,
   count: number,
-  destination: GPUBuffer
+  destination: GPUBuffer,
+  pool?: GPUBuffer
 ) {
   const output = gpu.device.createBuffer({
     label: 'Sparse sample inspection',
@@ -206,6 +214,7 @@ export function gatherSparseSamples(
         shader: (x) => /*wgsl*/ `
       struct Words{values:array<u32>}
       ${x.bindVarBuffer('read-only-storage', 'source:Words', source)}
+      ${pool ? `struct Pool{header:vec4u,values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'pointPool:Pool', pool)}` : ''}
       ${x.bindVarBuffer('storage', 'output:array<u32>', output)}
       ${x.bindVarBuffer('uniform', 'query:vec4u', parameters)}
       ${sparseHistoryWGSL('inspection', layout, 'source', 'source', false)}
@@ -341,11 +350,13 @@ export function sparseHistoryWGSL(
       const atomic = which === 'Current' ? writable : previousAtomic;
       const isSplit = split[which === 'Current' ? 0 : 1];
       const load = (at: string) => read(source, at, atomic, isSplit);
-      const payloadRead = isSplit
-        ? `${source}.values[at-${layout.lookup}u+word]`
-        : atomic
-          ? `atomicLoad(&${source}.values[at+word])`
-          : `${source}.values[at+word]`;
+      const payloadRead = layout.shared
+        ? `atomicLoad(&pointPool.values[at+word])`
+        : isSplit
+          ? `${source}.values[at-${layout.lookup}u+word]`
+          : atomic
+            ? `atomicLoad(&${source}.values[at+word])`
+            : `${source}.values[at+word]`;
       return `fn ${name}${which}Address(slot:u32)->u32 {
       let cell=slot/${layout.capacity}u;let info=${name}Cell(cell);var record=info.x;
       if info.w==0u {
@@ -361,7 +372,7 @@ export function sparseHistoryWGSL(
       }
       let point=${isSplit ? `${source}.values[${layout.payload - layout.lookup}u+record*${layout.capacity}u+slot%${layout.capacity}u]` : load(`${layout.payload}u+record*${layout.capacity}u+slot%${layout.capacity}u`)};
       if point==0u{return 0xffffffffu;}
-      return ${layout.payload}u+(${layout.dense}u+${load('2u')})*${layout.capacity}u+(point-1u)*${layout.recordWords}u;
+      return ${layout.shared ? '(point-1u)*' + layout.recordWords + 'u' : `${layout.payload}u+(${layout.dense}u+${load('2u')})*${layout.capacity}u+(point-1u)*${layout.recordWords}u`};
     }
     fn ${name}${which}At(at:u32,word:u32)->u32 {
       if at==0xffffffffu{return 0u;}return ${payloadRead};
@@ -381,8 +392,8 @@ export function sparseHistoryWGSL(
     ${split[0] ? `${current}.values[info.x]=handle;` : `atomicStore(&${current}.values[${layout.lookup}u+info.x],handle);`}
     atomicOr(&${metadata}[info.y],info.z);
   }
-  fn ${name}Ensure(slot:u32)->u32 {
-    let cell=slot/${layout.capacity}u;let info=${name}Cell(cell);var record=info.x;
+  fn ${name}EnsureCell(cell:u32)->u32 {
+    let info=${name}Cell(cell);var record=info.x;
     if info.w==0u {
       let directory=${layout.directory}u+info.x;
       var handle=atomicLoad(&${metadata}[directory]);
@@ -400,6 +411,17 @@ export function sparseHistoryWGSL(
       }
       record=${layout.dense}u+handle-1u;
     }
+    return record;
+  }
+  fn ${name}SetReference(slot:u32,point:u32){
+    let record=${name}EnsureCell(slot/${layout.capacity}u);if record==0xffffffffu{return;}
+    let index=${layout.payload}u+record*${layout.capacity}u+slot%${layout.capacity}u;
+    ${layout.shared ? `let old=${split[0] ? `${current}.values[index-${layout.lookup}u]` : `atomicLoad(&${current}.values[index])`};` : ''}
+    ${split[0] ? `${current}.values[index-${layout.lookup}u]=point;` : `atomicStore(&${current}.values[index],point);`}
+    ${layout.shared ? `if point!=0u{pointPoolMark(point-1u);if old==0u{atomicAdd(&${metadata}[14],1u);}}` : ''}
+  }
+  fn ${name}Ensure(slot:u32)->u32 {
+    let record=${name}EnsureCell(slot/${layout.capacity}u);if record==0xffffffffu{return record;}
     let index=${layout.payload}u+record*${layout.capacity}u+slot%${layout.capacity}u;
     let point=atomicAdd(&${metadata}[14],1u)+1u;
     if point>atomicLoad(&${metadata}[15]){atomicAdd(&${metadata}[1],1u);return 0xffffffffu;}
@@ -408,19 +430,19 @@ export function sparseHistoryWGSL(
   }
   fn ${name}Store(slot:u32,words:array<u32,${layout.recordWords}>) {
     // Each destination cell has one writer.
-    var at=${name}CurrentAddress(slot);
-    if at==0xffffffffu {if words[8]==0u{return;}at=${name}Ensure(slot);}
+    ${layout.shared ? `if words[8]==0u{${name}SetReference(slot,0u);return;}let allocated=pointPoolAllocate();if allocated==0xffffffffu{atomicAdd(&${metadata}[1],1u);return;}${name}SetReference(slot,allocated+1u);let at=allocated*${layout.recordWords}u;` : `var at=${name}CurrentAddress(slot);`}
+    ${layout.shared ? '' : `if at==0xffffffffu {if words[8]==0u{return;}at=${name}Ensure(slot);}`}
     if at==0xffffffffu{return;}
-    for(var k=0u;k<${layout.recordWords}u;k++){${split[0] ? `${current}.values[at-${layout.lookup}u+k]=words[k];` : `atomicStore(&${current}.values[at+k],words[k]);`}}
+    for(var k=0u;k<${layout.recordWords}u;k++){${layout.shared ? `atomicStore(&pointPool.values[at+k],words[k]);` : split[0] ? `${current}.values[at-${layout.lookup}u+k]=words[k];` : `atomicStore(&${current}.values[at+k],words[k]);`}}
   }
   `
       : ''
   }`;
 }
 
-/** A failed reservation is retried with larger buffers before frame state is
- * committed. Ordinary frames read only the two allocator words, alongside the
- * renderer's existing end-of-frame completion wait; no payload is downloaded.
+/** The scheduler guards publication capacity and observes allocation feedback
+ * asynchronously. Compatibility rendering retries overflowing frames before
+ * committing them. Payloads remain on the GPU in both paths.
  */
 export function createSparseHistory(
   gpu: GPUContext,
@@ -431,6 +453,8 @@ export function createSparseHistory(
         label: string;
         category?: MemoryCategory;
         recordWords?: number;
+        /** Index-only tables; handles address the renderer's stable pool. */
+        shared?: boolean;
       }
     | undefined
 ) {
@@ -439,6 +463,10 @@ export function createSparseHistory(
     buffers: Accessor<GPUBuffer[]>;
     reservation: number;
     sampleReservation: number;
+    ensure(samples: number): Promise<void>;
+    repack(samples: number): Promise<void>;
+    observe(index: number, status: Uint32Array, serial: number): void;
+    observations: { samples: number; cells: number; serial: number }[];
     begin(encoder: GPUCommandEncoder, index: number, reset: boolean): void;
     encodeStatus(encoder: GPUCommandEncoder, index: number): void;
     mapStatus(): void;
@@ -460,7 +488,8 @@ export function createSparseHistory(
       config.grids,
       config.capacity,
       gpu.device.limits,
-      config.recordWords ?? 10
+      config.recordWords ?? 10,
+      config.shared
     );
     const matches = config.grids.map((g, i) =>
       previous?.layout.planes.find(
@@ -474,6 +503,7 @@ export function createSparseHistory(
     const compatible =
       previous &&
       previous.layout.recordWords === layout.recordWords &&
+      previous.layout.shared === layout.shared &&
       matches.some(Boolean);
     let reserve = Math.min(
       Math.floor(maxRecords),
@@ -481,13 +511,15 @@ export function createSparseHistory(
     );
     if (reserve < 0)
       throw Error(`${config.label} metadata exceeds this GPU's buffer limit.`);
-    if (compatible && previous.reservation > reserve)
-      throw Error(
-        `${config.label} cannot preserve the current population at this capacity within the GPU buffer limit.`
-      );
-    let sampleReserve = Math.max(
-      initialSampleReserve,
-      compatible ? previous.sampleReservation : 0
+    // A reduced layout may discard disabled layers, and unused reservation
+    // space is not a retained population. Copy matching grids into its bounded
+    // arena rather than demanding the old layout's slack also fit.
+    let sampleReserve = Math.min(
+      layout.cells * layout.capacity,
+      Math.max(
+        initialSampleReserve,
+        compatible ? untrack(() => previous.sampleReservation) : 0
+      )
     );
     const capacities = [reserve, reserve],
       sampleCapacities = [sampleReserve, sampleReserve];
@@ -509,7 +541,7 @@ export function createSparseHistory(
           size:
             (layout.payload +
               (layout.dense + reserve) * layout.capacity +
-              sampleReserve * layout.recordWords) *
+              (layout.shared ? 0 : sampleReserve * layout.recordWords)) *
             4,
           usage:
             GPUBufferUsage.STORAGE |
@@ -541,16 +573,21 @@ export function createSparseHistory(
             count: (layout.dense + reserve) * layout.capacity,
             stride: 4,
           },
-          {
-            name: 'Occupied sample arena',
-            offset: sparseSamplePayload(layout, reserve) * 4,
-            bytes: sampleReserve * layout.recordWords * 4,
-            count: sampleReserve,
-            stride: layout.recordWords * 4,
-          },
+          ...(layout.shared
+            ? []
+            : [
+                {
+                  name: 'Occupied sample arena',
+                  offset: sparseSamplePayload(layout, reserve) * 4,
+                  bytes: sampleReserve * layout.recordWords * 4,
+                  count: sampleReserve,
+                  stride: layout.recordWords * 4,
+                },
+              ]),
         ]
       );
       const header = new Uint32Array(layout.directory);
+      header[12] = layout.shared ? 2 : 0;
       header[13] = layout.recordWords;
       header[15] = sampleReserve;
       header.set(
@@ -565,7 +602,7 @@ export function createSparseHistory(
         2
       );
       if (layout.directory > 16) {
-        header[12] = 1;
+        header[12] = layout.shared ? 3 : 1;
         config.grids.forEach((g, i) =>
           header.set([g.width, g.height, g.layers, 0], 16 + i * 4)
         );
@@ -586,13 +623,119 @@ export function createSparseHistory(
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
     let mapped: Promise<void> | undefined;
+    const observations = [
+      { samples: 0, cells: 0, serial: 0 },
+      { samples: 0, cells: 0, serial: 0 },
+    ];
+    const repack = async (request: number, shrink = false) => {
+      // A small allocator page avoids compiling new fixed buffer layouts for
+      // every handful of observations. Large populations grow geometrically.
+      const requested = shrink
+        ? request
+        : Math.pow(2, Math.ceil(Math.log2(Math.max(4096, request))));
+      const samples = Math.min(
+        layout.cells * layout.capacity,
+        Math.max(1, Math.ceil(requested))
+      );
+      const cells = Math.min(
+        layout.cells - layout.dense,
+        Math.max(1, Math.ceil(requested * 2))
+      );
+      if (
+        !shrink &&
+        sampleCapacities.every((s) => s >= samples) &&
+        capacities.every((c) => c >= cells)
+      )
+        return;
+      const oldSamples = sampleCapacities.slice(),
+        oldCells = capacities.slice();
+      const nextSamples = shrink ? samples : Math.max(samples, ...oldSamples);
+      const nextCells = shrink ? cells : Math.max(cells, ...oldCells);
+      if (
+        nextCells > maxRecords ||
+        layout.payload +
+          (layout.dense + nextCells) * layout.capacity +
+          (layout.shared ? 0 : nextSamples * layout.recordWords) >
+          Math.min(
+            gpu.device.limits.maxStorageBufferBindingSize,
+            gpu.device.limits.maxBufferSize
+          ) /
+            4
+      )
+        throw Error(
+          config.label +
+            ' cannot grow within the device buffer limit; the previous cache is retained.'
+        );
+      const old = buffers();
+      const next: GPUBuffer[] = [];
+      const oldReserve = reserve,
+        oldSampleReserve = sampleReserve;
+      gpu.device.pushErrorScope('out-of-memory');
+      gpu.device.pushErrorScope('validation');
+      let failure: unknown;
+      reserve = nextCells;
+      sampleReserve = nextSamples;
+      try {
+        next.push(make(0));
+        next.push(make(1));
+      } catch (error) {
+        failure = error;
+      }
+      const validation = await gpu.device.popErrorScope();
+      const allocation = await gpu.device.popErrorScope();
+      if (failure || validation || allocation) {
+        next.forEach((b) => b.destroy());
+        reserve = oldReserve;
+        sampleReserve = oldSampleReserve;
+        capacities.splice(0, 2, ...oldCells);
+        sampleCapacities.splice(0, 2, ...oldSamples);
+        throw Error(
+          `${config.label} resize failed; the previous cache is retained. ${failure ?? allocation ?? validation}`
+        );
+      }
+      const encoder = gpu.device.createCommandEncoder();
+      for (let i = 0; i < 2; i++) {
+        // Handles remain stable; only the point arena's base moves. Copy live
+        // prefixes using the bounded reservation, without downloading payloads.
+        encoder.copyBufferToBuffer(old[i], 0, next[i], 0, 4);
+        encoder.copyBufferToBuffer(old[i], 56, next[i], 56, 4);
+        const handles = Math.min(oldCells[i], nextCells);
+        const end = layout.payload + (layout.dense + handles) * layout.capacity;
+        encoder.copyBufferToBuffer(
+          old[i],
+          layout.directory * 4,
+          next[i],
+          layout.directory * 4,
+          (end - layout.directory) * 4
+        );
+        if (!layout.shared)
+          encoder.copyBufferToBuffer(
+            old[i],
+            sparseSamplePayload(layout, oldCells[i]) * 4,
+            next[i],
+            sparseSamplePayload(layout, nextCells) * 4,
+            Math.min(oldSamples[i], nextSamples) * layout.recordWords * 4
+          );
+      }
+      gpu.device.queue.submit([encoder.finish()]);
+      setBuffers(next);
+      old.forEach((b) => b.destroy());
+    };
     const arena: Arena = {
       layout,
       buffers,
+      ensure: (samples) => repack(samples),
+      repack: (samples) => repack(samples, true),
+      observations,
+      observe(index, status, serial) {
+        if (serial < observations[index].serial) return;
+        observations[index] = { cells: status[0], samples: status[4], serial };
+      },
       get reservation() {
         return Math.max(...capacities);
       },
       get sampleReservation() {
+        buffers();
         return Math.max(...sampleCapacities);
       },
       begin(encoder: GPUCommandEncoder, index: number, reset: boolean) {
@@ -676,11 +819,13 @@ export function createSparseHistory(
       const maxGroups = gpu.device.limits.maxComputeWorkgroupsPerDimension;
       const module = gpu.device.createShaderModule({
         label: 'Copy sparse history capacity',
-        code: /*wgsl*/ `
+        code: linkComputeModule(
+          /*wgsl*/ `
         struct ReadWords{values:array<u32>}
         struct WriteWords{values:array<atomic<u32>>}
         @group(0) @binding(0) var<storage,read> old:ReadWords;
         @group(0) @binding(1) var<storage,read_write> next:WriteWords;
+        ${layout.shared ? `fn pointPoolMark(p:u32){}` : ''}
         ${sparseHistoryWGSL('from', from, 'old', 'old', false)}
         ${sparseHistoryWGSL('to', layout, 'next', 'next')}
         @compute @workgroup_size(64) fn copy(@builtin(global_invocation_id) id:vec3u){
@@ -690,11 +835,13 @@ export function createSparseHistory(
           if sourceCell==0xffffffffu{return;}
           for(var k=0u;k<${Math.min(from.capacity, layout.capacity)}u;k++){
             let slot=sourceCell*${from.capacity}u+k;let destination=cell*${layout.capacity}u+k;
-            if fromCurrentWord(slot,8u)==0u{continue;}
-            var words:array<u32,${layout.recordWords}>;for(var i=0u;i<${layout.recordWords}u;i++){words[i]=fromCurrentWord(slot,i);}toStore(destination,words);
+            ${layout.shared ? `let point=fromCurrentAddress(slot);if point==0xffffffffu{continue;}toSetReference(destination,point/${layout.recordWords}u+1u);` : `if fromCurrentWord(slot,8u)==0u{continue;}`}
+            ${layout.shared ? '' : `var words:array<u32,${layout.recordWords}>;for(var i=0u;i<${layout.recordWords}u;i++){words[i]=fromCurrentWord(slot,i);}toStore(destination,words);`}
           }
         }
       `,
+          'copy'
+        ).code,
       });
       const pipeline = gpu.device.createComputePipeline({
         layout: 'auto',

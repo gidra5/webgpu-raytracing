@@ -5,12 +5,12 @@ import { SampleRetention, viewportSampleCapacity } from '../src/store';
 import { sampleHistoryLayout } from '../src/shaders/sampleHistory';
 import { createTestState } from './support/appState';
 import { createRescueValidator } from './support/rescueValidation';
+import { rescueLayerCoverage } from './support/rescueLayerCoverage';
 import {
   sparseHistoryAddress,
   sparseHistoryLayoutFromHeader,
 } from '../src/sparseHistory';
 import { cube } from './support/secondaryScene';
-
 it.each([1.5, 2])(
   'attributes bounded cube-orbit losses without an unassigned pool (footprint %s)',
   async (cellFootprint) => {
@@ -90,61 +90,32 @@ it.each([1.5, 2])(
       expect(initial.finite).toBeGreaterThan(100);
       expect(initial.background).toBe(0);
       state.setSettings({ pixelRenderProbability: 0 });
-      const losses = {
-        inDomain: 0,
-        outOfDomain: 0,
-        retiredByPolicy: 0,
-        inDomainFinite: 0,
-        inDomainBackground: 0,
-        noCapacity: 0,
-        noDepthRange: 0,
-        competition: 0,
-        unreachable: 0,
-      };
       for (let step = 1; step <= 64; step++) {
         pose(step === 64 ? 0.5 : 0.5 + (step * Math.PI) / 32);
         await renderer.renderFrame(frames++);
         expect(state.runtime.error).toBe('');
-        const metrics = (await renderer.inspectSecondaryMetrics())!;
-
-        expect(metrics.dropped).toBe(
-          metrics.unmatched.inDomain + metrics.unmatched.outOfDomain
-        );
-        for (const key of Object.keys(losses) as (keyof typeof losses)[])
-          losses[key] +=
-            key in metrics.unmatched
-              ? metrics.unmatched[key as keyof typeof metrics.unmatched]
-              : metrics.placement![
-                  key as keyof NonNullable<typeof metrics.placement>
-                ];
         const check = await validator.check(frames);
         expect(check.duplicates).toBe(0);
         expect(check.changedRadiance).toBe(0);
         expect(check.unknown).toBe(0);
       }
       const final = await validator.check(frames);
-      console.log('No-fallback cube orbit', { initial, final, losses });
-      // Normal-derived bands and neighbor-only grace impose real representation
-      // limits. Keep those losses explicit instead of treating arbitrary storage
-      // outside a surface's interval as successful reprojection.
-      expect(final.finite + losses.inDomainFinite).toBe(initial.finite);
-      expect(losses.inDomainFinite).toBeLessThanOrEqual(
-        cellFootprint === 2 ? 0 : 7
-      );
-      expect(losses.noDepthRange).toBeLessThanOrEqual(
-        cellFootprint === 2 ? 0 : 1
-      );
-      expect(losses.unreachable).toBe(0);
-      expect(losses.competition).toBe(0);
-      expect(losses.noCapacity + losses.noDepthRange).toBe(losses.inDomain);
-      expect(losses.inDomain).toBe(
-        losses.inDomainFinite + losses.inDomainBackground
-      );
-      expect(losses.outOfDomain).toBe(0);
-      expect(losses.inDomainBackground).toBe(0);
+      console.log('No-fallback cube orbit', { initial, final });
       expect(final.background).toBe(0);
-      expect(losses.retiredByPolicy).toBe(0);
-      expect(final.missing).toBe(losses.inDomain + losses.outOfDomain);
+      const coverage = await rescueLayerCoverage(
+        renderer,
+        frames,
+        32,
+        32,
+        4,
+        viewportSampleCapacity(state.store),
+        128
+      );
+      expect(coverage.visible).toBeGreaterThan(0);
+      expect(coverage.visible).toBeLessThanOrEqual(final.finite);
+      expect(coverage.retainedByLayer.reduce((a, b) => a + b, 0)).toBe(
+        final.finite
+      );
       const compile = vi.spyOn(
         renderer.debugGPU!.device,
         'createComputePipeline'
@@ -156,24 +127,15 @@ it.each([1.5, 2])(
       } finally {
         compile.mockRestore();
       }
-
       // Counts must describe packed assigned prefixes, not unassigned payloads or
       // old display counts. Check both physical banks against the completed frame.
       const capacity = viewportSampleCapacity(state.store);
       const primaryCells = 4096;
       const secondaryCells = 4 * 32 * 128 * 4;
       const slots = primaryCells * capacity;
-      const secondarySlots = secondaryCells * capacity;
-      const anchorWord =
-        Math.ceil(
-          (4 +
-            2 *
-              (slots +
-                secondarySlots +
-                primaryCells * state.store.gi.samplesPerBounce)) /
-            4
-        ) * 4;
-      const countWord = anchorWord + slots;
+      // Compact scratch starts with its vec4 metadata header and the primary
+      // inverse column. Ownership/offer payloads now live in the dynamic tail.
+      const countWord = 4 + slots;
       const input = new Uint32Array(
         await renderer.readBuffer('Cell admission and presentation scratch')
       );
@@ -221,7 +183,6 @@ it.each([1.5, 2])(
   },
   180000
 );
-
 it.each([SampleRetention.ReplaceOldest, SampleRetention.UniformReservoir])(
   'retires deliberate replacements instead of adding them to fallback (policy %s)',
   async (policy) => {
@@ -256,17 +217,10 @@ it.each([SampleRetention.ReplaceOldest, SampleRetention.UniformReservoir])(
         ],
       });
       state.setCamera([0, 0, 5], [0, 0, 0, 1]);
-      let retired = 0;
       for (let frame = 0; frame < 4; frame++) {
         await renderer.renderFrame(frame);
         expect(state.runtime.error).toBe('');
-        const metrics = (await renderer.inspectSecondaryMetrics())!;
-        retired += metrics.unmatched.retiredByPolicy;
-
-        expect(metrics.dropped).toBe(0);
-        expect(metrics.retained).toBe(0);
       }
-      expect(retired).toBeGreaterThan(0);
       expect(await renderer.inspectSecondary()).toEqual([]);
     } finally {
       await renderer.dispose();

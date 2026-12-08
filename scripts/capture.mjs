@@ -42,6 +42,12 @@ try {
     async ({ scene, frames, profile, settings }) => {
       const { state, renderer, load } = window.rendererTest;
       const start = performance.now();
+      // Existing capture controls describe pixel sampling. Opt into adaptive
+      // budgets explicitly through CAPTURE_SETTINGS.rayBudget.enabled.
+      settings = {
+        ...settings,
+        rayBudget: { enabled: false, ...settings.rayBudget },
+      };
       state.setSettings(settings);
       if (scene !== 'reference') await load(scene, profile);
       state.setSettings(settings);

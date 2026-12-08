@@ -40,6 +40,7 @@ try {
       (event) => console.error('[WebGPU validation] ' + event.error.message)
     );
     window.rendererTest.state.setSettings({
+      rayBudget: { enabled: false },
       randomSeed: 20250802,
       pixelRenderProbability: 1,
     });
@@ -142,6 +143,11 @@ try {
       );
     }
     await page.getByRole('tab', { name: 'Render', exact: true }).click();
+    const qualitySection = page.locator('details').filter({
+      has: page.locator('summary', { hasText: /^Quality$/ }),
+    });
+    if (!(await qualitySection.evaluate((e) => e.open)))
+      await qualitySection.locator(':scope > summary').click();
     const transportSection = page.locator('details').filter({
       has: page.locator('summary', {
         hasText: 'Sample transport (experimental)',
@@ -172,8 +178,8 @@ try {
         .getByLabel('Progressive cached bounces (experimental)', {
           exact: true,
         })
-        .isChecked(),
-      true
+        .count(),
+      0
     );
     await page.getByLabel('Bounces', { exact: true }).fill('1');
     await page.keyboard.press('Tab');
@@ -203,11 +209,8 @@ try {
         'panel-Render'
       );
     }
-    const memorySection = page
-      .locator('details')
-      .filter({ has: page.locator('summary', { hasText: /^GPU memory$/ }) });
-    if (!(await memorySection.evaluate((e) => e.open)))
-      await memorySection.locator(':scope > summary').click();
+    await page.getByRole('tab', { name: 'Memory', exact: true }).click();
+    const memorySection = page.locator('#panel-Memory');
     await page
       .getByRole('meter', { name: 'Largest buffer usage', exact: true })
       .waitFor();
@@ -244,7 +247,7 @@ try {
     );
     const memoryBox = await memorySection.boundingBox();
     assert.ok(memoryBox.width <= viewport.width);
-    await memorySection.locator(':scope > summary').scrollIntoViewIfNeeded();
+    await memorySection.scrollIntoViewIfNeeded();
     await page.screenshot({
       path: '.cache/captures/ui-memory-' + viewport.width + '.png',
     });
@@ -257,6 +260,7 @@ try {
     await page.screenshot({
       path: '.cache/captures/ui-memory-limits-' + viewport.width + '.png',
     });
+    await page.getByRole('tab', { name: 'Render', exact: true }).click();
     assert.equal(
       await page.getByLabel('Movement method', { exact: true }).inputValue(),
       '0'

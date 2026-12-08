@@ -5,7 +5,6 @@ import { NormalsType, SampleRetention, SkyboxType } from '../src/store';
 import { CacheResolution } from '../src/multiview/types';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
-
 it('keeps stationary Keep-first coverage while progressive GI learns from offscreen auxiliary nodes', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:4px;height:4px';
@@ -43,7 +42,6 @@ it('keeps stationary Keep-first coverage while progressive GI learns from offscr
     multiview: { views },
     gi: {
       enabled: true,
-
       bouncesDepth: 1,
     },
   });
@@ -71,7 +69,6 @@ it('keeps stationary Keep-first coverage while progressive GI learns from offscr
   }) => JSON.stringify([s.position, s.object, s.face, s.side, s.birth]);
   let previous = new Map<string, number>();
   let previousCoverage = new Float32Array(16);
-  let cacheHits = 0;
   try {
     await renderer.loadScene({
       name: 'Offscreen red light bounce',
@@ -101,9 +98,6 @@ it('keeps stationary Keep-first coverage while progressive GI learns from offscr
     for (let frame = 0; frame < 96; frame++) {
       await renderer.renderFrame(frame);
       expect(state.runtime.error).toBe('');
-      const metrics = (await renderer.inspectGI())!;
-      cacheHits += metrics.radianceCacheHits;
-      expect(metrics.invalidUpdates).toBe(0);
       const image = await renderer.captureLinear();
       for (let p = 0; p < 16; p++) {
         expect(image.pixels[p * 4 + 3]).toBeGreaterThanOrEqual(
@@ -137,7 +131,6 @@ it('keeps stationary Keep-first coverage while progressive GI learns from offscr
         previous = next;
       }
     }
-    expect(cacheHits).toBeGreaterThan(0);
     const image = await renderer.captureLinear();
     let red = 0,
       green = 0;
