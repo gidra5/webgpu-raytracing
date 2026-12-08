@@ -25,9 +25,9 @@ export function stableCacheGIAddress(words: number) {
   // A spatial search rejects most records. Read identity and position before
   // touching the field estimate; neither a different surface nor a farther
   // compatible point can replace the current nearest valid result.
-  struct GIProbe{slot:u32,metric:f32,radiance:vec3f,reason:u32}
+  struct GIProbe{slot:u32,metric:f32,radiance:vec3f,reason:u32,position:vec3f}
   fn giProbeHandle(handle:u32,point:HistorySample,limit:f32,squared:bool,maxBirth:u32,minUpdates:u32,maxUpdate:u32)->GIProbe{
-    var result=GIProbe(CACHE_NONE,limit,vec3f(0),2u);
+    var result=GIProbe(CACHE_NONE,limit,vec3f(0),2u,vec3f(0));
     if handle==0u{return result;}let at=handle-1u;if !pointPoolReferenced(at){return result;}
     let base=at*${words}u;let identity=pointPool.values[base+7u];
     if identity==MISS_OBJECT||(identity&0x7fffffffu)!=point.objectIdx||pointPool.values[base+3u]!=point.faceIdx{return result;}
@@ -40,7 +40,7 @@ export function stableCacheGIAddress(words: number) {
     ${fields.gi ? `if minUpdates>0u&&pointPool.values[base+${fields.state}u]<minUpdates{return result;}` : ''}
     let radiance=bitcast<vec3f>(vec3u(pointPool.values[base+4u],pointPool.values[base+5u],pointPool.values[base+6u]));
     if !all(abs(radiance)<vec3f(3.402823e38)){return result;}
-    return GIProbe(at|0x80000000u,metric,radiance,0u);
+    return GIProbe(at|0x80000000u,metric,radiance,0u,position);
   }
   // Target priority does not need position, triangle, weight or priority.
   // rayRefinementSlot has already checked that the stable point is live.

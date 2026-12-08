@@ -18,6 +18,16 @@ export const cacheCellDepthBoundsWGSL = /*wgsl*/ `
   }
 `;
 
+/** Visit the owning view first, then every remaining plane in original order. */
+export const cacheLookupPlaneWGSL = /*wgsl*/ `
+  fn cacheLookupPlane(visit:u32,ownerView:u32)->u32{
+    let range=cacheViewPlaneRanges[ownerView];
+    if visit<range.y{return range.x+visit;}
+    let original=visit-range.y;
+    return select(original+range.y,original,original<range.x);
+  }
+`;
+
 /** View descriptors specialize the same cell/gather pipeline. Only projection
  * and geometry addressing differ; admission, quotas and lighting stay shared. */
 export function cacheViewProjection(
@@ -29,11 +39,18 @@ export function cacheViewProjection(
   const p = layout.planes,
     axes = layout.cache.views.map((v) => v.axes);
   const primaryAux = p.some((g) => g.view === 0);
+  const planeViews = [0, ...p.map((g) => g.view)];
+  const viewRanges = Array.from({ length: 6 }, (_, view) => {
+    const first = planeViews.indexOf(view);
+    return [Math.max(0, first), planeViews.filter((v) => v === view).length];
+  });
   return /*wgsl*/ `
   ${viewBasisWGSL}
   ${cacheCellDepthBoundsWGSL}
   const CACHE_VIEW_PLANES=${p.length + 1}u;
   const cachePlaneKinds=array<vec2u,${p.length + 1}>(vec2u(0),${p.map((g) => `vec2u(${g.view}u,${g.kind}u)`).join(',')});
+  const cacheViewPlaneRanges=array<vec2u,6>(${viewRanges.map(([first, count]) => `vec2u(${first}u,${count}u)`).join(',')});
+  ${cacheLookupPlaneWGSL}
   const cachePlaneGrids=array<vec4u,${p.length}>(${p.map((g) => `vec4u(${g.first}u,${g.width}u,${g.height}u,${g.layers}u)`).join(',')});
   const cachePlaneChains=array<u32,${p.length}>(${p.map((g) => `${g.chain}u`).join(',')});
   const cacheViewAxes=array<vec3u,6>(${axes.map((a, i) => (i === 0 ? `vec3u(${width}u,${height}u,${layout.depth}u)` : `vec3u(${a.u}u,${a.v}u,${a.w}u)`)).join(',')});

@@ -145,7 +145,12 @@ export function createRayJobs(
     indirect,
     capacity,
     payloadWords,
-    async prepare(bindingKey?: unknown, onCompile?: (entry: string) => void) {
+    async prepare(
+      bindingKey?: unknown,
+      onCompile?: (entry: string) => void,
+      signal?: AbortSignal
+    ) {
+      signal?.throwIfAborted();
       if (bindingKey !== undefined && variants.has(bindingKey)) {
         pipelines = variants.get(bindingKey)!;
         return;
@@ -163,7 +168,8 @@ export function createRayJobs(
           await gpu.computePipelineAsync(
             { shader: source, entryPoint },
             previous.get(entryPoint)?.pipeline,
-            () => onCompile?.(entryPoint)
+            () => onCompile?.(entryPoint),
+            signal
           )
         );
       if (bindingKey !== undefined) {

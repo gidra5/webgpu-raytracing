@@ -71,11 +71,16 @@ export function createPointPool(
   });
   function make(words: number) {
     let capacity = 4096;
-    const allocate = (count: number) => {
+    let metadataFreshReservation: number | undefined;
+    const metadataOffset = (count: number) => 16 + count * (words + 2) * 4;
+    const allocationSize = (count: number, freshSources?: number) =>
+      metadataOffset(count) +
+      (freshSources === undefined ? 0 : 2 * (1 + count + freshSources) * 4);
+    const allocate = (count: number, freshSources?: number) => {
       const result = gpu.tagResource(
         gpu.device.createBuffer({
           label: 'Stable cache point pool',
-          size: 16 + count * (words + 2) * 4,
+          size: allocationSize(count, freshSources),
           usage:
             GPUBufferUsage.STORAGE |
             GPUBufferUsage.COPY_SRC |
@@ -98,6 +103,15 @@ export function createPointPool(
             count,
             stride: 8,
           },
+          ...(freshSources === undefined
+            ? []
+            : [
+                {
+                  name: 'Frame cache destinations and owner states',
+                  offset: metadataOffset(count),
+                  bytes: 2 * (1 + count + freshSources) * 4,
+                },
+              ]),
         ]
       );
       gpu.device.queue.writeBuffer(result, 8, new Uint32Array([count, 0]));
@@ -128,11 +142,40 @@ export function createPointPool(
         buffer();
         return capacity;
       },
-      async ensure(request: number) {
-        if (request <= capacity) return;
-        const count = 2 ** Math.ceil(Math.log2(Math.max(4096, request)));
+      get metadataFreshReservation() {
+        buffer();
+        return metadataFreshReservation;
+      },
+      get metadataByteOffset() {
+        buffer();
+        return metadataOffset(capacity);
+      },
+      /** Explicit freshSources enables frame-local plain metadata after the
+       * legacy point/mark/free-stack layout. Its reservation grows monotonically.
+       * Resize only between frames: scratch metadata is rebuilt rather than
+       * copied, while retained points, marks and free handles remain intact. */
+      async ensure(request: number, freshSources?: number) {
+        if (disposed)
+          throw new DOMException('Point pool was disposed.', 'AbortError');
         if (
-          16 + count * (words + 2) * 4 >
+          freshSources !== undefined &&
+          (!Number.isSafeInteger(freshSources) || freshSources < 0)
+        )
+          throw Error(
+            'Fresh-source metadata reservation must be a nonnegative integer.'
+          );
+        const freshReservation =
+          freshSources === undefined
+            ? metadataFreshReservation
+            : Math.max(metadataFreshReservation ?? 0, freshSources);
+        const count =
+          request <= capacity
+            ? capacity
+            : 2 ** Math.ceil(Math.log2(Math.max(4096, request)));
+        if (count === capacity && freshReservation === metadataFreshReservation)
+          return;
+        if (
+          allocationSize(count, freshReservation) >
           Math.min(
             gpu.device.limits.maxBufferSize,
             gpu.device.limits.maxStorageBufferBindingSize
@@ -145,12 +188,18 @@ export function createPointPool(
         gpu.device.pushErrorScope('validation');
         let next: GPUBuffer | undefined, failure: unknown;
         try {
-          next = allocate(count);
+          next = allocate(count, freshReservation);
         } catch (error) {
           failure = error;
         }
         const validation = await gpu.device.popErrorScope();
         const allocation = await gpu.device.popErrorScope();
+        // Scene cancellation can dispose this pool while error scopes settle.
+        // Do not publish a replacement that its disposed owner cannot release.
+        if (disposed) {
+          next?.destroy();
+          throw new DOMException('Point pool was disposed.', 'AbortError');
+        }
         if (failure || validation || allocation) {
           next?.destroy();
           throw Error(String(failure ?? validation ?? allocation));
@@ -182,6 +231,7 @@ export function createPointPool(
         );
         gpu.device.queue.submit([encoder.finish()]);
         capacity = count;
+        metadataFreshReservation = freshReservation;
         setBuffer(candidate);
         old.destroy();
       },

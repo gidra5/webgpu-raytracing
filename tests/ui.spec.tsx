@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { render } from 'solid-js/web';
+import { createSignal } from 'solid-js';
 import { page } from '@vitest/browser/context';
 import { recordLayout } from '../src/memoryLayout';
 import { defs } from '../src/shaders/structs';
@@ -22,6 +23,69 @@ import {
   MeshLightSampling,
   VisibilityMode,
 } from '../src/store';
+it('allows scene and asset-detail changes during loading and shows the requested scene', () => {
+  appState.setRuntime({
+    sceneId: 'reference',
+    loadingTitle: 'Preparing shaders…',
+  });
+  const [selected, setSelected] = createSignal('reference');
+  const [quality, setQuality] = createSignal<'full' | 'preview'>('full');
+  const choices: string[] = [];
+  const host = document.createElement('div');
+  document.body.append(host);
+  const dispose = render(
+    () => (
+      <UI
+        actions={{
+          selectedScene: selected,
+          selectScene: async (id) => {
+            setSelected(id);
+            choices.push(id);
+          },
+          quality,
+          setQuality: async (profile) => {
+            setQuality(profile);
+            choices.push(`${selected()}:${profile}`);
+          },
+          scenes: () => [
+            { id: 'reference', name: 'Reference', available: true },
+            { id: 'bistro', name: 'Bistro', available: true },
+          ],
+          resetCamera: () => {},
+          resetSettings: () => {},
+          defaults: () => defaultSettings,
+          cameras: () => [],
+        }}
+      />
+    ),
+    host
+  );
+  try {
+    const inputs = [
+      ...host.querySelectorAll<HTMLSelectElement>('#panel-Scene label select'),
+    ];
+    const scene = inputs.find((s) =>
+      s.parentElement?.textContent?.startsWith('Scene')
+    )!;
+    const detail = inputs.find((s) =>
+      s.parentElement?.textContent?.startsWith('Asset detail')
+    )!;
+    expect(scene.disabled).toBe(false);
+    expect(detail.disabled).toBe(false);
+    scene.value = 'bistro';
+    scene.dispatchEvent(new Event('change', { bubbles: true }));
+    detail.value = 'preview';
+    detail.dispatchEvent(new Event('change', { bubbles: true }));
+    appState.setRuntime('sceneId', 'reference');
+    expect(choices).toEqual(['bistro', 'bistro:preview']);
+    expect(scene.value).toBe('bistro');
+    expect(detail.value).toBe('preview');
+  } finally {
+    dispose();
+    host.remove();
+    appState.setRuntime({ sceneId: 'reference', loadingTitle: null });
+  }
+});
 it('edits adaptive dispatch sizes without resetting history and fits the narrow sampling panel', async () => {
   appState.setSettings({
     ...structuredClone(defaultSettings),

@@ -33,9 +33,11 @@ it('counts zero-channel GI observations while preserving signed corrections unde
           let deltas=array<vec3f,4>(vec3f(0),vec3f(0,-2,0.125),vec3f(-0.,1.5,-0.),vec3f(1,-1,0));
           giPublish(slot,deltas[slot]);
           giPublish(slot,vec3f(0));
-          giPublish(slot,vec3f(bitcast<f32>(0x7fc00000u),1,1));
+          giPublish(slot,vec3f(bitcast<f32>(0x7fc00000u|id.y),1,1));
         }`,
     });
+    const compilation = await module.getCompilationInfo();
+    expect(compilation.messages.filter((m) => m.type === 'error')).toEqual([]);
     const pipeline = await device.createComputePipelineAsync({
       layout: 'auto',
       compute: { module, entryPoint: 'main' },

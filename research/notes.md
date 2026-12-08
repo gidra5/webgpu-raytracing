@@ -86,4 +86,9 @@ stochastically collect all samples - randomly stop collecting before full count,
 
 train predicting masked samples?
 
-besides the whole-scene gbuffer structure being large, the scenes themselves are quite big and with $5*6*4$ passes over the whole scene that would addup to something like 100b triangles per sec.
+besides the whole-scene gbuffer structure being large, the scenes themselves are quite big and with $5*6*4$ passes over the whole scene that would addup to something like 100b triangles per sec. This can be amortized though culling, lod, etc.
+
+[12/8/2026 7:31 AM] Roman Храновський: I want to play around with the code, can you tell me where is the relevant snippets for this?  
+[12/8/2026 3:22 PM] Roman Храновський: perf looks much better. but somehow it prepares caches 3 times before letting it run interactively  
+[12/8/2026 5:53 PM] Roman Храновський: during changes, if we have estimate of derivative, we can try to adjust its weight so that the variance (which is the error in unbiased estimator) is equal to actual approximation error of truncating the taylor series. we can use an upper bound for easier estimation. then from that derive equivalent n and update. If error increased a lot, it will drop significantly, but if estimated error is small compared to variance, we might save most of the effective samples  
+[12/8/2026 6:02 PM] Roman Храновський: multilayer and multiview approach described in a paper offsets them to cover the whole space. but we could instead make use of the gap to construct the maps at different distances and updating them at different rates for example, or making them have different resolutions.

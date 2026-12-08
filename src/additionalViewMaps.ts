@@ -1,4 +1,5 @@
 import { createMemo, onCleanup } from 'solid-js';
+import { createRasterCulling } from './rasterCulling';
 import type { GPUContext, PipelineBuilder } from './gpu';
 import type { AppState } from './store';
 import { usesSixViewRescue } from './store';
@@ -104,128 +105,156 @@ export function createAdditionalViewMaps(
             depthCompare: 'greater',
           },
         });
-      const views = layout.cache.views
-        .filter((v) => v.id > 0 && state.store.multiview.views[v.id].enabled)
-        .map((v) => {
-          const layers = state.store.multiview.views[v.id].layers,
-            { u: w, v: h, w: d } = v.axes,
-            atlasHeight =
-              h + (state.store.reprojection.secondaryPlanes ? 4 * d : 0);
-          if (
-            Math.max(w, atlasHeight) > device.limits.maxTextureDimension2D ||
-            layers > device.limits.maxTextureArrayLayers
-          )
-            throw Error(
-              'Additional view geometry exceeds texture limits; reduce its resolution/depth.'
-            );
-          const texture = tag(
-            device.createTexture({
-              label: `View ${v.id} raster depth and identities`,
-              size: [Math.max(w, h), atlasHeight, layers],
-              format: 'rgba32uint',
-              usage:
-                GPUTextureUsage.RENDER_ATTACHMENT |
-                GPUTextureUsage.TEXTURE_BINDING |
-                GPUTextureUsage.COPY_SRC,
-            })
+      const activeViews = layout.cache.views.filter(
+          (v) => v.id > 0 && state.store.multiview.views[v.id].enabled
+        ),
+        kinds = state.store.reprojection.secondaryPlanes ? 5 : 1,
+        culling = createRasterCulling(
+          gpu,
+          scene,
+          inverse,
+          activeViews.flatMap((v) =>
+            Array.from({ length: kinds }, (_, kind) => ({
+              view: v.id,
+              kind,
+              bounds: [
+                v.halfU,
+                v.halfV,
+                state.store.camera.near * v.scale,
+                state.store.camera.far * v.scale,
+              ] as const,
+            }))
+          ),
+          'Additional geometry',
+          (buffer) => owned.add(buffer)
+        );
+      const views = activeViews.map((v, viewIndex) => {
+        const layers = state.store.multiview.views[v.id].layers,
+          { u: w, v: h, w: d } = v.axes,
+          atlasHeight =
+            h + (state.store.reprojection.secondaryPlanes ? 4 * d : 0);
+        if (
+          Math.max(w, atlasHeight) > device.limits.maxTextureDimension2D ||
+          layers > device.limits.maxTextureArrayLayers
+        )
+          throw Error(
+            'Additional view geometry exceeds texture limits; reduce its resolution/depth.'
           );
-          const depth = tag(
-            device.createTexture({
-              label: `View ${v.id} raster depth test`,
-              size: [Math.max(w, h), atlasHeight],
-              format: 'depth32float',
-              usage: GPUTextureUsage.RENDER_ATTACHMENT,
-            })
-          );
-          const config = tag(
-            device.createBuffer({
-              label: `View ${v.id} geometry parameters`,
-              size: 144,
-              usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-            })
-          );
-          const words = new Uint32Array(36),
-            f = new Float32Array(words.buffer),
-            scale = v.scale,
-            near = state.store.camera.near * scale,
-            far = state.store.camera.far * scale,
-            b = state.store.multiview.linearRange * scale;
-          f.set([
-            v.halfU,
-            v.halfV,
-            near,
-            far,
-            b,
-            Math.log1p((far - near) / (b + near)),
-            state.store.reprojection.pointAccuracy,
-            0,
-          ]);
-          words.set([w, h, d, layers], 8);
-          words[12] = v.id;
-          [w, w, h, h].forEach((width, i) =>
-            words.set([width, 0, 0, 0], 16 + i * 4)
-          );
-          f.set([layout.cache.a, layout.cache.b, 0, 0], 32);
-          device.queue.writeBuffer(config, 0, words);
-          const passes = tag(
-            device.createBuffer({
-              label: `View ${v.id} geometry peels`,
-              size: layers * 5 * 256,
-              usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-            })
-          );
-          const passData = new Uint32Array(layers * 5 * 64);
-          for (let l = 0; l < layers; l++)
-            for (let k = 0; k < 5; k++)
-              passData.set([k === 0 ? 4 : k - 1, l, 0, 0], (l * 5 + k) * 64);
-          device.queue.writeBuffer(passes, 0, passData);
-          const bundles = Array.from({ length: layers * 5 }, (_, i) => {
-            const l = Math.floor(i / 5),
-              kind = i % 5,
-              group = device.createBindGroup({
-                layout: bindings,
-                entries: [
-                  ...[
-                    scene.facesBuffer,
-                    scene.modelsBuffer,
-                    scene.uvsBuffer,
-                    scene.materialsBuffer,
-                    config,
-                    inverse,
-                  ].map((buffer, binding) => ({
-                    binding,
-                    resource: { buffer },
-                  })),
-                  {
-                    binding: 6,
-                    resource: l
-                      ? texture.createView({
-                          dimension: '2d',
-                          baseArrayLayer: l - 1,
-                          arrayLayerCount: 1,
-                        })
-                      : empty.createView(),
-                  },
-                  { binding: 7, resource: sampler },
-                  { binding: 8, resource: { buffer: passes, size: 16 } },
-                  ...scene.materialTextures.map((t, j) => ({
-                    binding: 9 + j,
-                    resource: t.createView({ dimension: '2d-array' }),
-                  })),
-                ],
-              });
-            const b = device.createRenderBundleEncoder({
-              colorFormats: ['rgba32uint'],
-              depthStencilFormat: 'depth32float',
+        const texture = tag(
+          device.createTexture({
+            label: `View ${v.id} raster depth and identities`,
+            size: [Math.max(w, h), atlasHeight, layers],
+            format: 'rgba32uint',
+            usage:
+              GPUTextureUsage.RENDER_ATTACHMENT |
+              GPUTextureUsage.TEXTURE_BINDING |
+              GPUTextureUsage.COPY_SRC,
+          })
+        );
+        const depth = tag(
+          device.createTexture({
+            label: `View ${v.id} raster depth test`,
+            size: [Math.max(w, h), atlasHeight],
+            format: 'depth32float',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+          })
+        );
+        const config = tag(
+          device.createBuffer({
+            label: `View ${v.id} geometry parameters`,
+            size: 144,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          })
+        );
+        const words = new Uint32Array(36),
+          f = new Float32Array(words.buffer),
+          scale = v.scale,
+          near = state.store.camera.near * scale,
+          far = state.store.camera.far * scale,
+          b = state.store.multiview.linearRange * scale;
+        f.set([
+          v.halfU,
+          v.halfV,
+          near,
+          far,
+          b,
+          Math.log1p((far - near) / (b + near)),
+          state.store.reprojection.pointAccuracy,
+          0,
+        ]);
+        words.set([w, h, d, layers], 8);
+        words[12] = v.id;
+        [w, w, h, h].forEach((width, i) =>
+          words.set([width, 0, 0, 0], 16 + i * 4)
+        );
+        f.set([layout.cache.a, layout.cache.b, 0, 0], 32);
+        device.queue.writeBuffer(config, 0, words);
+        const passes = tag(
+          device.createBuffer({
+            label: `View ${v.id} geometry peels`,
+            size: layers * 5 * 256,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          })
+        );
+        const passData = new Uint32Array(layers * 5 * 64);
+        for (let l = 0; l < layers; l++)
+          for (let k = 0; k < 5; k++)
+            passData.set([k === 0 ? 4 : k - 1, l, 0, 0], (l * 5 + k) * 64);
+        device.queue.writeBuffer(passes, 0, passData);
+        const bundles = Array.from({ length: layers * 5 }, (_, i) => {
+          const l = Math.floor(i / 5),
+            kind = i % 5,
+            group = device.createBindGroup({
+              layout: bindings,
+              entries: [
+                ...[
+                  scene.facesBuffer,
+                  scene.modelsBuffer,
+                  scene.uvsBuffer,
+                  scene.materialsBuffer,
+                  config,
+                  inverse,
+                ].map((buffer, binding) => ({
+                  binding,
+                  resource: { buffer },
+                })),
+                {
+                  binding: 6,
+                  resource: l
+                    ? texture.createView({
+                        dimension: '2d',
+                        baseArrayLayer: l - 1,
+                        arrayLayerCount: 1,
+                      })
+                    : empty.createView(),
+                },
+                { binding: 7, resource: sampler },
+                { binding: 8, resource: { buffer: passes, size: 16 } },
+                ...scene.materialTextures.map((t, j) => ({
+                  binding: 9 + j,
+                  resource: t.createView({ dimension: '2d-array' }),
+                })),
+              ],
             });
-            b.setPipeline(kind === 0 ? xy : auxiliary);
-            b.setBindGroup(0, group, [i * 256]);
-            for (const draw of scene.rasterDraws)
-              b.draw(draw.triangles * 3, 1, 0, draw.object);
-            return b.finish();
+          const b = device.createRenderBundleEncoder({
+            colorFormats: ['rgba32uint'],
+            depthStencilFormat: 'depth32float',
           });
-          return { id: v.id, texture, depth, w, h, d, layers, bundles };
+          b.setPipeline(kind === 0 ? xy : auxiliary);
+          b.setBindGroup(0, group, [i * 256]);
+          scene.rasterDraws.forEach((draw, drawIndex) => {
+            if (culling) {
+              if (kind < kinds)
+                b.drawIndirect(
+                  culling.arguments,
+                  culling.offset(viewIndex * kinds + kind, drawIndex)
+                );
+            } else b.draw(draw.triangles * 3, 1, 0, draw.object);
+          });
+          return b.finish();
         });
+        return { id: v.id, texture, depth, w, h, d, layers, bundles };
+      });
       let pose: number[] = [],
         revision = -1;
       return {
@@ -238,6 +267,7 @@ export function createAdditionalViewMaps(
             pose.length
           )
             return false;
+          culling?.encode(encoder);
           for (const v of views)
             for (let l = 0; l < v.layers; l++)
               for (

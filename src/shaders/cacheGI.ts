@@ -13,6 +13,15 @@ import { raySchedulerActive } from '../rays/settings';
 import math, { giAtomicWGSL } from './giMath';
 import { giSurfaceModule } from './giSurface';
 
+// Diagnostic A/B selection is read while generating a renderer's pipelines.
+// Both visit orders select the same nearest point, including exact ties.
+let ownerFirstLookup = false;
+export function setCacheGILookupOwnerFirst(enabled: boolean) {
+  if (import.meta.env.DEV) ownerFirstLookup = enabled;
+}
+export const cacheGILookupOwnerFirstEnabled = () =>
+  import.meta.env.DEV && ownerFirstLookup;
+
 export type CacheGILayout = {
   primarySlots: number;
   recordWords: number;
@@ -27,6 +36,7 @@ export function cacheGIShader(
 ) {
   const stable = raySchedulerActive(s);
   const native = usesSixViewRescue(s);
+  const ownerFirst = native && cacheGILookupOwnerFirstEnabled();
   return /*wgsl*/ `
   ${math}
   ${giSurfaceModule(s)}
@@ -123,17 +133,19 @@ export function cacheGIShader(
     atomicStore(&cacheGI.values[giAccumWord(at,3u)],0u);
     var sample=giLoad(slot);sample.contribution=max(prior,giEmission(sample));sample.gi.updates=1u;sample.gi.lastUpdate=frame.counter+1u;giStore(slot,sample);
   }
-  struct GILookup{slot:u32,reason:u32}
+  // Probing already fetched the winning RGB and location. Keep that payload
+  // for the integrator instead of decoding the whole record a second time.
+  struct GILookup{slot:u32,reason:u32,frontFace:u32,radiance:vec3f,position:vec3f}
   fn giLookupResult(hit:BVHIntersectionResult,ray:Ray)->GILookup{
-    if !hit.hit{return GILookup(CACHE_NONE,2u);}
+    if !hit.hit{return GILookup(CACHE_NONE,2u,0u,vec3f(0),vec3f(0));}
     var point:HistorySample;point.position=ray.pos+ray.dir*hit.barycentric.x;point.objectIdx=hit.objectIdx;point.faceIdx=hit.faceIdx;
-    if !cacheInDomain(point){return GILookup(CACHE_NONE,1u);}
+    if !cacheInDomain(point){return GILookup(CACHE_NONE,1u,0u,vec3f(0),vec3f(0));}
     point.frontFace=u32(dot(worldNormalForGeometry(Geometry(point.position,1,hit.faceIdx,hit.objectIdx)),ray.dir)<0.);
-    var best=CACHE_NONE;var separation=3.402823e38;var reason=2u;
-    ${native ? 'let camera=rescueLocal(point.position);' : ''}
+    var best=CACHE_NONE;var separation=3.402823e38;var reason=2u;var radiance=vec3f(0);var position=vec3f(0);
+    ${native ? `let camera=rescueLocal(point.position);${ownerFirst ? 'let ownerView=cacheViewOwner(camera,rescueConfig.bounds.xy);var bestOrder=0xffffffffu;' : ''}` : ''}
     // Keep this loop uniform-driven. Specializing/unrolling all thirty planes
     // inside each traced bounce causes excessive native shader compilation.
-    for(var plane=0u;plane<rescueConfig.pad.w;plane++){
+    ${ownerFirst ? 'for(var visit=0u;visit<rescueConfig.pad.w;visit++){let plane=cacheLookupPlane(visit,ownerView);' : 'for(var plane=0u;plane<rescueConfig.pad.w;plane++){'}
       ${
         native
           ? `let config=cachePlaneConfig(plane,false);let local=cacheViewPoint(camera,cachePlaneKinds[plane].x);let tolerance=cachePlaneDistanceTolerance(local,config);
@@ -150,18 +162,25 @@ export function cacheGIShader(
           ${stable ? 'let range=cacheCurrentCellPoints(cell);' : 'let base=cacheBase(cell);'}
           for(var k=0u;k<count;k++){
             ${
+              ownerFirst
+                ? `// Existing limits: 16 layers and three quotas of at most 64 samples.
+            // The key preserves the old plane/y/x/layer/slot tie order.
+            let order=(plane<<16u)|(u32((y+1)*3+x+1)<<12u)|(depth<<8u)|k;`
+                : ''
+            }
+            ${
               stable
                 ? `let candidate=giProbeHandle(cacheCurrentCellPoint(range,k),point,separation,false,0xffffffffu,0u,0xffffffffu);
-            if candidate.reason==3u{reason=3u;}if candidate.slot!=CACHE_NONE&&candidate.metric<separation{separation=candidate.metric;best=candidate.slot;}`
+            if candidate.reason==3u{reason=3u;}if candidate.slot!=CACHE_NONE&&(candidate.metric<separation${ownerFirst ? '||(best!=CACHE_NONE&&candidate.metric==separation&&order<bestOrder)' : ''}){separation=candidate.metric;best=candidate.slot;radiance=candidate.radiance;position=candidate.position;${ownerFirst ? 'bestOrder=order;' : ''}}`
                 : `let slot=base+k;if !giValid(slot){continue;}let sample=giLoad(slot);
             if sample.objectIdx!=point.objectIdx||sample.faceIdx!=point.faceIdx{continue;}
             if sample.frontFace!=point.frontFace{reason=3u;continue;}
-            let d=distance(sample.position,point.position);if d<separation{separation=d;best=currentNodeSlot(slot);}`
+            let d=distance(sample.position,point.position);if d<separation${ownerFirst ? '||(best!=CACHE_NONE&&d==separation&&order<bestOrder)' : ''}{separation=d;best=currentNodeSlot(slot);radiance=sample.contribution;position=sample.position;${ownerFirst ? 'bestOrder=order;' : ''}}`
             }
           }
         }
       }}
-    }return GILookup(best,select(reason,0u,best!=CACHE_NONE));
+    }return GILookup(best,select(reason,0u,best!=CACHE_NONE),point.frontFace,radiance,position);
   }
 
 

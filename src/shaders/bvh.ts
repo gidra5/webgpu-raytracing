@@ -6,8 +6,11 @@ export default (
   meshDepth = BVH_MAX_DEPTH + 1,
   instanceDepth = BVH_MAX_DEPTH + 1
 ) => /* wgsl */ `
+  // Serial queries reuse one private stack per hierarchy. The scene stack
+  // stays separate because scene traversal calls mesh traversal.
+  var<private> meshTraversalStack:array<u32,${meshDepth}>;
+  var<private> sceneTraversalStack:array<u32,${instanceDepth}>;
   struct BVHIntersectionResult { hit:bool, barycentric:vec3f, faceIdx:u32, objectIdx:u32 }
-  struct TraversalEntry {node:u32,near:f32}
   fn miss(maxDist:f32)->BVHIntersectionResult {return BVHIntersectionResult(false,vec3f(maxDist,0,0),0u,0u);}
   fn validRay(ray:Ray)->bool {
     return all(abs(ray.pos)<vec3f(3.402823e38)) && all(abs(ray.dir)<vec3f(3.402823e38)) && dot(ray.dir,ray.dir)>1e-30;
@@ -19,10 +22,12 @@ export default (
     let boxRay=prepareBoxRay(ray);
     let root=intersectBox(boxRay,bvh[model.bvh.offset],interval);
     if !root.hit{return miss(interval.max);}
-    var result=miss(interval.max);var stack:array<TraversalEntry,${meshDepth}>;var top=1u;stack[0]=TraversalEntry(0u,root.t);
+    // Keep only node indices. Deferred nodes still visit children near-first;
+    // their triangle tests use the latest closest distance. Storing a second
+    // distance per stack entry increases private storage in the lighting kernel.
+    var result=miss(interval.max);var top=1u;meshTraversalStack[0]=0u;
     while top>0u {
-      top--;let entry=stack[top];if entry.near>result.barycentric.x{continue;}
-      let idx=entry.node;let node=bvh[model.bvh.offset+idx];
+      top--;let idx=meshTraversalStack[top];let node=bvh[model.bvh.offset+idx];
       if node.rightIdx<0 {
         for(var i=0u;i<node.facesCount;i++) {
           let faceIdx=model.faces.offset+bvhFaces[u32(~node.rightIdx)+i];let face=faces[faceIdx];
@@ -37,9 +42,9 @@ export default (
         let range=Interval(interval.min,result.barycentric.x);
         let a=intersectBox(boxRay,bvh[model.bvh.offset+left],range);
         let b=intersectBox(boxRay,bvh[model.bvh.offset+right],range);
-        if a.hit&&b.hit {stack[top]=TraversalEntry(select(left,right,a.t<=b.t),max(a.t,b.t));stack[top+1u]=TraversalEntry(select(right,left,a.t<=b.t),min(a.t,b.t));top+=2u;}
-        else if a.hit {stack[top]=TraversalEntry(left,a.t);top++;}
-        else if b.hit {stack[top]=TraversalEntry(right,b.t);top++;}
+        if a.hit&&b.hit {meshTraversalStack[top]=select(left,right,a.t<=b.t);meshTraversalStack[top+1u]=select(right,left,a.t<=b.t);top+=2u;}
+        else if a.hit {meshTraversalStack[top]=left;top++;}
+        else if b.hit {meshTraversalStack[top]=right;top++;}
       }
     }
     return result;
@@ -49,10 +54,9 @@ export default (
     let boxRay=prepareBoxRay(ray);
     let root=intersectBox(boxRay,bvh[${tlasOffset}u],interval);
     if !root.hit{return miss(interval.max);}
-    var result=miss(interval.max);var stack:array<TraversalEntry,${instanceDepth}>;var top=1u;stack[0]=TraversalEntry(0u,root.t);
+    var result=miss(interval.max);var top=1u;sceneTraversalStack[0]=0u;
     while top>0u {
-      top--;let entry=stack[top];if entry.near>result.barycentric.x{continue;}
-      let idx=entry.node;let node=bvh[${tlasOffset}u+idx];
+      top--;let idx=sceneTraversalStack[top];let node=bvh[${tlasOffset}u+idx];
       if node.rightIdx<0 {
         for(var i=0u;i<node.facesCount;i++) {
           let hit=traceObject(ray,bvhFaces[u32(~node.rightIdx)+i],Interval(interval.min,result.barycentric.x),anyHit,mode);
@@ -63,9 +67,9 @@ export default (
         let range=Interval(interval.min,result.barycentric.x);
         let a=intersectBox(boxRay,bvh[${tlasOffset}u+left],range);
         let b=intersectBox(boxRay,bvh[${tlasOffset}u+right],range);
-        if a.hit&&b.hit {stack[top]=TraversalEntry(select(left,right,a.t<=b.t),max(a.t,b.t));stack[top+1u]=TraversalEntry(select(right,left,a.t<=b.t),min(a.t,b.t));top+=2u;}
-        else if a.hit {stack[top]=TraversalEntry(left,a.t);top++;}
-        else if b.hit {stack[top]=TraversalEntry(right,b.t);top++;}
+        if a.hit&&b.hit {sceneTraversalStack[top]=select(left,right,a.t<=b.t);sceneTraversalStack[top+1u]=select(right,left,a.t<=b.t);top+=2u;}
+        else if a.hit {sceneTraversalStack[top]=left;top++;}
+        else if b.hit {sceneTraversalStack[top]=right;top++;}
       }
     }
     return result;

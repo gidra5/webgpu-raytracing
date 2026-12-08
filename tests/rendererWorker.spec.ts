@@ -3,7 +3,11 @@ import { createWorkerRenderer } from '../src/renderer/client';
 import { createLatestFrame } from '../src/renderer/latestFrame';
 import { createRenderSurface } from '../src/renderSurface';
 import { createTestState } from './support/appState';
-import type { WorkerRequest, WorkerMessage } from '../src/renderer/protocol';
+import type {
+  WorkerRequest,
+  WorkerMessage,
+  SceneSummary,
+} from '../src/renderer/protocol';
 
 it('ignores retiring worker telemetry and shares one disposal acknowledgement', async () => {
   let worker: RetiringWorker;
@@ -44,6 +48,7 @@ it('ignores retiring worker telemetry and shares one disposal acknowledgement', 
     state.setRuntime({ error: 'Current renderer error', counter: 42 });
     worker!.send({
       kind: 'runtime',
+      request: 0,
       patch: { error: 'Old device lost', counter: 0 },
     });
     expect(state.runtime.error).toBe('Current renderer error');
@@ -61,6 +66,161 @@ it('ignores retiring worker telemetry and shares one disposal acknowledgement', 
     expect(worker!.terminated).toBe(true);
     expect(worker!.onmessage).toBeNull();
   } finally {
+    vi.unstubAllGlobals();
+    state.disposeState();
+  }
+});
+
+it('supersedes scene loads immediately and ignores their late status and scene messages', async () => {
+  let worker: LoadingWorker;
+  class LoadingWorker {
+    onmessage: ((event: MessageEvent<WorkerMessage>) => void) | null = null;
+    onerror: ((event: { message: string }) => void) | null = null;
+    onmessageerror: (() => void) | null = null;
+    commands: WorkerRequest[] = [];
+    constructor() {
+      worker = this;
+    }
+    postMessage(message: WorkerRequest) {
+      this.commands.push(message);
+      if (
+        'command' in message &&
+        (message.command.method === 'init' ||
+          message.command.method === 'dispose')
+      )
+        queueMicrotask(() =>
+          this.send({ id: message.id, ok: true, value: undefined })
+        );
+    }
+    send(message: WorkerMessage) {
+      this.onmessage?.({ data: message } as MessageEvent<WorkerMessage>);
+    }
+    terminate() {}
+  }
+  vi.stubGlobal('Worker', LoadingWorker);
+  const state = createTestState();
+  let client: Awaited<ReturnType<typeof createWorkerRenderer>> | undefined;
+  const loads = () =>
+    worker!.commands.filter(
+      (m): m is Extract<WorkerRequest, { command: unknown }> =>
+        'command' in m && m.command.method === 'load'
+    );
+  const summary = (id: string, profile: 'full' | 'preview'): SceneSummary => {
+    const camera = {
+      name: 'Camera',
+      position: [0, 0, 2],
+      orientation: [0, 0, 0, 1],
+    };
+    const settings = JSON.parse(JSON.stringify(state.store));
+    return {
+      id,
+      name: id,
+      profile,
+      camera,
+      cameras: [camera],
+      pose: camera,
+      defaults: settings,
+      settings,
+    };
+  };
+  try {
+    client = await createWorkerRenderer(
+      document.createElement('canvas'),
+      state
+    );
+    const first = client.loadCatalogScene('reference');
+    const rejected = expect(first).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    const old = loads()[0].id;
+    const newest = client.loadCatalogScene('bistro', 'preview');
+    const latest = loads()[1].id;
+    await rejected;
+    expect(worker!.commands).toContainEqual({ cancel: old });
+    worker!.send({
+      kind: 'runtime',
+      request: latest,
+      patch: { loadingTitle: 'Preparing new shaders…', error: '' },
+    });
+    worker!.send({
+      kind: 'runtime',
+      request: old,
+      patch: {
+        loadingTitle: null,
+        error: 'Old preparation failed',
+        sceneId: 'reference',
+      },
+    });
+    worker!.send({
+      kind: 'scene',
+      request: old,
+      scene: summary('reference', 'full'),
+    });
+    worker!.send({ id: old, ok: true, value: undefined });
+    expect(state.runtime.loadingTitle).toBe('Preparing new shaders…');
+    expect(state.runtime.error).toBe('');
+    expect(client.scene()).toBeUndefined();
+    worker!.send({
+      kind: 'scene',
+      request: latest,
+      scene: summary('bistro', 'preview'),
+    });
+    worker!.send({
+      kind: 'runtime',
+      request: latest,
+      patch: { sceneId: 'bistro', sceneProfile: 'preview', loadingTitle: null },
+    });
+    worker!.send({ id: latest, ok: true, value: undefined });
+    await newest;
+    worker!.send({
+      kind: 'runtime',
+      request: old,
+      patch: { sceneId: 'reference', loadingTitle: 'Loading old environment…' },
+    });
+    expect(client.scene()?.id).toBe('bistro');
+    expect(state.runtime.sceneId).toBe('bistro');
+    expect(state.runtime.sceneProfile).toBe('preview');
+    expect(state.runtime.loadingTitle).toBeNull();
+
+    // Even a settings rejection with the current settings version belongs to
+    // the scene that produced it. Delayed errors cannot roll back a new scene.
+    const frame = client.renderFrame();
+    const frameRequest = worker!.commands.at(-1)!;
+    if (!('command' in frameRequest) || frameRequest.command.method !== 'frame')
+      throw Error('Expected a frame request');
+    const version = frameRequest.command.frame.settingsVersion;
+    worker!.send({ id: frameRequest.id, ok: true, value: undefined });
+    await frame;
+    const currentSettings = JSON.parse(JSON.stringify(state.store));
+    worker!.send({
+      kind: 'settingsRejected',
+      request: old,
+      version,
+      settings: { ...currentSettings, exposure: 0.5 },
+      error: 'Old scene rejected its settings',
+    });
+    expect(state.runtime.error).toBe('');
+    expect(state.store.exposure).toBe(currentSettings.exposure);
+    worker!.send({
+      kind: 'settingsRejected',
+      request: latest,
+      version,
+      settings: { ...currentSettings, exposure: 0.25 },
+      error: 'Current scene rejected its settings',
+    });
+    expect(state.runtime.error).toBe('Current scene rejected its settings');
+    expect(state.store.exposure).toBe(0.25);
+
+    const abort = new AbortController();
+    const cancelled = client.loadCatalogScene('bistro', 'full', abort.signal);
+    const rejectedCancellation = expect(cancelled).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    abort.abort();
+    await rejectedCancellation;
+    expect(worker!.commands).toContainEqual({ cancel: loads()[2].id });
+  } finally {
+    await client?.dispose();
     vi.unstubAllGlobals();
     state.disposeState();
   }

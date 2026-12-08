@@ -55,6 +55,7 @@ export async function createWorkerRenderer(
     let animationChanges: Partial<typeof animation> = {};
     let lastInputStamp = '';
     let startSettings: RendererSettings | undefined;
+    let loadAbort: AbortController | undefined;
     let disposal: Promise<void> | undefined;
     createEffect(() => {
       // Read through Solid's proxy so nested UI edits invalidate this snapshot.
@@ -170,6 +171,9 @@ export async function createWorkerRenderer(
         // replacement has mounted. Only its disposal acknowledgement still matters.
         if (stopped) return;
         if (message.kind === 'runtime') {
+          // Queued telemetry from an aborted scene must not replace the latest
+          // load's status, scene title, camera or allocation report.
+          if (message.request !== activeLoad) return;
           remote(() => {
             state.setRuntime(message.patch);
             if (message.pose && message.pose.version === poseVersion) {
@@ -193,6 +197,7 @@ export async function createWorkerRenderer(
             }
           });
         } else if (message.kind === 'settingsRejected') {
+          if (message.request !== activeLoad) return;
           if (message.version === settingsVersion)
             remote(() => state.setSettings(message.settings));
           state.setRuntime('error', message.error);
@@ -300,6 +305,12 @@ export async function createWorkerRenderer(
         profile: 'full' | 'preview' = 'full',
         signal?: AbortSignal
       ) {
+        signal?.throwIfAborted();
+        loadAbort?.abort();
+        const abort = new AbortController();
+        loadAbort = abort;
+        const cancel = () => abort.abort();
+        signal?.addEventListener('abort', cancel, { once: true });
         loading = true;
         frames.clear();
         startSettings = clone(state.store);
@@ -310,13 +321,14 @@ export async function createWorkerRenderer(
             profile,
             settings: clone(state.store),
           },
-          signal
+          abort.signal
         );
         activeLoad = load.id;
         try {
           await load.promise;
-          failed = false;
+          if (activeLoad === load.id) failed = false;
         } finally {
+          signal?.removeEventListener('abort', cancel);
           if (activeLoad === load.id) loading = false;
         }
       },

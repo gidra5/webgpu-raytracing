@@ -48,6 +48,7 @@ export type UIActions = {
   inspectTransport?: () => Promise<unknown>;
   inspectGI?: () => Promise<unknown>;
   selectScene: (id: string, profile?: 'full' | 'preview') => Promise<void>;
+  selectedScene?: () => string;
   quality?: () => 'full' | 'preview';
   setQuality?: (quality: 'full' | 'preview') => Promise<void>;
   scenes: () => {
@@ -325,8 +326,7 @@ export default function UI(props: { actions: UIActions }) {
                 {field(
                   'Scene',
                   <select
-                    value={runtime.sceneId}
-                    disabled={!!runtime.loadingTitle}
+                    value={props.actions.selectedScene?.() ?? runtime.sceneId}
                     onChange={(e) =>
                       void props.actions.selectScene(e.currentTarget.value)
                     }
@@ -346,7 +346,6 @@ export default function UI(props: { actions: UIActions }) {
                     'Asset detail',
                     <select
                       value={props.actions.quality?.() ?? 'full'}
-                      disabled={!!runtime.loadingTitle}
                       onChange={(e) =>
                         void props.actions.setQuality?.(
                           e.currentTarget.value as 'full' | 'preview'

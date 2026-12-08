@@ -35,6 +35,8 @@ Cache visible objects, triangles, points and sample them
 
 [Clarberg и Akenine-Möller (2008)](https://portal.research.lu.se/en/publications/exploiting-visibility-correlation-in-direct-illumination/) уже использовали разреженный 4D-кэш видимости как control variate для несмещённой оценки прямого света. [NEE++ (2020)](https://research.tudelft.nl/en/publications/next-event-estimation-visibility-mapping-for-efficient-light-tran/) использует вероятности видимости между вокселями, чтобы решать, какие теневые лучи трассировать. А в [публичном прототипе VisCache](https://github.com/ManuelKugelmann/VisCache#core-mechanism) есть ровно твоя поправка `g + B(V − g)/q`, но прогноз берётся из хэш-кэша, не из вейвлетов.
 
+https://web.archive.org/web/20240504143742/https://www.rose-hulman.edu/class/cs/csse451/Papers/Dayal-Adaptive%20Frameless%20Rendering.pdf
+https://graphics.cs.aueb.gr/graphics/docs/papers/RasterizationPPM-preprint.pdf
 https://www.semanticscholar.org/paper/Fast-Analytic-Soft-Shadows-from-Area-Lights-AakashK.-Sakurikar/57425c781d66abd07687587e70658ed140641e75
 https://www.semanticscholar.org/paper/Real%E2%80%90Time-Image%E2%80%90based-Lighting-of-Glints-Kneiphof-Klein/b5b4b210374df13436ecb2a8cdec02bd9e2dd37d
 https://www.semanticscholar.org/paper/Efficient-GPU-Screen-Space-Ray-Tracing-Mcguire-Mara/6c645afac38528e9a84804aa995649ed5389ce43

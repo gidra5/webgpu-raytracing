@@ -67,11 +67,13 @@ export type WorkerMessage =
     }
   | {
       kind: 'runtime';
+      request: number;
       patch: Partial<AppState['runtime']>;
       pose?: { position: number[]; orientation: number[]; version: number };
     }
   | {
       kind: 'settingsRejected';
+      request: number;
       version: number;
       settings: RendererSettings;
       error: string;

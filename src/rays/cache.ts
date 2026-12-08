@@ -1,4 +1,9 @@
-import { SampleRetention, usesLegacyGI, type RendererSettings } from '../store';
+import {
+  SampleRetention,
+  usesLegacyGI,
+  cacheRecordWords,
+  type RendererSettings,
+} from '../store';
 import { SampleDimension, SamplingPass } from '../sampling/types';
 import { GISampleFlags } from '../shaders/sampleHistory';
 import { rayTargetOrderedCDFEnabled } from './targets';
@@ -8,7 +13,8 @@ export function rayCacheWGSL(
   capacity: number,
   vertices: number,
   native: boolean,
-  emitterCount = 0
+  emitterCount = 0,
+  classifiedPresentation = false
 ) {
   const gi = usesLegacyGI(s);
   return /*wgsl*/ `
@@ -128,8 +134,9 @@ export function rayCacheWGSL(
   fn rayCachedRadiance(hit:BVHIntersectionResult,ray:Ray)->RayCachedRadiance{
     ${
       gi
-        ? `giNodesReady=true;let found=giLookupResult(hit,ray).slot;if found!=CACHE_NONE{
-      let cached=giLoad(found);return RayCachedRadiance(true,cached.contribution${emitterCount > 0 ? '-giEmission(cached)' : ''});}`
+        ? `giNodesReady=true;let lookup=giLookupResult(hit,ray);if lookup.slot!=CACHE_NONE{
+      ${emitterCount > 0 ? 'var cached:HistorySample;cached.position=lookup.position;cached.faceIdx=hit.faceIdx;cached.objectIdx=hit.objectIdx;cached.frontFace=lookup.frontFace;' : ''}
+      return RayCachedRadiance(true,lookup.radiance${emitterCount > 0 ? '-giEmission(cached)' : ''});}`
         : ''
     }
     return RayCachedRadiance(false,vec3f(0));
@@ -177,11 +184,14 @@ export function rayCacheWGSL(
     loop{let sum=bitcast<f32>(old)+value;if !(abs(sum)<f32max){return;}let result=atomicCompareExchangeWeak(&rayPriorities.output[at],old,bitcast<u32>(sum));if result.exchanged{return;}old=result.old_value;}
   }
   @compute @workgroup_size(64) fn rayAccumulateFresh(@builtin(global_invocation_id) id:vec3u){
-    let fresh=rescueInvocation(id);if fresh>=${capacity * vertices}u{return;}let sample=rescueFresh(fresh);if !rescueValid(sample){return;}
+    let fresh=rescueInvocation(id);if fresh>=${capacity * vertices}u{return;}
+    if rescueInput.fresh[fresh*${cacheRecordWords(s)}u+8u]==0u{return;}
+    let sample=rescueFresh(fresh);if !rescueValid(sample){return;}
     counter=frame.counter;let projected=projectHistorySample(sample);
     if projected.z<=0.||any(projected.xy<vec2f(0))||any(projected.xy>=viewportf)||!all(abs(projected)<vec3f(f32max)){return;}
-    if visibleSampleLayer(sample,CACHE_NONE)!=0u{return;}
     let xy=vec2u(floor(projected.xy));let pixel=xy.x+xy.y*viewport.x;
+    ${classifiedPresentation && s.gBuffer.policy === SampleRetention.KeepFirst ? '// Keep-first coverage cannot shrink later in this frame. These pixels\n    // will present retained points, so their fresh-only fallback is unused.\n    if atomicLoad(&rescueInput.inverse[pixel])>0u{return;}' : ''}
+    if visibleSampleLayer(sample,CACHE_NONE)!=0u{return;}
     for(var channel=0u;channel<3u;channel++){rayAtomicOutput(pixel,channel,sample.contribution[channel]);}
     atomicAdd(&rayPriorities.output[pixel*10u+3u],1u);
     var owns=false;

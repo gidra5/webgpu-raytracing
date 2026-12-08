@@ -1476,3 +1476,71 @@ dispatchers still provide their offsets. Regression coverage reproduces that
 contract, concurrent compile deduplication, fresh resource bindings and bounded
 variant retention. Browser/driver caching already made some revisits quick;
 the application now explicitly retains compiled pipeline objects as well.
+
+## Bistro traversal and search optimization — December 8, 2026
+
+The current target remains 30 FPS at the default Bistro exterior settings and
+half resolution. It has **not** been reached. A fresh desktop Chrome run on the
+RTX 3070 used a 1920×1080 CSS viewport, a 960×540 render target, source geometry,
+the scene's one camera peel, all enabled cache views/planes, GI, and the default
+one-job-per-pixel dispatch budget. Only the random seed was fixed for repetition.
+After 32 startup frames, the complete renderer measured:
+
+| Work                    | Stationary wall time | Moving wall time |
+| ----------------------- | -------------------: | ---------------: |
+| Default 1 job/pixel     |            122.60 ms |        200.20 ms |
+| Diagnostic 0 jobs/pixel |              7.89 ms |         46.94 ms |
+
+The default lighting kernel accounts for about 104.74 ms stationary and
+130.26 ms moving. Moving retained-sample visibility classification accounts for
+24.45 ms. Memory tracked by the application was 2,451,087,880 bytes, including a
+4,194,304-point reservation. Captures contained no non-finite values, allocation
+overflow, device loss or uncaptured GPU errors. The zero-job measurements isolate
+cache/presentation costs; they do not represent the requested rendering budget.
+
+Accepted changes preserve the lighting estimator and sampling budget:
+
+- Traversal stacks store node indices and retain near-first child order. One
+  shader-private stack per hierarchy is reused across serial queries; scene and
+  mesh stacks remain separate because scene traversal calls mesh traversal.
+- The instance hierarchy uses a 16-bin surface-area split and one instance per
+  ordinary leaf. Mesh construction settings remain unchanged. Frozen ray replay
+  found no hit/miss or distance failures. Equal-distance overlaps can select a
+  different triangle; the Bistro audit found small normal-map/LOD differences
+  on those coincident surfaces, rather than strict shaded-bit equivalence.
+- Area-light sampling computes its unoccluded RGB weight before visibility,
+  reducing the material state that must survive shadow traversal. A fixed-input
+  root/endpoint comparison was bit-for-bit equal.
+- Box tests encode parallel outside slabs as empty intervals without a divergent
+  per-node return. Parallel-boundary, clipping and captured-ray checks pass.
+- Finite sample visibility uses the known point distance as a conservative
+  traversal limit. Final identity, sidedness and position acceptance are
+  unchanged. Missing or ambiguous bounded queries recover the original camera
+  range. GPU regressions cover cutouts, edges, transforms and multiple peels;
+  2,337,914 allocated Bistro points produced the same classification results.
+
+[Demofox's fixed-step search](https://blog.demofox.org/2017/06/20/simd-gpu-friendly-branchless-binary-search/)
+was tested on emitter CDFs, environment row/column CDFs, cache-plane lookup and
+the two sparse metadata directories. The metadata-only variant reduced the
+frozen complete-lighting kernel median from 130.53 to 127.71 ms over alternating
+runs. Adding the other conversions did not improve that result; environment
+search alone was slower. Only the two metadata predecessors were changed.
+The shared generator handles arbitrary lengths, empty ranges and eager `select`
+evaluation without out-of-range loads. GPU tests and 30,594 real-table probes
+preserved selections, environment UV/PDFs and cache addresses. Fixed lighting
+inputs also produced identical root/endpoint RGB values.
+
+Do not add gains from separate frozen experiments or compare their absolute
+times to complete frames: population, target mix and cache maturity differ.
+One controlled complete-frame comparison replacing only the job kernel reduced
+stationary time from about 198 to 145–149 ms and moving time from 304–328 to
+235–242 ms. The fresh measurements above additionally include the other accepted
+changes and a different cache history.
+
+Rejected diagnostics remain outside the renderer: coarse geometry-anchor shadow
+probes, left-first stackless traversal, per-job-type dispatch splitting and
+workgroup-resident traversal stacks did not establish a useful complete-workload
+gain. A stochastic direct/indirect split nearly halved refinement time, but its
+equal-time per-point variance was about 2.2 times higher, so it was not adopted.
+Compact BVH4 traversal is the next controlled experiment; no wide hierarchy is
+currently used by production rendering.

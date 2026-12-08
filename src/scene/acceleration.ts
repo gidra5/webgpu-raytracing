@@ -1,5 +1,6 @@
 import { mat4, vec3 } from 'gl-matrix';
 import type { Model } from './geometry';
+import { instancePartition } from './instancePartition';
 import {
   facesBV,
   type BoundingVolume,
@@ -26,7 +27,7 @@ export function instanceBounds(model: Model): BoundingVolume {
 }
 export function buildInstanceBVH(
   models: Model[],
-  options: BVHOptions = { maxDepth: 32, leafSoftMaxSize: 4 }
+  options: BVHOptions = { maxDepth: 32, leafSoftMaxSize: 1 }
 ) {
   const bounds = models.map(instanceBounds),
     nodes: BoundingVolumeHierarchy = [];
@@ -46,6 +47,15 @@ export function buildInstanceBVH(
       node.faces = indices;
       return;
     }
+    const split = instancePartition(bounds, indices);
+    if (split) {
+      build(split[0], depth + 1);
+      node.rightIdx = nodes.length;
+      build(split[1], depth + 1);
+      return;
+    }
+    // Coincident centroids cannot produce a useful binned split. Preserve the
+    // balanced median fallback and the caller's maximum traversal depth.
     const size = vec3.sub(vec3.create(), max, min);
     const axis = size.indexOf(Math.max(...size));
     indices.sort(

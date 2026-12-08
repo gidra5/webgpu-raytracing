@@ -104,10 +104,13 @@ export default (
       let lightCosine=select(max(0.0,dot(lightNormal,-direction)),abs(dot(lightNormal,-direction)),lightMaterial.doubleSided!=0u);
       let surfaceCosine=max(0.0,dot(surface.normal,direction));
       if surfaceCosine>0.0&&lightCosine>0.0&&probability>0.0&&visibleMaterial(face,uv,true) {
+        // Reduce the live material/receiver payload across the shadow traversal
+        // to its unoccluded RGB weight. Visibility still multiplies it afterward.
+        let emission=lightMaterial.emission*srgb_to_linear(materialTexture(lightMaterial,3u,faceTexture(face,uv)).rgb);
+        let unoccludedWeight=brdf(surface,view,direction)*emission*surfaceCosine*lightCosine*area/max(1e-10,distance*distance*probability);
         var visibilityWeight=vec3f(1);if visibility{visibilityWeight=emitterVisibility(Ray(point,direction),distance-0.0001);}
         if any(visibilityWeight!=vec3f(0)) {
-        let emission=lightMaterial.emission*srgb_to_linear(materialTexture(lightMaterial,3u,faceTexture(face,uv)).rgb);
-        color+=brdf(surface,view,direction)*emission*surfaceCosine*lightCosine*area/max(1e-10,distance*distance*probability)*visibilityWeight;
+        color+=unoccludedWeight*visibilityWeight;
       }}
     }
     return color;

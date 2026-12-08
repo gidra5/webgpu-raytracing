@@ -30,10 +30,12 @@ export default /* wgsl */ `
     return BoxRay(ray.pos,vec3f(1)/select(ray.dir,vec3f(1),parallel),parallel);
   }
   fn intersectBox(ray:BoxRay,bv:BoundingVolume,interval:Interval)->BVIntersectionResult {
-    if any(ray.parallel&((ray.position<bv.min)|(ray.position>bv.max))){return BVIntersectionResult(false,interval.max);}
     let a=(bv.min-ray.position)*ray.inverse;let b=(bv.max-ray.position)*ray.inverse;
-    let low=select(min(a,b),vec3f(-3.402823e38),ray.parallel);
-    let high=select(max(a,b),vec3f(3.402823e38),ray.parallel);
+    // Parallel inside slabs impose no bound; outside slabs make the interval
+    // empty. Encode both cases without a divergent per-node early return.
+    let outside=ray.parallel&((ray.position<bv.min)|(ray.position>bv.max));
+    let low=select(select(min(a,b),vec3f(-3.402823e38),ray.parallel),vec3f(3.402823e38),outside);
+    let high=select(select(max(a,b),vec3f(3.402823e38),ray.parallel),vec3f(-3.402823e38),outside);
     let near=max(interval.min,max(low.x,max(low.y,low.z)));
     let far=min(interval.max,min(high.x,min(high.y,high.z)));
     return BVIntersectionResult(near<=far,near);

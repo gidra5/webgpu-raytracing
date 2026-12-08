@@ -32,6 +32,7 @@ let sceneId = 'reference',
   lastPoseVersion = 0,
   lastCameraRevision = -1;
 let loadRequest: { id: number; abort: AbortController } | undefined;
+let runtimeRequest = 0;
 let serial = Promise.resolve();
 let running = false,
   loading = false;
@@ -96,6 +97,7 @@ const clone = <T>(value: T): T => structuredClone(unwrap(value));
 const send = (message: WorkerMessage) => postMessage(message);
 function publish(force = false) {
   if (disposed) return;
+  if (runtimeRequest !== (loadRequest?.id ?? 0)) return;
   if (!force && performance.now() - lastTelemetry < 100) return;
   lastTelemetry = performance.now();
   const r = state.runtime;
@@ -137,6 +139,7 @@ function publish(force = false) {
   }
   send({
     kind: 'runtime',
+    request: runtimeRequest,
     patch,
     ...(r.animation.followCamera
       ? {
@@ -220,11 +223,9 @@ async function load(
     sceneTitle: input.name,
     sceneProfile: input.profile ?? 'full',
     error: '',
-    loadingTitle: 'Loading environment…',
+    loadMs: performance.now() - start,
+    loadingTitle: null,
   });
-  await renderer.whenReady();
-  abort.signal.throwIfAborted();
-  state.setRuntime({ loadMs: performance.now() - start, loadingTitle: null });
   if (lastInput)
     lastInput = {
       ...persistentInput(lastInput),
@@ -250,6 +251,7 @@ async function drawFrame(input: WorkerFrame) {
     } catch (error) {
       send({
         kind: 'settingsRejected',
+        request: runtimeRequest,
         version: input.settingsVersion,
         settings: clone(state.store),
         error: String(error),
@@ -304,6 +306,7 @@ async function execute(
       return;
     case 'load':
       try {
+        runtimeRequest = id;
         abort!.signal.throwIfAborted();
         state.setSettings(command.settings);
         await load(command.sceneId, command.profile, abort!, id);
@@ -322,6 +325,7 @@ async function execute(
             scene: summary(),
             preserveCamera: true,
           });
+        abort!.signal.throwIfAborted();
         state.setRuntime({ error: errorMessage(error), loadingTitle: null });
         publish(true);
         throw error;

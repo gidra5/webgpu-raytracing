@@ -1,4 +1,5 @@
 import { createMemo, onCleanup } from 'solid-js';
+import { createRasterCulling } from './rasterCulling';
 import type { GPUContext, PipelineBuilder } from './gpu';
 import {
   ProjectionType,
@@ -15,6 +16,7 @@ import {
 export type GeometryMapScene = {
   facesBuffer: GPUBuffer;
   modelsBuffer: GPUBuffer;
+  bvhBuffer: GPUBuffer;
   uvsBuffer: GPUBuffer;
   materialsBuffer: GPUBuffer;
   materialTextures: GPUTexture[];
@@ -316,6 +318,18 @@ export function createGeometryMaps(
         })
       );
 
+      const culling = createRasterCulling(
+        gpu,
+        scene,
+        inverse,
+        Array.from({ length: auxiliary ? 5 : 1 }, (_, kind) => ({
+          view: 0,
+          kind,
+          bounds: [a, b, near, far] as const,
+        })),
+        'Forward geometry',
+        (buffer) => owned.add(buffer)
+      );
       const bundles = groups.map((group, index) => {
         const bundle = device.createRenderBundleEncoder({
           colorFormats: ['rgba32float', 'rg32uint'],
@@ -323,8 +337,17 @@ export function createGeometryMaps(
         });
         bundle.setPipeline(index >= primaryBase ? primaryPipeline : pipeline);
         bundle.setBindGroup(0, group, [index * 256]);
-        for (const draw of scene.rasterDraws)
-          bundle.draw(draw.triangles * 3, 1, 0, draw.object);
+        scene.rasterDraws.forEach((draw, i) => {
+          if (culling)
+            bundle.drawIndirect(
+              culling.arguments,
+              culling.offset(
+                index >= primaryBase ? 0 : Math.floor(index / layers) + 1,
+                i
+              )
+            );
+          else bundle.draw(draw.triangles * 3, 1, 0, draw.object);
+        });
         return bundle.finish({ label: 'Geometry layer ' + index });
       });
       let pose: number[] = [],
@@ -348,6 +371,7 @@ export function createGeometryMaps(
             pose.every((v, i) => v === next[i])
           )
             return false;
+          culling?.encode(encoder);
           for (let index = 0; index < passCount; index++) {
             const pass = encoder.beginRenderPass({
               label:

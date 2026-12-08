@@ -47,9 +47,49 @@ export default (
     }
 
     var interval = primaryCameraInterval(ray);
+    // FINITE_VISIBILITY_BOUND_BEGIN
+    // The point already supplies a finite search endpoint. Leave room for
+    // normalized-ray, instance-transform and slab rounding; this margin only
+    // prunes traversal and never relaxes the identity/position test below.
+    let cameraMaximum = interval.max;
+    var candidateDistance = 0.;
+    var candidateTolerance = 0.;
+    var candidateBand = 0.;
+    var finiteCapped = false;
+    if !background {
+      candidateDistance = distance(s.position, origin);
+      candidateTolerance = max(${settings.reprojection.pointAccuracy}, 2e-6 * max(1.0, length(s.position)));
+      let nextDistance = bitcast<f32>(min(bitcast<u32>(candidateDistance) + 1u, 0x7f7fffffu));
+      candidateBand = 8. * candidateTolerance + 8. * (nextDistance - candidateDistance);
+      if candidateDistance < f32max && candidateBand < f32max {
+        interval.max = min(cameraMaximum, candidateDistance + candidateBand);
+        finiteCapped = interval.max < cameraMaximum;
+      }
+    }
+    // FINITE_VISIBILITY_BOUND_END
     for (var l = 0u; l < ${settings.gBuffer.layers}u; l++) {
 
-      let hit = primaryScene(ray, interval);
+      var hit = primaryScene(ray, interval);
+      // FINITE_VISIBILITY_RETRY_BEGIN
+      // A finite bound can expose BVH slab roundoff even when the exact
+      // triangle would intersect. Retry a missing query, or an unexplained
+      // endpoint-band hit, at the original range and keep it for later peels.
+      if finiteCapped {
+        var retry = !hit.hit;
+        if hit.hit && hit.barycentric.x >= candidateDistance - candidateBand {
+          retry = hit.objectIdx != s.objectIdx || hit.faceIdx != s.faceIdx;
+          if !retry {
+            let p = ray.pos + ray.dir * hit.barycentric.x;
+            retry = distance(p, s.position) > candidateTolerance;
+          }
+        }
+        if retry {
+          interval.max = cameraMaximum;
+          finiteCapped = false;
+          hit = primaryScene(ray, interval);
+        }
+      }
+      // FINITE_VISIBILITY_RETRY_END
       if !hit.hit {
         if background && l <= s.faceIdx { return s.faceIdx; }
         return 0xffffffffu;

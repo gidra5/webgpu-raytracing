@@ -192,7 +192,12 @@ export function createRayPriorities(
     layout,
     bindings,
     shader: source,
-    async prepare(bindingKey?: unknown, onCompile?: (entry: string) => void) {
+    async prepare(
+      bindingKey?: unknown,
+      onCompile?: (entry: string) => void,
+      signal?: AbortSignal
+    ) {
+      signal?.throwIfAborted();
       if (bindingKey !== undefined && bindingVariants.has(bindingKey)) {
         pipelines = bindingVariants.get(bindingKey)!;
         return;
@@ -204,23 +209,24 @@ export function createRayPriorities(
           'rayRefinementWeight',
           'rayDiscoveryWeight',
         ][tree];
-        const base = layout.offsets[tree];
         for (let level = 0; level < layout.trees[tree].levels.length; level++) {
-          const { offset, count } = layout.trees[tree].levels[level];
-          const previous = layout.trees[tree].levels[level - 1];
+          const { count } = layout.trees[tree].levels[level];
           const job = await gpu.computePipelineAsync(
             {
               entryPoint: 'rayBuildPriority',
               shader: (x) => `
               ${source}${bindings(x)}${level === 0 ? shader(x) : ''}
               @compute @workgroup_size(64) fn rayBuildPriority(@builtin(global_invocation_id) id:vec3u){
-                let index=id.x+id.y*${gpu.device.limits.maxComputeWorkgroupsPerDimension * 64}u;if index>=${count}u{return;}
+                let count=rayTreeWord(${tree}u,${3 + level * 2}u);
+                let offset=rayTreeWord(${tree}u,${2 + level * 2}u);
+                let index=id.x+id.y*${gpu.device.limits.maxComputeWorkgroupsPerDimension * 64}u;if index>=count{return;}
                 ${tree === 0 && level === 0 ? `if index==0u{rayPriorities.control.initialDone=u32(atomicLoad(&rayPriorities.control.initialCursor)>=${capacities.pixels}u);}` : ''}
-                ${level === 0 ? `let weight=${name}(index);rayPriorities.weights[${base}u+index]=select(0.,min(weight,1e20),weight>=0.&&weight<=3.402823466e38);` : `var sum=0.;for(var c=0u;c<4u;c++){let i=index*4u+c;if i<${previous.count}u{sum+=rayPriorities.weights[${base + previous.offset}u+i];}}rayPriorities.weights[${base + offset}u+index]=sum;`}
+                ${level === 0 ? `let weight=${name}(index);rayPriorities.weights[offset+index]=select(0.,min(weight,1e20),weight>=0.&&weight<=3.402823466e38);` : `let previousCount=rayTreeWord(${tree}u,${1 + level * 2}u);let previousOffset=rayTreeWord(${tree}u,${level * 2}u);var sum=0.;for(var c=0u;c<4u;c++){let i=index*4u+c;if i<previousCount{sum+=rayPriorities.weights[previousOffset+i];}}rayPriorities.weights[offset+index]=sum;`}
               }`,
             },
             undefined,
-            () => onCompile?.('priorities')
+            () => onCompile?.('priorities'),
+            signal
           );
           pipelines.push({ count, job });
         }

@@ -40,6 +40,13 @@ import {
   validateSparseHistoryAllocation,
 } from './sparseHistory';
 
+// Development A/B checks can retain the full post-batch classification without
+// changing shader variants or application settings.
+let incrementalCacheClassification = true;
+export function setIncrementalCacheClassification(enabled: boolean) {
+  if (import.meta.env.DEV) incrementalCacheClassification = enabled;
+}
+
 export function secondaryCacheActive(s: AppState['store']) {
   return (
     (s.reprojection.secondaryPlanes || usesSixViewRescue(s)) &&
@@ -350,8 +357,12 @@ export function createSecondaryCache(
     const transientWord = diagnostics
       ? diagnosticOccupancy + width * height * layers
       : statsWord + 16;
-    const ownerWord = transientWord + 4 + metadataSlots;
-    const offerWord = ownerWord + metadataSlots;
+    // Plain per-point metadata lives in the runtime-sized point pool. Growing
+    // that pool must not change RescueInput's fixed WGSL type.
+    const metadataInPool =
+      primaryStorage!().layout.shared && !independentOwners && !backwardOnly;
+    const ownerWord = transientWord + 4 + (metadataInPool ? 0 : metadataSlots);
+    const offerWord = ownerWord + (metadataInPool ? 0 : metadataSlots);
     const inputWords = offerWord + offerSlots;
     const allocation = new Set<GPUBuffer | GPUTexture>();
     const before = new Set(owned);
@@ -451,6 +462,7 @@ export function createSecondaryCache(
         metadataPrimary,
         metadataAuxiliary,
         metadataSlots,
+        metadataInPool,
         freshWord,
         intervalWord,
         intervalBase,
@@ -795,6 +807,9 @@ export function createSecondaryCache(
         freshSlots: r.freshSlots,
         recordWords: r.recordWords,
         native: !!r.nativeLayout,
+        metadataInPool: r.metadataInPool,
+        classifiedPresentation:
+          !!r.presentation && !r.independentOwners && !r.backwardOnly,
       };
     },
     rayPrepareIndex(encoder: GPUCommandEncoder, dispatch: Dispatch) {
@@ -819,9 +834,13 @@ export function createSecondaryCache(
         r.freshWord * 4,
         r.freshSlots * r.recordWords * 4
       );
+      const pool = pointPool?.();
       encoder.clearBuffer(
-        r.input,
-        (r.ownerWord + 1 + r.metadataPrimary + r.metadataAuxiliary) * 4,
+        r.metadataInPool ? pool!.buffer() : r.input,
+        r.metadataInPool
+          ? pool!.metadataByteOffset +
+              (r.metadataSlots + 1 + r.metadataPrimary) * 4
+          : (r.ownerWord + 1 + r.metadataPrimary + r.metadataAuxiliary) * 4,
         r.freshSlots * 4
       );
     },
@@ -829,14 +848,27 @@ export function createSecondaryCache(
       const r = resources(),
         gi = giResources(),
         freshCreators =
-          !!r?.primaryLayout.shared && !r.independentOwners && !r.backwardOnly;
+          !!r?.primaryLayout.shared && !r.independentOwners && !r.backwardOnly,
+        onlyNewAdmissionCorrections =
+          freshCreators &&
+          !!r?.presentation &&
+          raySchedulerActive(state.store) &&
+          !r.diagnosticCapacity &&
+          !r.retentionDiagnostics &&
+          !state.store.reprojection.debug &&
+          !rayCacheAdmissionFrozen();
       if (gi) {
         for (const entry of pointPool?.()
           ? ['cacheGIUpdate']
           : ['cacheGIUpdate', 'cacheGICommit'])
           dispatch(entry, encoder, Math.ceil(gi.physicalSlots / 64));
       }
-      if (gi && pointPool?.()) encoder.clearBuffer(gi.buffer, gi.valuesOffset);
+      // A ray-published fresh record already missed the immutable old index.
+      // Admission can merge it only into another new, uninitialized point.
+      // FinishSeeds consumes those corrections; mature entries cannot be read
+      // again until the next batch clears the workset before tracing.
+      if (gi && pointPool?.() && !onlyNewAdmissionCorrections)
+        encoder.clearBuffer(gi.buffer, gi.valuesOffset);
       if (!rayCacheAdmissionFrozen()) retainFresh(encoder, dispatch);
       if (gi) {
         if (!pointPool?.()) encoder.clearBuffer(gi.buffer, gi.valuesOffset);
@@ -847,7 +879,9 @@ export function createSecondaryCache(
             Math.ceil(resources()!.countCells / 64)
           );
         for (const entry of pointPool?.()
-          ? ['cacheGIUpdate', 'cacheGIFinishSeeds']
+          ? onlyNewAdmissionCorrections
+            ? ['cacheGIFinishSeeds']
+            : ['cacheGIUpdate', 'cacheGIFinishSeeds']
           : [
               'cacheGIResolve',
               'cacheGISeedCounts',
@@ -872,7 +906,11 @@ export function createSecondaryCache(
           );
       }
     },
-    rayClassify(encoder: GPUCommandEncoder, dispatch: Dispatch) {
+    rayClassify(
+      encoder: GPUCommandEncoder,
+      dispatch: Dispatch,
+      newPointsOnly = false
+    ) {
       const r = resources();
       if (!r) return;
       const classifiedPresentation =
@@ -880,6 +918,22 @@ export function createSecondaryCache(
         r.primaryLayout.shared &&
         !r.independentOwners &&
         !r.backwardOnly;
+      // Keep-first admission only adds points. Existing canonical points keep
+      // their geometry, display destination and visibility throughout a frame.
+      if (
+        newPointsOnly &&
+        classifiedPresentation &&
+        !r.diagnosticCapacity &&
+        state.store.gBuffer.policy === SampleRetention.KeepFirst &&
+        (!import.meta.env.DEV || incrementalCacheClassification)
+      ) {
+        dispatch(
+          'rescueClassifyNewPoints',
+          encoder,
+          Math.ceil(r.freshSlots / 64)
+        );
+        return;
+      }
       if (!classifiedPresentation)
         encoder.clearBuffer(
           r.input,
@@ -947,7 +1001,7 @@ export function createSecondaryCache(
         ${x.bindVarBuffer('storage', 'rescueCurrent:RescuePayload', r.histories[1 - bank()])}
         ${sparseHistoryWGSL('auxSparse', r.sparseLayout, 'rescueCurrent', 'rescuePrevious', true, false, [true, false])}
         struct CacheAnchor{point:vec4u,normal:vec4f}
-        struct RescueInput{metadata:vec4u,inverse:array<atomic<u32>,${r.inverseSlots}>,cellCounts:array<u32,${r.countCells * 2}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.countCells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * r.recordWords}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,16>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>,` : ''}${plainMetadata ? `transientControl:array<u32,4>,destinations:array<u32,${r.metadataSlots}>,ownerStates:array<u32,${r.metadataSlots}>,` : ''}transient:array<atomic<u32>>}
+        struct RescueInput{metadata:vec4u,inverse:array<atomic<u32>,${r.inverseSlots}>,cellCounts:array<u32,${r.countCells * 2}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.countCells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * r.recordWords}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,16>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>,` : ''}${plainMetadata ? 'transientControl:array<u32,4>,' : ''}transient:array<atomic<u32>>}
 
         ${x.bindVarBuffer('storage', 'rescueInput:RescueInput', r.input)}
         ${r.presentationScratch ? x.bindVarBuffer('storage', 'presentationScratch:array<u32>', r.presentationScratch) : ''}
@@ -955,12 +1009,14 @@ export function createSecondaryCache(
         ${
           plainMetadata
             ? `fn rescueOfferIndex(i:u32)->u32{return i;}
-        fn rescueValue(i:u32)->u32{return rescueInput.destinations[i-4u];}
-        fn rescueSetValue(i:u32,value:u32){rescueInput.destinations[i-4u]=value;}
-        fn cacheOwnerPacked(metadata:u32)->u32{return rescueInput.ownerStates[metadata];}
-        fn cacheSetOwnerPacked(metadata:u32,value:u32){rescueInput.ownerStates[metadata]=value;}
-        fn cacheSetFreshExactMiss(metadata:u32){rescueInput.ownerStates[metadata]|=CACHE_FRESH_EXACT_MISS;}
-        fn cacheConsumeFreshExactMiss(metadata:u32)->bool{let checked=rescueInput.ownerStates[metadata];rescueInput.ownerStates[metadata]=checked&~CACHE_FRESH_EXACT_MISS;return (checked&CACHE_FRESH_EXACT_MISS)!=0u;}`
+        fn cacheMetadataBase()->u32{return pointPool.capacity*${r.recordWords + 2}u;}
+        fn rescueValue(i:u32)->u32{return pointPool.values[cacheMetadataBase()+i-4u];}
+        fn rescueSetValue(i:u32,value:u32){pointPool.values[cacheMetadataBase()+i-4u]=value;}
+        fn cacheOwnerWord(metadata:u32)->u32{return cacheMetadataBase()+rescueInput.metadata.z+metadata;}
+        fn cacheOwnerPacked(metadata:u32)->u32{return pointPool.values[cacheOwnerWord(metadata)];}
+        fn cacheSetOwnerPacked(metadata:u32,value:u32){pointPool.values[cacheOwnerWord(metadata)]=value;}
+        fn cacheSetFreshExactMiss(metadata:u32){let word=cacheOwnerWord(metadata);pointPool.values[word]|=CACHE_FRESH_EXACT_MISS;}
+        fn cacheConsumeFreshExactMiss(metadata:u32)->bool{let word=cacheOwnerWord(metadata);let checked=pointPool.values[word];pointPool.values[word]=checked&~CACHE_FRESH_EXACT_MISS;return (checked&CACHE_FRESH_EXACT_MISS)!=0u;}`
             : `fn rescueOfferIndex(i:u32)->u32{return 4u+rescueInput.metadata.z*2u+i;}
         fn rescueValue(i:u32)->u32{return atomicLoad(&rescueInput.transient[i]);}
         fn rescueSetValue(i:u32,value:u32){atomicStore(&rescueInput.transient[i],value);}
@@ -1012,16 +1068,26 @@ export function createSecondaryCache(
         dispatch('rescueRebuildCounts', encoder, Math.ceil(r.countCells / 64));
         r.rebuildCounts = false;
       }
+      const initializeRetainedOnly =
+        !!r.presentation &&
+        r.primaryLayout.shared &&
+        !r.independentOwners &&
+        !r.backwardOnly &&
+        !r.diagnosticCapacity &&
+        !r.retentionDiagnostics &&
+        !state.store.reprojection.debug;
       dispatch(
         'rescueInitialize',
         encoder,
         Math.ceil(
-          Math.max(
-            r.countCells,
-            r.metadataSlots,
-            r.freshSlots,
-            r.inverseSlots
-          ) / 64
+          (initializeRetainedOnly
+            ? Math.max(r.countCells, r.metadataSlots - r.freshSlots)
+            : Math.max(
+                r.countCells,
+                r.metadataSlots,
+                r.freshSlots,
+                r.inverseSlots
+              )) / 64
         )
       );
       dispatch('rescueAllocateCells', encoder, Math.ceil(r.countCells / 64));
@@ -1142,6 +1208,13 @@ export function createSecondaryCache(
         ...(raySchedulerActive(state.store)
           ? ['rescueClassifyCoverage']
           : ['rescueClassifyPresentation']),
+        ...(r.presentation &&
+        r.primaryLayout.shared &&
+        !r.independentOwners &&
+        !r.backwardOnly &&
+        state.store.gBuffer.policy === SampleRetention.KeepFirst
+          ? ['rescueClassifyNewPoints']
+          : []),
         ...(usesLegacyGI(state.store) ? ['rescueClassifyFresh'] : []),
         'rescueCompose',
         ...(resources()?.presentation

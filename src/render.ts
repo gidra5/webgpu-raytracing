@@ -1,4 +1,5 @@
 import { createPointPool } from './pointPool';
+import { awaitAbortable } from './utils';
 import {
   createGeometryMaps,
   primaryGeometryActive,
@@ -1505,13 +1506,15 @@ function createFramePipeline(
           store.rayBudget.fixed,
           runtime.view[0] * runtime.view[1]
         );
-  const prepareRayAllocation = async () => {
+  const prepareRayAllocation = async (check = () => {}) => {
+    check();
     if (!raySchedulerActive(store)) return;
     if (allocationError) throw allocationError;
     const arenas = [sparsePrimary()!, secondaryCache.allocationArena()!];
     const changed = arenas.some((a, i) => a !== allocationArenas[i]);
     if (changed) {
       await Promise.all(rayFeedback.map((f) => f.pending));
+      check();
       allocationPopulation = arenas.map((a) =>
         runtime.counter === 0 || !lastHistory ? 0 : a.sampleReservation
       );
@@ -1539,11 +1542,26 @@ function createFramePipeline(
         allocationRequest[0],
         changed && runtime.counter === 0 ? growth : 1
       );
-      if (!poolFailedAt || required < poolFailedAt) {
+      if (
+        !poolFailedAt ||
+        required < poolFailedAt ||
+        (r.metadataInPool &&
+          (pointPool()!.metadataFreshReservation ?? -1) < r.freshSlots)
+      ) {
         try {
-          await pointPool()!.ensure(required);
+          await pointPool()!.ensure(
+            required,
+            r.metadataInPool ? r.freshSlots : undefined
+          );
+          check();
           poolFailedAt = 0;
         } catch (error) {
+          check();
+          if (
+            r.metadataInPool &&
+            (pointPool()!.metadataFreshReservation ?? -1) < r.freshSlots
+          )
+            throw error;
           poolFailedAt = required;
           setRuntime('loadingTitle', String(error));
         }
@@ -1562,8 +1580,10 @@ function createFramePipeline(
       if (allocationFailedAt[i] && needed[i] >= allocationFailedAt[i]) continue;
       try {
         await arena.ensure(needed[i]);
+        check();
         allocationFailedAt[i] = 0;
       } catch (error) {
+        check();
         allocationFailedAt[i] = needed[i];
         setRuntime('loadingTitle', String(error));
       }
@@ -1606,7 +1626,7 @@ function createFramePipeline(
     const options = visibilityOptions(store, true);
     return `${computeShader(x, false, true)}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
       ${completeJobIntegratorWGSL({ bounces: store.gi.bouncesDepth, progressive: usesLegacyGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesLegacyGI(store) && store.gi.coherentSampling })}
-      ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount)}
+      ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation)}
       @compute @workgroup_size(1) fn waveCheckAllocation(){
         let growth=min(${r.capacity}u,rayDispatch.remaining)*${vertices}u;
         ${
@@ -1626,7 +1646,8 @@ function createFramePipeline(
         }
       }`;
   };
-  const prepareRays = async () => {
+  const prepareRays = async (check = () => {}, signal?: AbortSignal) => {
+    check();
     if (!raySchedulerActive(store)) {
       rayJobs?.dispose();
       rayJobs = undefined;
@@ -1660,7 +1681,7 @@ function createFramePipeline(
           samples: store.gBuffer.samples,
         },
         (x) => {
-          return `${computeShader(x, false, true)}${rayCacheWGSL(store, r.capacity, layout.vertices, r.native, sceneGPU.emitterCount)}`;
+          return `${computeShader(x, false, true)}${rayCacheWGSL(store, r.capacity, layout.vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation)}`;
         }
       );
       if (previous && rayPriorityKey.split(',')[0] === key.split(',')[0]) {
@@ -1741,12 +1762,15 @@ function createFramePipeline(
     const previousTitle = runtime.loadingTitle;
     let compileTitle: string | undefined;
     const reportCompile = (entry: string) => {
+      check();
       compileTitle = `Preparing ray scheduler: ${entry}…`;
       setRuntime('loadingTitle', compileTitle);
     };
     try {
-      await rayPriorities.prepare(bindingKey, reportCompile);
-      await rayJobs!.prepare(bindingKey, reportCompile);
+      await rayPriorities.prepare(bindingKey, reportCompile, signal);
+      check();
+      await rayJobs!.prepare(bindingKey, reportCompile, signal);
+      check();
       if (rayExtraVariants.has(bindingKey)) {
         rayExtraPipelines.clear();
         for (const [entry, p] of rayExtraVariants.get(bindingKey)!)
@@ -1755,12 +1779,14 @@ function createFramePipeline(
         return;
       }
       for (const entryPoint of ['rayAccumulateFresh', 'rayComposeFresh']) {
+        check();
         rayExtraPipelines.set(
           entryPoint,
           await gpu.computePipelineAsync(
             { shader: rayProgram, entryPoint },
             rayExtraPipelines.get(entryPoint)?.pipeline,
-            () => reportCompile(entryPoint)
+            () => reportCompile(entryPoint),
+            signal
           )
         );
       }
@@ -1811,15 +1837,21 @@ function createFramePipeline(
     rayPriorities?.dispose();
     rayFeedback.forEach((f) => f.buffer?.destroy());
   });
-  const prepareTracingPipeline = async () => {
+  const prepareTracingPipeline = async (
+    check = () => {},
+    signal?: AbortSignal
+  ) => {
+    check();
     const previousTitle = runtime.loadingTitle;
     let preparing = false;
     const title = 'Preparing tracing shader…';
     try {
       await computePipeline.prepare(() => {
+        check();
         preparing = true;
         state.setRuntime('loadingTitle', title);
-      });
+      }, signal);
+      check();
     } finally {
       if (preparing && runtime.loadingTitle === title)
         state.setRuntime('loadingTitle', previousTitle);
@@ -1837,7 +1869,11 @@ function createFramePipeline(
       x,
       entry === 'rescueCompose' || entry === 'rescueComposeClassified'
     );
-  const prepareCachePipelines = async (check = () => {}) => {
+  const prepareCachePipelines = async (
+    check = () => {},
+    signal?: AbortSignal
+  ) => {
+    check();
     if (!secondaryEnabled()) return;
     const scheduled = raySchedulerActive(store);
     const key = JSON.stringify([
@@ -1893,8 +1929,10 @@ function createFramePipeline(
             title = `Preparing cache shaders (${index + 1}/${entries.length})…`;
             state.setRuntime('loadingTitle', title);
             if (diagnostics) console.log('[capture] Compiling ' + entryPoint);
-          }
+          },
+          signal
         );
+        check();
         if (diagnostics && compiling)
           console.log('[capture] Compiled ' + entryPoint);
         rescuePipelines.set(entryPoint, next);
@@ -2805,8 +2843,8 @@ function createFramePipeline(
         p.encode(encoder);
         q.encode(encoder);
         secondaryCache.rayCommitBatch(encoder, dispatchRescue);
+        secondaryCache.rayClassify(encoder, dispatchRescue, true);
         dispatchRayExtra(encoder, 'rayAccumulateFresh', r.freshSlots);
-        secondaryCache.rayClassify(encoder, dispatchRescue);
       }
       gpu.profiling.count('rays.batches', batches);
       gpu.profiling.count('rays.allowance', allowance);
@@ -3478,20 +3516,25 @@ function createFramePipeline(
       sampling.clock.restart();
       state.resetCounter();
     },
-    whenReady: async (check = () => {}) => {
+    whenReady: async (check = () => {}, signal?: AbortSignal) => {
+      check();
       setEnabled(true);
-      await environmentPromise;
-      await sampling.ready();
-      await aperture.ready();
+      await awaitAbortable(Promise.resolve(environmentPromise), signal);
+      check();
+      await awaitAbortable(Promise.resolve(sampling.ready()), signal);
+      check();
+      await awaitAbortable(Promise.resolve(aperture.ready()), signal);
       motionBlur.prepareTrace();
       if (environmentFailure) throw environmentFailure;
       check();
-      if (!raySchedulerActive(store)) await prepareTracingPipeline();
+      if (!raySchedulerActive(store))
+        await prepareTracingPipeline(check, signal);
       check();
       // Keep cold native compilation out of the first GPU submission.
-      await prepareRayAllocation();
-      await prepareCachePipelines(check);
-      await prepareRays();
+      await prepareRayAllocation(check);
+      await prepareCachePipelines(check, signal);
+      await prepareRays(check, signal);
+      check();
     },
   };
 }
@@ -3676,7 +3719,7 @@ export async function createRenderer(
           environmentURL: input.environmentURL,
         });
       });
-      await pipeline.whenReady(check);
+      await pipeline.whenReady(check, signal);
       check();
       const owned = [...gpu.resources].filter((r) => !before.has(r));
       const validation = await gpu.device.popErrorScope();
@@ -3729,10 +3772,16 @@ export async function createRenderer(
       publishMemory();
       if (token === generation) state.setRuntime('loadingTitle', null);
     } catch (error) {
+      const cancelled =
+        signal?.aborted || (error as Error)?.name === 'AbortError';
       while (openScopes > 0) {
         openScopes--;
         try {
-          await gpu.device.popErrorScope();
+          const scope = gpu.device.popErrorScope();
+          // Pop synchronously, but do not serialize the next scene behind an
+          // abandoned native compilation still settling in the old scope.
+          if (cancelled) void scope.catch(() => {});
+          else await scope;
         } catch {
           // Device/instance loss can reject scope cleanup too. Still release the
           // scene's allocations and reactive scopes, and retain the original error.

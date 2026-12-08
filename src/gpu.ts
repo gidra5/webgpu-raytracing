@@ -1,5 +1,5 @@
 import { Accessor, createEffect, createMemo } from 'solid-js';
-import { assert, omit } from './utils';
+import { assert, omit, awaitAbortable } from './utils';
 import { vec2, vec3 } from 'gl-matrix';
 import { CreateTextureOptions } from 'webgpu-utils';
 import { createMemoryTracker } from './gpuMemory';
@@ -101,6 +101,10 @@ export async function createGPU(context: GPUCanvasContext) {
 
     if (adapter.features.has('texture-compression-bc'))
       requiredFeatures.push('texture-compression-bc');
+    if (adapter.features.has('indirect-first-instance')) {
+      features['indirect-first-instance'] = true;
+      requiredFeatures.push('indirect-first-instance');
+    }
     requestedLimits = highestSupportedLimits(adapter.limits);
     device = await adapter.requestDevice({
       requiredFeatures,
@@ -847,13 +851,19 @@ export async function createGPU(context: GPUCanvasContext) {
   const computePipelineAsync = async (
     x: ComputePipelineDescriptor,
     prev?: GPUComputePipeline,
-    onCompile?: () => void
+    onCompile?: () => void,
+    signal?: AbortSignal
   ): Promise<ComputePipelineBuilderResult> => {
+    signal?.throwIfAborted();
     const definition = computeDefinition(x);
     let pipeline = prev;
     if (!pipeline || pipelineSources.get(pipeline) !== definition.key) {
-      pipeline = await prepareDefinition(definition, onCompile);
+      pipeline = await awaitAbortable(
+        prepareDefinition(definition, onCompile),
+        signal
+      );
     }
+    signal?.throwIfAborted();
     pipelineSources.set(pipeline, definition.key);
     return { pipeline, bindGroups: definition.bindingGroups(pipeline) };
   };
@@ -930,10 +940,14 @@ export async function createGPU(context: GPUCanvasContext) {
       return result;
     };
     return Object.assign(get, {
-      async prepare(onCompile?: () => void) {
+      async prepare(onCompile?: () => void, signal?: AbortSignal) {
+        signal?.throwIfAborted();
         const next = definition();
         if (previous && pipelineSources.get(previous) === next.key) return;
-        previous = await prepareDefinition(next, onCompile);
+        previous = await awaitAbortable(
+          prepareDefinition(next, onCompile),
+          signal
+        );
         pipelineSources.set(previous, next.key);
         bound = undefined;
       },

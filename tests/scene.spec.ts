@@ -2,7 +2,7 @@ import { validatePNG } from '../scripts/png-integrity.mjs';
 import { describe, it, expect } from 'vitest';
 import { Document, WebIO } from '@gltf-transform/core';
 import { encodeAcceleration } from '../src/scene/accelerationCache';
-import { MESH_BVH_BUILDER } from '../src/bv';
+import { hierarchyDepth, MESH_BVH_BUILDER } from '../src/bv';
 import { defaultSettings, SamplingMethod } from '../src/store';
 import { resourcePreferences, settingsForScene } from '../src/scene/catalog';
 import { mat4, vec3 } from 'gl-matrix';
@@ -68,6 +68,101 @@ function document() {
   return { doc, buffer, primitive, a, b };
 }
 describe('scene conversion and acceleration', () => {
+  it('refits a skewed instance tree after leaves cross its original spatial partitions', () => {
+    const mesh = sceneFromDocument(document().doc).models[0];
+    const models = Array.from({ length: 512 }, (_, i) => ({
+      ...mesh,
+      matrix: mat4.fromTranslation(mat4.create(), [2 ** (i / 4), 0, 0]),
+    }));
+    const tree = buildInstanceBVH(models);
+    const originalDepth = hierarchyDepth(tree),
+      topology = tree.map((node) => ({
+        rightIdx: node.rightIdx,
+        faces: [...node.faces],
+      }));
+    // Exponential spacing exercises a much deeper SAH tree than a median split.
+    expect(originalDepth).toBeGreaterThan(10);
+    expect(originalDepth).toBeLessThanOrEqual(33);
+    const check = () => {
+      const found: number[] = [];
+      for (let index = tree.length - 1; index >= 0; index--) {
+        const node = tree[index];
+        const bounds =
+          node.rightIdx < 0
+            ? node.faces.map((id) => {
+                found.push(id);
+                return instanceBounds(models[id]);
+              })
+            : [tree[index + 1], tree[node.rightIdx]];
+        expect(bounds.length).toBeGreaterThan(0);
+        for (let axis = 0; axis < 3; axis++) {
+          expect(node.min[axis]).toBe(
+            Math.min(...bounds.map((bound) => bound.min[axis]))
+          );
+          expect(node.max[axis]).toBe(
+            Math.max(...bounds.map((bound) => bound.max[axis]))
+          );
+        }
+      }
+      expect(found.sort((a, b) => a - b)).toEqual(models.map((_, i) => i));
+    };
+    check();
+    models.forEach((model, i) => {
+      model.matrix = mat4.fromTranslation(mat4.create(), [
+        (((i * 73) % models.length) - 256) * 0.3,
+        (i % 7) * 0.7,
+        (i % 11) - 5,
+      ]);
+      mat4.rotateY(model.matrix, model.matrix, (i % 9) * 0.19);
+      mat4.scale(model.matrix, model.matrix, [
+        0.5 + (i % 5) * 0.2,
+        0.7 + (i % 4) * 0.1,
+        1,
+      ]);
+    });
+    refitInstances(tree, models);
+    expect(
+      tree.map((node) => ({ rightIdx: node.rightIdx, faces: [...node.faces] }))
+    ).toEqual(topology);
+    expect(hierarchyDepth(tree)).toBe(originalDepth);
+    check();
+  });
+  it('retains coincident instances and honors the depth bound when centers cannot be split', () => {
+    const mesh = sceneFromDocument(document().doc).models[0];
+    const models = Array.from({ length: 65 }, (_, i) => ({
+      ...mesh,
+      matrix: mat4.fromTranslation(mat4.create(), [i < 33 ? 0 : 100, 0, 0]),
+    }));
+    const tree = buildInstanceBVH(models, { maxDepth: 3, leafSoftMaxSize: 1 });
+    const found: number[] = [];
+    const visit = (index: number, depth: number) => {
+      const node = tree[index];
+      expect(depth).toBeLessThanOrEqual(3);
+      if (node.rightIdx < 0) {
+        found.push(...node.faces);
+        for (const id of node.faces) {
+          const bound = instanceBounds(models[id]);
+          for (let axis = 0; axis < 3; axis++) {
+            expect(node.min[axis]).toBeLessThanOrEqual(bound.min[axis]);
+            expect(node.max[axis]).toBeGreaterThanOrEqual(bound.max[axis]);
+          }
+        }
+      } else {
+        for (const child of [index + 1, node.rightIdx]) {
+          for (let axis = 0; axis < 3; axis++) {
+            expect(node.min[axis]).toBeLessThanOrEqual(tree[child].min[axis]);
+            expect(node.max[axis]).toBeGreaterThanOrEqual(
+              tree[child].max[axis]
+            );
+          }
+          visit(child, depth + 1);
+        }
+      }
+    };
+    visit(0, 0);
+    expect(found.sort((a, b) => a - b)).toEqual(models.map((_, i) => i));
+    expect(buildInstanceBVH([])).toEqual([]);
+  });
   it('shares mesh storage while retaining independent instance transforms', () => {
     const { doc } = document();
     const scene = sceneFromDocument(doc);

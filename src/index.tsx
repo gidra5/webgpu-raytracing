@@ -37,6 +37,13 @@ function App() {
   let sceneRequest: AbortController | undefined;
   const [available, setAvailable] = createSignal(new Set(['reference']));
   const [quality, setQuality] = createSignal<'full' | 'preview'>('full');
+  const [selectedScene, setSelectedScene] = createSignal('reference');
+  let availabilityRequest = 0;
+  const refreshAvailable = async (profile = quality()) => {
+    const request = ++availabilityRequest;
+    const scenes = await availableScenes(profile);
+    if (!stopped && request === availabilityRequest) setAvailable(scenes);
+  };
   // Context mode/transfer ownership survives disposal. A remount needs a fresh canvas.
   const previousCanvas = document.getElementById('canvas') as HTMLCanvasElement;
   const canvas = previousCanvas.cloneNode(false) as HTMLCanvasElement;
@@ -54,12 +61,14 @@ function App() {
     }
   };
   const selectScene = async (id: string, profile = quality()) => {
-    // Startup is asynchronous. Do not accidentally run the main-thread loader
-    // when a scene control is used before the worker has initialized.
-    if (!workerRenderer && !renderer) return;
+    setSelectedScene(id);
+    setQuality(profile);
     sceneRequest?.abort();
     const request = new AbortController();
     sceneRequest = request;
+    // Keep the latest choice while GPU initialization is still in progress.
+    // Startup will load that choice as soon as its renderer is available.
+    if (!workerRenderer && !renderer) return;
     const report = (message: string) => {
       request.signal.throwIfAborted();
       reportLoading(message);
@@ -69,25 +78,26 @@ function App() {
       if (workerRenderer) {
         await workerRenderer.loadCatalogScene(id, profile, request.signal);
         request.signal.throwIfAborted();
+        setSelectedScene(workerRenderer.scene()?.id ?? id);
         setQuality(workerRenderer.scene()?.profile ?? profile);
         return;
       }
       const start = performance.now();
       if (!sceneCatalog.some((entry) => entry.id === id))
         throw Error('Unknown scene: ' + id);
-      await renderer.unloadScene();
-      currentScene = undefined;
+      await renderer!.unloadScene();
       request.signal.throwIfAborted();
+      currentScene = undefined;
       const scene = await loadCatalogScene(
         id,
         profile,
         report,
         request.signal,
-        renderer.textureCompressionSupported
+        renderer!.textureCompressionSupported
       );
       request.signal.throwIfAborted();
       resetScene(appState, scene, id, true);
-      await renderer.loadScene(scene, request.signal);
+      await renderer!.loadScene(scene, request.signal);
       request.signal.throwIfAborted();
       currentScene = scene;
       setQuality(profile);
@@ -97,26 +107,45 @@ function App() {
         sceneProfile: scene.profile ?? 'full',
         error: '',
       });
-      appState.setRuntime('loadingTitle', 'Loading environment…');
-      await renderer.whenReady();
       appState.setRuntime('loadMs', performance.now() - start);
     } catch (e) {
       if (request.signal.aborted) return;
+      const loaded = workerRenderer?.scene();
+      if (loaded) {
+        setSelectedScene(loaded.id);
+        setQuality(loaded.profile);
+      }
       if (
         !currentScene &&
         id !== 'reference' &&
         renderer &&
         !renderer.deviceLostReason
       ) {
-        const reference = await loadCatalogScene('reference');
-        await renderer.loadScene(reference);
-        currentScene = reference;
-        resetScene(appState, reference, 'reference');
-        appState.setRuntime({
-          sceneId: 'reference',
-          sceneTitle: reference.name,
-        });
+        try {
+          const reference = await loadCatalogScene(
+            'reference',
+            'full',
+            report,
+            request.signal,
+            renderer.textureCompressionSupported
+          );
+          request.signal.throwIfAborted();
+          resetScene(appState, reference, 'reference');
+          await renderer.loadScene(reference, request.signal);
+          request.signal.throwIfAborted();
+          currentScene = reference;
+          setSelectedScene('reference');
+          setQuality('full');
+          appState.setRuntime({
+            sceneId: 'reference',
+            sceneTitle: reference.name,
+          });
+        } catch (fallbackError) {
+          if (request.signal.aborted) return;
+          e = fallbackError;
+        }
       }
+      request.signal.throwIfAborted();
       appState.setRuntime('error', String(e));
     } finally {
       if (sceneRequest === request) appState.setRuntime('loadingTitle', null);
@@ -167,8 +196,8 @@ function App() {
         await (workerRenderer ?? renderer)?.dispose();
         return;
       }
-      setAvailable(await availableScenes());
-      await selectScene('reference');
+      void refreshAvailable();
+      await selectScene(selectedScene());
       if (import.meta.env.DEV && params.has('capture')) {
         (window as any).rendererTest = {
           state: appState,
@@ -214,11 +243,12 @@ function App() {
           await (workerRenderer ?? renderer)?.restartSampling();
         },
         selectScene,
+        selectedScene,
         quality,
         setQuality: async (profile) => {
           setQuality(profile);
-          setAvailable(await availableScenes(profile));
-          await selectScene(appState.runtime.sceneId, profile);
+          void refreshAvailable(profile);
+          await selectScene(selectedScene(), profile);
         },
         scenes: () =>
           sceneCatalog.map((s) => ({

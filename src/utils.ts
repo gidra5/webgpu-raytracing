@@ -7,6 +7,26 @@ export function assert(condition: any, message?: string): asserts condition {
 export const wait = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Stop waiting without cancelling shared work such as native shader compilation. */
+export function awaitAbortable<T>(promise: Promise<T>, signal?: AbortSignal) {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const aborted = () => reject(signal.reason);
+    signal.addEventListener('abort', aborted, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', aborted);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', aborted);
+        reject(error);
+      }
+    );
+  });
+}
+
 let yieldTime = 250;
 let yieldTS = performance.now();
 export const yieldEventLoop = async () => {

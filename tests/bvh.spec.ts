@@ -51,7 +51,7 @@ function brute(
   return { nearest, object };
 }
 
-it('matches brute force for shared, transformed, and deformed meshes after refitting', async () => {
+it('matches brute force while reusing private traversal stacks across different rays and refitted instances', async () => {
   expect(defs.structs.BoundingVolume.size).toBe(32);
   expect(defs.structs.Face.size).toBe(96);
   const canvas = document.createElement('canvas'),
@@ -136,7 +136,7 @@ it('matches brute force for shared, transformed, and deformed meshes after refit
     );
     gpu.writeBuffer(rayBuffer, 0, rayData);
     const output = gpu.createStorageBuffer(
-      16 * rays.length,
+      64 * rays.length,
       'Intersection results',
       GPUBufferUsage.COPY_SRC
     );
@@ -155,10 +155,21 @@ it('matches brute force for shared, transformed, and deformed meshes after refit
       fn faceVertex(f:Face,i:u32)->vec3f{return f.p0;}
       fn visibleMaterial(f:Face,uv:vec2f,front:bool)->bool{return true;}
       ${intersections}${bvh(scene.tlasOffset, scene.meshStackDepth, scene.instanceStackDepth)}
-      @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3u){
+      @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
+        if id.x>=arrayLength(&rays){return;}
         let ray=rays[id.x];
         let hit=rayIntersectBVH(ray,Interval(.0001,1000));
-        results[id.x]=vec4f(hit.barycentric.x,f32(hit.objectIdx),f32(hit.hit),f32(rayIntersectBVHAnyHit(ray,5.5)));
+        let shadow=rayIntersectBVHAnyHit(ray,5.5);
+        let farRay=Ray(vec3f(1000,1000,1000),vec3f(1,0,0));
+        let farMiss=rayIntersectBVH(farRay,Interval(.0001,1000));
+        let reverseRay=Ray(ray.pos+ray.dir*6.,-ray.dir);
+        let reverseHit=rayIntersectBVH(reverseRay,Interval(.0001,1000));
+        let repeatedHit=rayIntersectBVH(ray,Interval(.0001,1000));
+        let at=id.x*4u;
+        results[at]=vec4f(hit.barycentric.x,f32(hit.objectIdx),f32(hit.hit),f32(hit.faceIdx));
+        results[at+1u]=vec4f(f32(shadow),f32(farMiss.hit),farMiss.barycentric.x,f32(farMiss.objectIdx));
+        results[at+2u]=vec4f(reverseHit.barycentric.x,f32(reverseHit.objectIdx),f32(reverseHit.hit),f32(reverseHit.faceIdx));
+        results[at+3u]=vec4f(repeatedHit.barycentric.x,f32(repeatedHit.objectIdx),f32(repeatedHit.hit),f32(repeatedHit.faceIdx));
       }`,
     });
     for (let pose = 0; pose < 2; pose++) {
@@ -175,7 +186,7 @@ it('matches brute force for shared, transformed, and deformed meshes after refit
         pass = encoder.beginComputePass();
       pass.setPipeline(pipeline);
       bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
-      pass.dispatchWorkgroups(rays.length);
+      pass.dispatchWorkgroups(Math.ceil(rays.length / 64));
       pass.end();
       encoder.copyBufferToBuffer(output, readback);
       gpu.device.queue.submit([encoder.finish()]);
@@ -184,7 +195,7 @@ it('matches brute force for shared, transformed, and deformed meshes after refit
       readback.unmap();
       rays.forEach((ray, index) => {
         const expected = brute(models, ray.origin, ray.direction),
-          i = index * 4;
+          i = index * 16;
         expect(actual[i + 2], `pose ${pose}, ray ${index}`).toBe(
           expected.object < 0 ? 0 : 1
         );
@@ -192,11 +203,34 @@ it('matches brute force for shared, transformed, and deformed meshes after refit
           expect(actual[i]).toBeCloseTo(expected.nearest, 4);
           expect(actual[i + 1]).toBe(expected.object);
         }
-        expect(actual[i + 3], `shadow, pose ${pose}, ray ${index}`).toBe(
+        expect(actual[i + 4], `shadow, pose ${pose}, ray ${index}`).toBe(
           Number(
             brute(models, ray.origin, ray.direction, 5.5, 0.00001).object >= 0
           )
         );
+        expect(actual[i + 5], `far miss, pose ${pose}, ray ${index}`).toBe(0);
+        expect(actual[i + 6], `far distance, pose ${pose}, ray ${index}`).toBe(
+          1000
+        );
+        const reverseOrigin = vec3.scaleAndAdd(
+            vec3.create(),
+            ray.origin,
+            ray.direction,
+            6
+          ),
+          reverseDirection = vec3.negate(vec3.create(), ray.direction),
+          reverseExpected = brute(models, reverseOrigin, reverseDirection);
+        expect(actual[i + 10], `reverse, pose ${pose}, ray ${index}`).toBe(
+          Number(reverseExpected.object >= 0)
+        );
+        if (reverseExpected.object >= 0) {
+          expect(actual[i + 8]).toBeCloseTo(reverseExpected.nearest, 4);
+          expect(actual[i + 9]).toBe(reverseExpected.object);
+        }
+        expect(
+          Array.from(actual.subarray(i + 12, i + 16)),
+          `repeat after different queries, pose ${pose}, ray ${index}`
+        ).toEqual(Array.from(actual.subarray(i, i + 4)));
       });
     }
   } finally {
