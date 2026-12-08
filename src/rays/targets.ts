@@ -1,6 +1,15 @@
 import type { GPUContext, PipelineBuilder } from '../gpu';
 import { importanceLayout, priorityWGSL } from './importance';
 
+// A/B experiments configure this before creating the renderer. It is not an
+// application setting; production uses the stratified importance addresses.
+let orderedTargetCDF = true;
+export function setRayTargetOrderedCDF(enabled: boolean) {
+  if (import.meta.env.DEV) orderedTargetCDF = enabled;
+}
+export const rayTargetOrderedCDFEnabled = () =>
+  !import.meta.env.DEV || orderedTargetCDF;
+
 export type RayPriorityCapacities = {
   pixels: number;
   refinement: number;
@@ -40,13 +49,18 @@ export function rayPriorityLayout(c: RayPriorityCapacities) {
 export function rayTargetWGSL(c: RayPriorityCapacities) {
   const bits = Math.ceil(Math.log2(c.pixels));
   return /* wgsl */ `
+// Only the cold-start cursor is shared atomic state. The completed flag is
+// published once by the priority build, before the job dispatch reads it.
+struct RayPriorityControl{initialCursor:atomic<u32>,initialDone:u32,reserved:array<u32,2>}
 struct RayPriorities {
-  control:array<atomic<u32>,4>,
+  control:RayPriorityControl,
   claims:array<atomic<u32>,${c.pixels}>,
   output:array<atomic<u32>,${c.pixels * 10}>,
   weights:array<f32>,
 }
 struct RayTarget{kind:u32,index:u32,owner:u32}
+var<private> rayTargetOrderedCDF:bool;
+var<private> rayTargetCDFConfig:vec3u;
 ${priorityWGSL}
 fn rayTreeWord(tree:u32,word:u32)->u32{return bitcast<u32>(rayPriorities.weights[tree*34u+word]);}
 fn rayTreeTotal(tree:u32)->f32{return rayPriorities.weights[rayTreeWord(tree,2u+(rayTreeWord(tree,1u)-1u)*2u)];}
@@ -67,6 +81,17 @@ fn rayTargetHash(value:u32)->u32{
   var x=value;x=(x^(x>>16u))*0x7feb352du;x=(x^(x>>15u))*0x846ca68bu;return x^(x>>16u);
 }
 fn rayTargetUnit(value:u32)->f32{return f32(rayTargetHash(value)>>8u)/16777216.;}
+fn rayConfigureTargetCDF(slot:u32,count:u32,frameSeed:u32){
+  rayTargetOrderedCDF=count>0u&&slot<count;rayTargetCDFConfig=vec3u(slot,count,frameSeed);
+}
+fn rayTargetCDFUnit(seed:u32,attempt:u32)->f32{
+  let jitter=rayTargetUnit(seed^0x967a889bu);if !rayTargetOrderedCDF{return jitter;}
+  // A uniform translation on the unit circle preserves every lane's marginal
+  // CDF distribution. The complete batch still spans all strata, while nearby
+  // invocations walk nearby weighted leaves. Category draws remain independent.
+  let shift=rayTargetUnit(rayTargetCDFConfig.z^(attempt*0x68bc21ebu)^0x731e8d95u);
+  return min(fract(shift+(f32(rayTargetCDFConfig.x)+jitter)/f32(rayTargetCDFConfig.y)),.99999994);
+}
 fn rayClaimTarget(pixel:u32,owner:u32)->bool{
   loop{
     let result=atomicCompareExchangeWeak(&rayPriorities.claims[pixel],0u,owner);
@@ -96,14 +121,14 @@ fn rayInitialPixel(index:u32)->u32 {
   }
 }
 fn rayInitialTarget(owner:u32)->RayTarget{
-  let cursor=atomicAdd(&rayPriorities.control[0],1u);
+  let cursor=atomicAdd(&rayPriorities.control.initialCursor,1u);
   if cursor<${c.pixels}u{let pixel=rayInitialPixel(cursor);if rayClaimTarget(pixel,owner){return RayTarget(0u,pixel,owner);}}
 
   return RayTarget(0xffffffffu,0xffffffffu,owner);
 }
 fn rayChooseTarget(random:u32,owner:u32)->RayTarget{
   if owner==0u{return RayTarget(0xffffffffu,0xffffffffu,0u);}
-  if atomicLoad(&rayPriorities.control[0])<${c.pixels}u{return rayInitialTarget(owner);}
+  if rayPriorities.control.initialDone==0u{let initial=rayInitialTarget(owner);if initial.kind!=0xffffffffu{return initial;}}
   let coverage=8.*rayCoverageTotal()/${c.pixels * c.samples}.;
   let refinement=rayRefinementTotal()/f32(rayTreeWord(1u,0u));
   let discovery=select(0.,.1,rayDiscoveryTotal()>0.);
@@ -115,7 +140,7 @@ fn rayChooseTarget(random:u32,owner:u32)->RayTarget{
       if rayClaimTarget(pixel,owner){return RayTarget(3u,pixel,owner);}continue;
     }
     let choice=rayTargetUnit(seed^0x02e5be93u)*total;
-    let uv=rayTargetUnit(seed^0x967a889bu);
+    let uv=rayTargetCDFUnit(seed,attempt);
     if choice<coverage{
       let pixel=rayCoveragePick(uv);
       if pixel!=0xffffffffu&&rayClaimTarget(pixel,owner){return RayTarget(0u,pixel,owner);}
@@ -190,6 +215,7 @@ export function createRayPriorities(
               ${source}${bindings(x)}${level === 0 ? shader(x) : ''}
               @compute @workgroup_size(64) fn rayBuildPriority(@builtin(global_invocation_id) id:vec3u){
                 let index=id.x+id.y*${gpu.device.limits.maxComputeWorkgroupsPerDimension * 64}u;if index>=${count}u{return;}
+                ${tree === 0 && level === 0 ? `if index==0u{rayPriorities.control.initialDone=u32(atomicLoad(&rayPriorities.control.initialCursor)>=${capacities.pixels}u);}` : ''}
                 ${level === 0 ? `let weight=${name}(index);rayPriorities.weights[${base}u+index]=select(0.,min(weight,1e20),weight>=0.&&weight<=3.402823466e38);` : `var sum=0.;for(var c=0u;c<4u;c++){let i=index*4u+c;if i<${previous.count}u{sum+=rayPriorities.weights[${base + previous.offset}u+i];}}rayPriorities.weights[${base + offset}u+index]=sum;`}
               }`,
             },

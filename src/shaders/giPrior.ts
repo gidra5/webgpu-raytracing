@@ -1,5 +1,6 @@
 /** Bounded initialization from an established diffuse field; never a display splat. */
-export const giPriorWGSL = /*wgsl*/ `
+export function giPriorShader(stable = false, native = false) {
+  return /*wgsl*/ `
   struct GIPrior{radiance:vec3f,found:bool}
   // Read only established points. During the prior pass, migration is complete
   // and no field estimates have been updated yet. New points cannot seed one
@@ -9,19 +10,33 @@ export const giPriorWGSL = /*wgsl*/ `
     if giParameters.warmStart==0u||frame.counter==0u{return result;}
     let radius=max(1e-5,4.*max(rescueConfig.bounds.x/f32(viewport.x),rescueConfig.bounds.y/f32(viewport.y))*distance(point.position,viewMatrix[3].xyz));
     var best=radius*radius;
+    ${native ? 'let camera=rescueLocal(point.position);' : ''}
     for(var plane=0u;plane<rescueConfig.pad.w;plane++){
-      let q=cacheCoordinates(point,plane,false);if !(q.z>0.)||!all(abs(q)<vec3f(3.402823e38)){continue;}
+      ${
+        native
+          ? `let config=cachePlaneConfig(plane,false);let local=cacheViewPoint(camera,cachePlaneKinds[plane].x);let tolerance=cachePlaneDistanceTolerance(local,config);
+      if cachePlaneDistanceLowerBound(local,plane,config)>sqrt(best)+tolerance{continue;}
+      let q=cacheCoordinatesLocal(local,plane,config);`
+          : 'let q=cacheCoordinates(point,plane,false);'
+      }if !(q.z>0.)||!all(abs(q)<vec3f(3.402823e38)){continue;}
       let size=cacheGIPlaneSize(plane);let mid=vec2i(floor(q.xy));
       for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
         let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
         for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
-          let cell=cacheCell(plane,vec2u(xy),depth);let base=cacheBase(cell);
-          for(var k=0u;k<cacheCount(cell);k++){
-            let candidate=giLoad(base+k);
+          let cell=cacheCell(plane,vec2u(xy),depth);let count=cacheCount(cell);if count==0u{continue;}
+          ${native ? 'if cacheCellDepthDistanceLowerBound(local,cacheKind(plane),cacheDepthInterval(cell))>sqrt(best)+tolerance{continue;}' : ''}
+          ${stable ? 'let range=cacheCurrentCellPoints(cell);' : 'let base=cacheBase(cell);'}
+          for(var k=0u;k<count;k++){
+            ${
+              stable
+                ? `let candidate=giProbeHandle(cacheCurrentCellPoint(range,k),point,best,true,frame.counter,4u,select(0xffffffffu,frame.counter,frozenPrevious));
+            if candidate.slot!=CACHE_NONE{best=candidate.metric;result=GIPrior(candidate.radiance,true);}`
+                : `let candidate=giLoad(base+k);
             if candidate.birth==0u||candidate.birth>frame.counter||candidate.objectIdx!=point.objectIdx||candidate.faceIdx!=point.faceIdx||candidate.frontFace!=point.frontFace{continue;}
             if candidate.gi.updates<4u||candidate.gi.lastUpdate==0u||(frozenPrevious&&candidate.gi.lastUpdate>frame.counter)||!all(abs(candidate.contribution)<vec3f(3.402823e38)){continue;}
             let delta=candidate.position-point.position;let d=dot(delta,delta);
-            if d<=best{best=d;result=GIPrior(candidate.contribution,true);}
+            if d<=best{best=d;result=GIPrior(candidate.contribution,true);}`
+            }
           }
         }
       }}
@@ -30,3 +45,7 @@ export const giPriorWGSL = /*wgsl*/ `
     }return result;
   }
 `;
+}
+
+// The independent prior regression uses ordinary retained-sample accessors.
+export const giPriorWGSL = giPriorShader();

@@ -6,24 +6,55 @@ import type { GPUContext, PipelineBuilder } from './gpu';
  * Reclaim runs after all previous-frame readers, never during migration. */
 export function pointPoolWGSL(words: number) {
   return /*wgsl*/ `
-    struct PointPool{highWater:atomic<u32>,freeCount:atomic<u32>,capacity:u32,overflow:atomic<u32>,values:array<atomic<u32>>}
-    fn pointPoolWrite(point:u32,words:array<u32,${words}>){for(var k=0u;k<${words}u;k++){atomicStore(&pointPool.values[point*${words}u+k],words[k]);}}
-    fn pointPoolMark(point:u32){atomicStore(&pointPool.values[pointPool.capacity*${words}u+point],1u);}
-    fn pointPoolReferenced(point:u32)->bool{return point<atomicLoad(&pointPool.highWater)&&atomicLoad(&pointPool.values[pointPool.capacity*${words}u+point])!=0u;}
+    // One canonical cell owns each point. Payload, marks and free-stack entries
+    // have one writer per pass; allocator claims still require atomic headers.
+    // Runtime offsets keep the byte ABI and shader source stable during growth.
+    struct PointPool{highWater:atomic<u32>,freeCount:atomic<u32>,capacity:u32,overflow:atomic<u32>,values:array<u32>}
+    fn pointPoolWrite(point:u32,words:array<u32,${words}>){for(var k=0u;k<${words}u;k++){pointPool.values[point*${words}u+k]=words[k];}}
+    fn pointPoolMark(point:u32){pointPool.values[pointPool.capacity*${words}u+point]=1u;}
+    fn pointPoolUnmark(point:u32){pointPool.values[pointPool.capacity*${words}u+point]=0u;}
+    // Every unused slot has a zero mark (including after reset and growth).
+    // The live mark proves allocation without contending on the global high-water atomic.
+    fn pointPoolReferenced(point:u32)->bool{return point<pointPool.capacity&&pointPool.values[pointPool.capacity*${words}u+point]!=0u;}
     fn pointPoolAllocate()->u32{
       var count=atomicLoad(&pointPool.freeCount);
       loop{if count==0u{break;}let claim=atomicCompareExchangeWeak(&pointPool.freeCount,count,count-1u);
-        if claim.exchanged{let point=atomicLoad(&pointPool.values[pointPool.capacity*${words + 1}u+count-1u]);pointPoolMark(point);return point;}count=claim.old_value;}
+        if claim.exchanged{let point=pointPool.values[pointPool.capacity*${words + 1}u+count-1u];pointPoolMark(point);return point;}count=claim.old_value;}
       let point=atomicAdd(&pointPool.highWater,1u);if point>=pointPool.capacity{atomicAdd(&pointPool.overflow,1u);return 0xffffffffu;}pointPoolMark(point);return point;
     }
-    @compute @workgroup_size(64) fn pointPoolBegin(@builtin(global_invocation_id) id:vec3u){
-      let point=id.x+id.y*65535u*64u;if point>=min(pointPool.capacity,atomicLoad(&pointPool.highWater)){return;}
-      atomicStore(&pointPool.values[pointPool.capacity*${words}u+point],0u);
+    // One workgroup leader reserves IDs for exactly its accepted fresh points.
+    // Reclamation runs in another pass, so no free entries are pushed here.
+    // x/y describe a popped stack range; z starts the newly allocated tail.
+    fn pointPoolReserve(count:u32)->vec3u{
+      var available=atomicLoad(&pointPool.freeCount);var taken=0u;
+      loop{taken=min(available,count);if taken==0u{break;}
+        let claim=atomicCompareExchangeWeak(&pointPool.freeCount,available,available-taken);
+        if claim.exchanged{break;}available=claim.old_value;
+      }
+      var tail=0u;if count>taken{tail=atomicAdd(&pointPool.highWater,count-taken);}
+      return vec3u(available-taken,taken,tail);
     }
-    @compute @workgroup_size(64) fn pointPoolReclaim(@builtin(global_invocation_id) id:vec3u){
-      let point=id.x+id.y*65535u*64u;if point>=min(pointPool.capacity,atomicLoad(&pointPool.highWater))||pointPoolReferenced(point){return;}
-      atomicStore(&pointPool.values[point*${words}u+8u],0u);
-      let free=atomicAdd(&pointPool.freeCount,1u);atomicStore(&pointPool.values[pointPool.capacity*${words + 1}u+free],point);
+    fn pointPoolReserved(reservation:vec3u,index:u32)->u32{
+      var point=reservation.z+index-reservation.y;
+      if index<reservation.y{point=pointPool.values[pointPool.capacity*${words + 1}u+reservation.x+reservation.y-1u-index];}
+      if point>=pointPool.capacity{atomicAdd(&pointPool.overflow,1u);return 0xffffffffu;}
+      pointPoolMark(point);return point;
+    }
+    var<workgroup> reclaimCount:atomic<u32>;
+    var<workgroup> reclaimBase:u32;
+    var<workgroup> reclaimBound:u32;
+    @compute @workgroup_size(256) fn pointPoolReclaim(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_id) local:vec3u){
+      if local.x==0u{atomicStore(&reclaimCount,0u);reclaimBound=min(pointPool.capacity,atomicLoad(&pointPool.highWater));}
+      workgroupBarrier();
+      let point=id.x+id.y*65535u*256u;var index=0xffffffffu;
+      if point<reclaimBound&&pointPool.values[pointPool.capacity*${words}u+point]==0u{
+        pointPool.values[point*${words}u+8u]=0u;
+        index=atomicAdd(&reclaimCount,1u);
+      }
+      workgroupBarrier();
+      if local.x==0u{let count=atomicLoad(&reclaimCount);reclaimBase=0u;if count!=0u{reclaimBase=atomicAdd(&pointPool.freeCount,count);}}
+      workgroupBarrier();
+      if index!=0xffffffffu{pointPool.values[pointPool.capacity*${words + 1}u+reclaimBase+index]=point;}
     }
   `;
 }
@@ -81,7 +112,7 @@ export function createPointPool(
       gpu.computePass(encoder, { label: entryPoint }, (pass) => {
         pass.setPipeline(pipeline.pipeline);
         pipeline.bindGroups.forEach((b, i) => pass.setBindGroup(i, b));
-        const groups = Math.ceil(capacity / 64);
+        const groups = Math.ceil(capacity / 256);
         pass.dispatchWorkgroups(
           Math.min(groups, 65535),
           Math.ceil(groups / 65535)
@@ -159,7 +190,9 @@ export function createPointPool(
           encoder.clearBuffer(buffer(), 0, 8);
           encoder.clearBuffer(buffer(), 12, 4);
         }
-        dispatch(encoder, 'pointPoolBegin');
+        // Marks form one contiguous range; a device clear avoids launching a
+        // shader over the entire reserved pool just to store zero atomically.
+        encoder.clearBuffer(buffer(), 16 + capacity * words * 4, capacity * 4);
       },
       reclaim(encoder: GPUCommandEncoder) {
         encoder.clearBuffer(buffer(), 4, 4);

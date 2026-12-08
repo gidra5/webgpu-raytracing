@@ -143,3 +143,85 @@ it('covers every cold pixel once, then samples priorities without duplicate in-f
     gpu.dispose();
   }
 }, 60000);
+
+it('preserves weighted frequencies and full-frame coverage with ordered CDF addresses', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const frames = 256,
+    jobs = 256,
+    bins = 64,
+    header = 12;
+  const results = gpu.createStorageBuffer(
+    (header + frames * bins) * 4,
+    'Ordered importance distribution',
+    GPUBufferUsage.COPY_SRC
+  );
+  const read = gpu.device.createBuffer({
+    size: results.size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const priorities = createRayPriorities(
+    gpu,
+    { pixels: bins, refinement: 4, discovery: 1, samples: 1 },
+    () => `
+      fn rayCoverageWeight(index:u32)->f32{return 0.;}
+      fn rayRefinementWeight(index:u32)->f32{return select(select(0.,1.,index==0u),3.,index==2u);}
+      fn rayDiscoveryWeight(index:u32)->f32{return 0.;}
+    `
+  );
+  gpu.device.pushErrorScope('validation');
+  try {
+    await priorities.prepare();
+    const pipeline = await gpu.computePipelineAsync({
+      shader: (x) => `
+        ${priorities.shader}${priorities.bindings(x)}
+        ${x.bindVarBuffer('storage', 'result:array<atomic<u32>>', results)}
+        @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
+          if id.x>=${frames * jobs}u{return;}
+          let frame=id.x/${jobs}u;let slot=id.x%${jobs}u;
+          rayConfigureTargetCDF(slot,${jobs}u,rayTargetHash(frame^0x3820a73du));
+          let seed=rayTargetHash(id.x^0x3b29ee6fu);
+          let unit=rayTargetCDFUnit(seed,0u);let point=rayRefinementPick(unit);
+          atomicAdd(&result[point],1u);
+          if slot==0u{atomicAdd(&result[4u+point],1u);}
+          let retry=rayRefinementPick(rayTargetCDFUnit(seed^0x9e3779b9u,1u));
+          atomicAdd(&result[8u+retry],1u);
+          let bin=min(${bins - 1}u,u32(unit*${bins}.));
+          atomicAdd(&result[${header}u+frame*${bins}u+bin],1u);
+        }`,
+    });
+    const encoder = gpu.device.createCommandEncoder();
+    priorities.encode(encoder);
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(pipeline.pipeline);
+      pipeline.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+      pass.dispatchWorkgroups((frames * jobs) / 64);
+    });
+    encoder.copyBufferToBuffer(results, read);
+    gpu.device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const counts = new Uint32Array(read.getMappedRange());
+    const expected = [0.25, 0, 0.75, 0];
+    for (let i = 0; i < expected.length; i++) {
+      expect(counts[i] / (frames * jobs)).toBeCloseTo(expected[i], 2);
+      expect(counts[8 + i] / (frames * jobs)).toBeCloseTo(expected[i], 2);
+      // A fixed invocation must remain unbiased across frames as well; a
+      // stationary, unshifted CDF grid would fail this separate marginal check.
+      expect(Math.abs(counts[4 + i] / frames - expected[i])).toBeLessThan(0.08);
+    }
+    for (let frame = 0; frame < frames; frame++) {
+      const coverage = counts.subarray(
+        header + frame * bins,
+        header + (frame + 1) * bins
+      );
+      expect(Math.min(...coverage)).toBeGreaterThanOrEqual(3);
+      expect(Math.max(...coverage)).toBeLessThanOrEqual(5);
+    }
+    read.unmap();
+    expect(await gpu.device.popErrorScope()).toBeNull();
+  } finally {
+    read.destroy();
+    results.destroy();
+    priorities.dispose();
+    gpu.dispose();
+  }
+}, 60000);

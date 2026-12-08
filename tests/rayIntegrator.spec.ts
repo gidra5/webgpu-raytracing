@@ -20,9 +20,52 @@ import {
 } from '../src/store';
 import { testSettings } from './support/appState';
 
-it.each([false, true])(
-  'matches the existing integrator across tiny budgets, progressive=%s',
-  async (progressive) => {
+it.each([
+  {
+    progressive: false,
+    bounces: 3,
+    emitters: 0,
+    method: MeshLightSampling.Area,
+    visibility: VisibilityMode.Off,
+  },
+  {
+    progressive: true,
+    bounces: 2,
+    emitters: 0,
+    method: MeshLightSampling.Area,
+    visibility: VisibilityMode.Off,
+  },
+  {
+    progressive: true,
+    bounces: 1,
+    emitters: 0,
+    method: MeshLightSampling.Area,
+    visibility: VisibilityMode.Off,
+  },
+  {
+    progressive: true,
+    bounces: 1,
+    emitters: 1,
+    method: MeshLightSampling.Area,
+    visibility: VisibilityMode.Off,
+  },
+  {
+    progressive: true,
+    bounces: 1,
+    emitters: 1,
+    method: MeshLightSampling.AreaBRDFMixture,
+    visibility: VisibilityMode.Off,
+  },
+  {
+    progressive: true,
+    bounces: 1,
+    emitters: 1,
+    method: MeshLightSampling.Area,
+    visibility: VisibilityMode.AssumeVisible,
+  },
+])(
+  'matches complete-job lighting across tiny budgets: progressive=$progressive bounces=$bounces emitters=$emitters method=$method visibility=$visibility',
+  async ({ progressive, bounces, emitters, method, visibility }) => {
     const gpu = await createGPU(
       new OffscreenCanvas(1, 1).getContext('webgpu')!
     );
@@ -34,22 +77,22 @@ it.each([false, true])(
       2,
       1,
       0,
-      0,
+      emitters,
       true,
-      MeshLightSampling.Area,
-      1,
-      VisibilityMode.Off
+      method,
+      visibility === VisibilityMode.Off ? 1 : 0.25,
+      visibility
     );
     const integrator = completeJobIntegratorWGSL({
-      bounces: progressive ? 2 : 3,
+      bounces,
       progressive,
       lightCount: 1,
-      emitterCount: 0,
+      emitterCount: emitters,
       environment: false,
       skybox: SkyboxType.None,
-      visibilityMode: VisibilityMode.Off,
+      visibilityMode: visibility,
     });
-    const layout = rayObservationLayout(progressive ? 2 : 3, progressive);
+    const layout = rayObservationLayout(bounces, progressive);
     const common = /* wgsl */ `
     ${structs}${rng}
     struct Surface{base:vec3f,emission:vec3f,normal:vec3f,metallic:f32,roughness:f32}
@@ -65,11 +108,15 @@ it.each([false, true])(
       viewport=vec2u(8u+frame%3u,8u);sampling.sequence=vec4u(712u,frame,frame*3u,${SamplingMethod.WhiteNoise}u);
       materials[2].roughness=2.;materials[2].color=vec3f(1,2,3);materials[2].textureTransforms[0]=vec4f(-.5,0,-.5,0);
       faces[0].plane=vec3f(0,0,1);faces[1].plane=vec3f(-1,0,0);faces[1].materialIdx=1u;
+      ${bounces === 1 ? 'if observation==3u{faces[1].plane=vec3f(1,0,0);}' : ''}
+      ${emitters ? 'faces[0].p0=vec3f(-1,-1,-2);faces[0].e1=vec3f(2,0,0);faces[0].e2=vec3f(0,2,0);materials[0].emission=vec3f(.1,.2,.3);bvhFaces[0]=0u;bvhFaces[1]=0u;bvhFaces[2]=bitcast<u32>(1.);bvhFaces[3]=bitcast<u32>(2.);' : ''}
       models[0].inverseWorld=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
+      models[0].world=models[0].inverseWorld;
     }
     fn scene(ray:Ray,interval:Interval)->BVHIntersectionResult{
       if auditing{atomicAdd(&audit[observation],1u);}
       var hit:BVHIntersectionResult;var best=interval.max;
+      ${bounces === 1 ? 'if observation==2u&&ray.pos.z< -1.{return hit;}' : ''}
       // For the reference path, replace the first retained endpoint by an
       // equal-radiance environment exit. Other observations trace fresh suffixes.
       ${progressive ? 'if referenceMode&&ray.dir.x>.5&&ray.pos.x<.005{return hit;}' : ''}
@@ -79,7 +126,7 @@ it.each([false, true])(
     }
     fn primaryScene(ray:Ray,interval:Interval)->BVHIntersectionResult{return scene(ray,interval);}
     fn primaryCameraInterval(ray:Ray)->Interval{return Interval(.001,100.);}
-    fn sceneAnyHit(ray:Ray,maximum:f32)->bool{if auditing{atomicAdd(&audit[observation],1u);}return ray.pos.x<.03;}
+    fn sceneAnyHit(ray:Ray,maximum:f32)->bool{if auditing{atomicAdd(&audit[observation],1u);}return ray.pos.x<.03${bounces === 1 ? '||observation==6u' : ''};}
     fn rayGeometryIntersectBVH(ray:Ray,interval:Interval)->BVHIntersectionResult{return scene(ray,interval);}
     fn textureLOD(hit:BVHIntersectionResult,ray:Ray)->f32{return .25;}
     fn surfaceAt(hit:BVHIntersectionResult,ray:Ray)->Surface {
@@ -102,7 +149,7 @@ it.each([false, true])(
     fn srgb_to_linear(color:vec3f)->vec3f{return color;}
     fn sampleBSDFWithUV(surface:Surface,view:vec3f,uv:vec2f)->BSDFSample{return sampleBSDF(surface,view);}
     ${lighting}
-    ${deferredLightingWGSL(lighting, VisibilityMode.Off)}
+    ${deferredLightingWGSL(lighting, visibility)}
   `;
     const output = gpu.createStorageBuffer(
       8 * 64,
@@ -140,13 +187,14 @@ it.each([false, true])(
       fn waveShadow(slot:u32){initFixture(waveParameters.frame);auditing=true;observation=rayJob.serial;integrator_waveShadow(slot);}
       fn raySeedTarget(slot:u32,serial:u32)->bool {
         if serial>=8u{return false;}
-        raySamplingResumed=false;beginSampling(vec2u(serial,2u),0u,2u,serial);rng_state=42u^serial;
-        rayJob.data.address=raySaveSampling();
+        observation=serial;auditing=true;
+        beginSampling(vec2u(serial,2u),0u,2u,serial);rng_state=42u^serial;
         rayJob.data.ray=Ray(vec3f(f32(serial)*.01,0,0),vec3f(0,0,-1));
+        ${bounces === 1 ? `if serial==4u{let position=vec3f(.04,0,-2);let ray=Ray(position+vec3f(0,0,1),vec3f(0,0,-1));let hit=BVHIntersectionResult(true,vec3f(1,.25,.25),0u,0u);rayJob.data.ray=ray;rayJob.data.surface=surfaceAt(hit,ray);rayJob.data.point=vec4f(offsetRay(position,vec3f(0,0,1)),0);rayJob.data.geometric=vec4f(0,0,1,.25);rayJob.data.vertices[0].point=vec4f(position,.25);rayJob.data.vertices[0].identity=vec4u(0,0,1,0);rayJob.data.stage.x=1u;}` : ''}
         output[serial*4u]=vec4f(f32(waveParameters.frame),0,0,0);return true;
       }
       fn rayCachedRadiance(hit:BVHIntersectionResult,ray:Ray)->RayCachedRadiance{return RayCachedRadiance(ray.dir.x>.5&&ray.pos.x<.005,vec3f(.3,.6,.9));}
-      fn rayPublishObservation(slot:u32){let job=rayJob.data;output[rayJob.serial*4u+1u]=vec4f(job.terminal.xyz,f32(job.stage.w));}
+      fn rayPublishObservation(slot:u32){let job=rayJob.data;output[rayJob.serial*4u+1u]=vec4f(job.terminal.xyz,f32(job.stage.w));if job.stage.w>1u{output[rayJob.serial*4u+3u]=job.vertices[1].local;}}
     `,
     });
     const read = gpu.device.createBuffer({
@@ -180,6 +228,95 @@ it.each([false, true])(
         completed = Math.min(8, completed + Math.min(8, budget));
       }
       expect(completed).toBe(8);
+      if (bounces === 1 && progressive) {
+        const snapshot = async () => {
+          const encoder = gpu.device.createCommandEncoder();
+          encoder.copyBufferToBuffer(output, 0, read, 128, output.size);
+          encoder.copyBufferToBuffer(
+            audit,
+            0,
+            read,
+            128 + output.size,
+            audit.size
+          );
+          gpu.device.queue.submit([encoder.finish()]);
+          await read.mapAsync(GPUMapMode.READ);
+          const mapped = read.getMappedRange();
+          const result = {
+            values: new Float32Array(mapped, 128, output.size / 4).slice(),
+            traversals: new Uint32Array(mapped, 128 + output.size, 8).slice(),
+          };
+          read.unmap();
+          return result;
+        };
+        const expected = await snapshot();
+        const direct = createRayJobs(gpu, {
+          capacity: 8,
+          payloadWords: layout.words,
+          payloadType: 'WaveObservation',
+          maximumSteps: 64,
+          direct: true,
+          shader: (x) => `
+            ${common}${bindings(x)}${integrator}
+            fn raySeedDirect(slot:u32,serial:u32)->RayDirectSeed{
+              var initial:RayDirectSeed;initial.kind=0xffffffffu;
+              if serial>=8u{return initial;}
+              observation=serial;auditing=true;initFixture(waveParameters.frame);
+              beginSampling(vec2u(serial,2u),0u,2u,serial);rng_state=42u^serial;
+              initial.kind=0u;initial.receiver=0xffffffffu;initial.ray=Ray(vec3f(f32(serial)*.01,0,0),vec3f(0,0,-1));
+              if serial==4u{initial.point=vec4f(.04,0,-2,1);initial.identity=vec4u(0,0,1,0);}
+              output[serial*4u+3u]=vec4f(0);return initial;
+            }
+            fn rayDirectKnownSurface(initial:RayDirectSeed)->RayDirectSurface{
+              let ray=Ray(initial.point.xyz+vec3f(0,0,1),vec3f(0,0,-1));let hit=BVHIntersectionResult(true,vec3f(1,.25,.25),0u,0u);
+              surfaceLod=.25;return RayDirectSurface(surfaceAt(hit,ray),ray,vec4f(offsetRay(initial.point.xyz,vec3f(0,0,1)),0),vec4f(0,0,1,.25));
+            }
+            fn rayReleaseObservation(kind:u32,serial:u32){}
+            fn rayPublishVertex(slot:u32,vertex:u32,kind:u32,receiver:u32,serial:u32,point:vec4f,identity:vec4u,value:vec3f){
+              if vertex==0u{output[serial*4u+2u]=vec4f(value,1);}
+              else{output[serial*4u+2u].w=2.;output[serial*4u+3u]=vec4f(value,0);}
+            }
+            fn rayCachedRadiance(hit:BVHIntersectionResult,ray:Ray)->RayCachedRadiance{return RayCachedRadiance(ray.dir.x>.5&&ray.pos.x<.005,vec3f(.3,.6,.9));}
+          `,
+        });
+        try {
+          await direct.prepare();
+          completed = 0;
+          for (frame = 37; frame < 150 && completed < 8; frame++) {
+            const budget = [0, 1, 5, 6, 17][frame % 5];
+            const encoder = gpu.device.createCommandEncoder();
+            direct.begin(encoder, budget, 'queries', 1, frame);
+            direct.encode(encoder);
+            gpu.device.queue.submit([encoder.finish()]);
+            await gpu.device.queue.onSubmittedWorkDone();
+            completed = Math.min(8, completed + Math.min(8, budget));
+          }
+          const actual = await snapshot();
+          for (let i = 0; i < 8; i++) {
+            for (let c = 0; c < 4; c++) {
+              expect(actual.values[i * 16 + 8 + c]).toBeCloseTo(
+                expected.values[i * 16 + 4 + c],
+                5
+              );
+              expect(actual.values[i * 16 + 12 + c]).toBeCloseTo(
+                expected.values[i * 16 + 12 + c],
+                5
+              );
+            }
+            expect(actual.traversals[i] - expected.traversals[i]).toBe(
+              expected.traversals[i]
+            );
+          }
+          // Cached endpoint, miss and single-sided backface publish only root;
+          // the known exact root bypasses its primary visibility query.
+          for (const i of [0, 2, 3]) expect(actual.values[i * 16 + 11]).toBe(1);
+          expect(actual.values[4 * 16 + 11]).toBe(2);
+          expect(errors).toEqual([]);
+        } finally {
+          direct.dispose();
+        }
+        return;
+      }
       const settings = {
         ...testSettings,
         skybox: SkyboxType.None,

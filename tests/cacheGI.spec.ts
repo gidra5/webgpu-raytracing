@@ -72,9 +72,15 @@ it.each([
     back.faces.forEach((f) => (f.materialIdx = 1));
     const renderer = await createRenderer(canvas, state);
     const errors: string[] = [];
-    renderer.debugGPU!.device.addEventListener('uncapturederror', (e) =>
-      errors.push(e.error.message)
-    );
+    let phase = 'scene load';
+    renderer.debugGPU!.device.addEventListener('uncapturederror', (e) => {
+      if (!errors.length)
+        console.error(
+          'First GI validation error during ' + phase,
+          e.error.message
+        );
+      errors.push(phase + ': ' + e.error.message);
+    });
     try {
       await renderer.loadScene({
         name: 'GI on both sides of the camera',
@@ -93,9 +99,10 @@ it.each([
         ],
       });
       for (let i = 0; i < 8; i++) {
+        phase = 'frame ' + i;
         await renderer.renderFrame(i);
-        expect(state.runtime.error).toBe('');
         expect(errors).toEqual([]);
+        expect(state.runtime.error).toBe('');
       }
       const poolResource = renderer.memoryReport.resources.find(
         (r) => r.label === 'Stable cache point pool'
@@ -138,15 +145,17 @@ it.each([
       );
       state.setSettings({ gi: { paused: true }, pixelRenderProbability: 0 });
       const frozen = await renderer.inspectSamples(4, 4);
+      phase = 'paused frame 10';
       await renderer.renderFrame(10);
       expect(
         (await renderer.inspectSamples(4, 4)).samples.map((s) => s.gi?.updates)
       ).toEqual(frozen.samples.map((s) => s.gi?.updates));
       state.setRuntime('orientation', quat.fromValues(0, 1, 0, 0));
       state.cameraMoved();
+      phase = 'paused camera movement frame 11';
       await renderer.renderFrame(11);
-      expect(state.runtime.error).toBe('');
       expect(errors).toEqual([]);
+      expect(state.runtime.error).toBe('');
       const after = await renderer.inspectSecondary();
       const prior = new Map<string, number | undefined>(
         samples.map(

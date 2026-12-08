@@ -1,8 +1,13 @@
-import { stableCacheGIAddress, stableCacheGISeeds } from './cacheGIStable';
-import { giPriorWGSL } from './giPrior';
+import {
+  stableCacheGIAddress,
+  stableCacheGISeeds,
+  stableCacheGIUpdate,
+} from './cacheGIStable';
+import { giPriorShader } from './giPrior';
+import { cacheGIPublishLookup } from './cacheGIPublishLookup';
 import { cacheGIAddress, cacheGIWorkset } from './cacheGIAddress';
 import type { RendererSettings } from '../store';
-import { SampleRetention } from '../store';
+import { SampleRetention, usesSixViewRescue } from '../store';
 import { SamplingPass } from '../sampling/types';
 import { raySchedulerActive } from '../rays/settings';
 import math, { giAtomicWGSL } from './giMath';
@@ -15,8 +20,13 @@ export type CacheGILayout = {
   queueSlots: number;
 };
 /** Progressive diffuse BRDF gathering over retained points in every cache view. */
-export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
+export function cacheGIShader(
+  s: RendererSettings,
+  r: CacheGILayout,
+  freshCreators = false
+) {
   const stable = raySchedulerActive(s);
+  const native = usesSixViewRescue(s);
   return /*wgsl*/ `
   ${math}
   ${giSurfaceModule(s)}
@@ -25,6 +35,7 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
   var<private> giDiscardCandidates:bool;
   fn sampleHash(word:u32)->u32{var x=word;x=(x^(x>>16u))*2246822519u;x=(x^(x>>13u))*3266489917u;return x^(x>>16u);}
   fn giSamePoint(a:HistorySample,b:HistorySample)->bool{return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position);}
+  fn giSampleValid(sample:HistorySample)->bool{return sample.birth!=0u&&sample.objectIdx!=MISS_OBJECT&&all(abs(sample.contribution)<vec3f(3.402823e38))&&sample.gi.lastUpdate!=0u;}
   fn giPointHash(s:HistorySample)->u32{
     let p=select(bitcast<vec3u>(s.position),vec3u(0),s.position==vec3f(0));
     return (sampleHash(p.x^sampleHash(p.y)^sampleHash(p.z)^sampleHash(s.objectIdx)^sampleHash(s.faceIdx)^s.frontFace)|1u);
@@ -96,7 +107,8 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
     sample.giError=1.;sample.gi=GIState(0u,${s.gi.bouncesDepth === 1 ? '0u' : 'frame.counter+1u'},0u,s0.gi.flags|GI_SECONDARY);
     rescueWriteFresh(${r.primaryFresh}u+index,sample);
   }
-  ${giPriorWGSL}
+  ${giPriorShader(stable, native)}
+  ${stable ? cacheGIPublishLookup(r.recordWords, native) : ''}
   @compute @workgroup_size(64) fn cacheGISeedPriors(@builtin(global_invocation_id) id:vec3u){
     giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot||giParameters.warmStart==0u||giParameters.paused!=0u||frame.retainedOnly!=0u{return;}
     let sample=giLoad(slot);if sample.birth!=frame.counter+1u||sample.gi.updates!=0u||!giSlotRenders(slot){return;}
@@ -118,20 +130,34 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
     if !cacheInDomain(point){return GILookup(CACHE_NONE,1u);}
     point.frontFace=u32(dot(worldNormalForGeometry(Geometry(point.position,1,hit.faceIdx,hit.objectIdx)),ray.dir)<0.);
     var best=CACHE_NONE;var separation=3.402823e38;var reason=2u;
+    ${native ? 'let camera=rescueLocal(point.position);' : ''}
     // Keep this loop uniform-driven. Specializing/unrolling all thirty planes
     // inside each traced bounce causes excessive native shader compilation.
     for(var plane=0u;plane<rescueConfig.pad.w;plane++){
-      let q=cacheCoordinates(point,plane,false);if !(q.z>0.)||!all(abs(q)<vec3f(3.402823e38)){continue;}
+      ${
+        native
+          ? `let config=cachePlaneConfig(plane,false);let local=cacheViewPoint(camera,cachePlaneKinds[plane].x);let tolerance=cachePlaneDistanceTolerance(local,config);
+      if cachePlaneDistanceLowerBound(local,plane,config)>separation+tolerance{continue;}
+      let q=cacheCoordinatesLocal(local,plane,config);`
+          : 'let q=cacheCoordinates(point,plane,false);'
+      }if !(q.z>0.)||!all(abs(q)<vec3f(3.402823e38)){continue;}
       let size=cacheGIPlaneSize(plane);let mid=vec2i(floor(q.xy));
       for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
         let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
         for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
-          let cell=cacheCell(plane,vec2u(xy),depth);let base=cacheBase(cell);
-          for(var k=0u;k<cacheCount(cell);k++){
-            let slot=base+k;if !giValid(slot){continue;}let sample=giLoad(slot);
+          let cell=cacheCell(plane,vec2u(xy),depth);let count=cacheCount(cell);if count==0u{continue;}
+          ${native ? 'if cacheCellDepthDistanceLowerBound(local,cacheKind(plane),cacheDepthInterval(cell))>separation+tolerance{continue;}' : ''}
+          ${stable ? 'let range=cacheCurrentCellPoints(cell);' : 'let base=cacheBase(cell);'}
+          for(var k=0u;k<count;k++){
+            ${
+              stable
+                ? `let candidate=giProbeHandle(cacheCurrentCellPoint(range,k),point,separation,false,0xffffffffu,0u,0xffffffffu);
+            if candidate.reason==3u{reason=3u;}if candidate.slot!=CACHE_NONE&&candidate.metric<separation{separation=candidate.metric;best=candidate.slot;}`
+                : `let slot=base+k;if !giValid(slot){continue;}let sample=giLoad(slot);
             if sample.objectIdx!=point.objectIdx||sample.faceIdx!=point.faceIdx{continue;}
             if sample.frontFace!=point.frontFace{reason=3u;continue;}
-            let d=distance(sample.position,point.position);if d<separation{separation=d;best=currentNodeSlot(slot);}
+            let d=distance(sample.position,point.position);if d<separation{separation=d;best=currentNodeSlot(slot);}`
+            }
           }
         }
       }}
@@ -173,7 +199,7 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
   // node, rather than repeatedly presenting a direct-only seed in shadow.
   @compute @workgroup_size(64) fn cacheGIShadeUnretained(@builtin(global_invocation_id) id:vec3u){
     let i=rescueInvocation(id);if i>=${r.primaryFresh}u{return;}let source=CACHE_SOURCE_COUNT+i;
-    if atomicLoad(&rescueInput.transient[rescueOwnerIndex(cacheMetadata(source,false))])==1u{return;}var sample=rescueFresh(i);
+    if cacheOwnerState(cacheMetadata(source,false))==1u{return;}var sample=rescueFresh(i);
     if !rescueValid(sample)||sample.birth!=frame.counter+1u{return;}
     let destination=rescueValue(4u+cacheMetadata(source,false));
     if destination==CACHE_NONE||atomicLoad(&rescueInput.transient[rescueOfferIndex(destination)])!=0u{return;}
@@ -193,11 +219,11 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
   @compute @workgroup_size(64) fn cacheGICountCandidates(@builtin(global_invocation_id) id:vec3u){
     let i=rescueInvocation(id);if i>=min(${r.queueSlots}u,atomicLoad(&cacheGI.queueCount)){return;}
     let source=CACHE_SOURCE_COUNT+${r.primaryFresh}u+i;if cacheBirth(source,true)==0u{return;}
-    if atomicLoad(&rescueInput.transient[rescueOwnerIndex(cacheMetadata(source,false))])==1u{}else{}
+    if cacheOwnerState(cacheMetadata(source,false))==1u{}else{}
   }
   ${
     stable
-      ? stableCacheGISeeds
+      ? stableCacheGISeeds(r.recordWords, freshCreators)
       : `  @compute @workgroup_size(64) fn cacheGIResolve(@builtin(global_invocation_id) id:vec3u){let slot=giWorkSlot(id);if slot==CACHE_NONE{return;}var sample=giRaw(slot);atomicStore(&cacheGI.values[giOwnerWord(giPhysical(slot))],giFind(sample)+1u);${raySchedulerActive(s) ? '' : 'if giPrimary(sample)&&sample.gi.lastUpdate==0u{sample.gi.lastUpdate=frame.counter+1u;}'}giStore(slot,sample);}
   // Complete estimates of a new exact point are pooled before it becomes a
   // readable node. updates temporarily counts those estimates, then becomes
@@ -239,11 +265,16 @@ export function cacheGIShader(s: RendererSettings, r: CacheGILayout) {
     }else{}
 
   }
+  ${
+    stable
+      ? stableCacheGIUpdate(r.recordWords)
+      : `
   @compute @workgroup_size(64) fn cacheGIUpdate(@builtin(global_invocation_id) id:vec3u){
-    giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot{return;}let at=giPhysical(slot);let count=atomicLoad(&cacheGI.values[giAccumWord(at,3)]);var sample=giLoad(slot);${stable ? 'if sample.gi.lastUpdate==0u{return;}' : ''}
-    if count>0u&&atomicLoad(&cacheGI.values[giAccumWord(at,7)])==0u{let delta=vec3f(bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,0)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,1)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,2)])))/f32(count);let value=sample.contribution+delta;if all(abs(value)<vec3f(3.402823e38)){let alpha=giAlpha(sample.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent);let residual=delta/max(alpha,1e-8);let error=giResidualError(sample.contribution,residual);sample.giError=mix(sample.giError,error,giParameters.errorRate);sample.contribution=value;sample.gi.updates++;sample.gi.lastUpdate=frame.counter+1u;}else{}}
-
-    if any(sample.contribution<vec3f(-1e-6)){}giStore(slot,sample);
+    giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot{return;}let at=giPhysical(slot);let count=atomicLoad(&cacheGI.values[giAccumWord(at,3)]);
+    if count==0u||atomicLoad(&cacheGI.values[giAccumWord(at,7)])!=0u{return;}var sample=giLoad(slot);
+    let delta=vec3f(bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,0)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,1)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(at,2)])))/f32(count);let value=sample.contribution+delta;if !all(abs(value)<vec3f(3.402823e38)){return;}
+    let alpha=giAlpha(sample.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent);let residual=delta/max(alpha,1e-8);let error=giResidualError(sample.contribution,residual);sample.giError=mix(sample.giError,error,giParameters.errorRate);sample.contribution=value;sample.gi.updates++;sample.gi.lastUpdate=frame.counter+1u;giStore(slot,sample);
+  }`
   }
   ${
     stable

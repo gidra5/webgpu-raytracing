@@ -214,7 +214,7 @@ export function gatherSparseSamples(
         shader: (x) => /*wgsl*/ `
       struct Words{values:array<u32>}
       ${x.bindVarBuffer('read-only-storage', 'source:Words', source)}
-      ${pool ? `struct Pool{header:vec4u,values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'pointPool:Pool', pool)}` : ''}
+      ${pool ? `struct Pool{header:vec4u,values:array<u32>} ${x.bindVarBuffer('read-only-storage', 'pointPool:Pool', pool)}` : ''}
       ${x.bindVarBuffer('storage', 'output:array<u32>', output)}
       ${x.bindVarBuffer('uniform', 'query:vec4u', parameters)}
       ${sparseHistoryWGSL('inspection', layout, 'source', 'source', false)}
@@ -351,7 +351,7 @@ export function sparseHistoryWGSL(
       const isSplit = split[which === 'Current' ? 0 : 1];
       const load = (at: string) => read(source, at, atomic, isSplit);
       const payloadRead = layout.shared
-        ? `atomicLoad(&pointPool.values[at+word])`
+        ? `pointPool.values[at+word]`
         : isSplit
           ? `${source}.values[at-${layout.lookup}u+word]`
           : atomic
@@ -416,9 +416,8 @@ export function sparseHistoryWGSL(
   fn ${name}SetReference(slot:u32,point:u32){
     let record=${name}EnsureCell(slot/${layout.capacity}u);if record==0xffffffffu{return;}
     let index=${layout.payload}u+record*${layout.capacity}u+slot%${layout.capacity}u;
-    ${layout.shared ? `let old=${split[0] ? `${current}.values[index-${layout.lookup}u]` : `atomicLoad(&${current}.values[index])`};` : ''}
     ${split[0] ? `${current}.values[index-${layout.lookup}u]=point;` : `atomicStore(&${current}.values[index],point);`}
-    ${layout.shared ? `if point!=0u{pointPoolMark(point-1u);if old==0u{atomicAdd(&${metadata}[14],1u);}}` : ''}
+    ${layout.shared ? 'if point!=0u{pointPoolMark(point-1u);}' : ''}
   }
   fn ${name}Ensure(slot:u32)->u32 {
     let record=${name}EnsureCell(slot/${layout.capacity}u);if record==0xffffffffu{return record;}
@@ -433,7 +432,7 @@ export function sparseHistoryWGSL(
     ${layout.shared ? `if words[8]==0u{${name}SetReference(slot,0u);return;}let allocated=pointPoolAllocate();if allocated==0xffffffffu{atomicAdd(&${metadata}[1],1u);return;}${name}SetReference(slot,allocated+1u);let at=allocated*${layout.recordWords}u;` : `var at=${name}CurrentAddress(slot);`}
     ${layout.shared ? '' : `if at==0xffffffffu {if words[8]==0u{return;}at=${name}Ensure(slot);}`}
     if at==0xffffffffu{return;}
-    for(var k=0u;k<${layout.recordWords}u;k++){${layout.shared ? `atomicStore(&pointPool.values[at+k],words[k]);` : split[0] ? `${current}.values[at-${layout.lookup}u+k]=words[k];` : `atomicStore(&${current}.values[at+k],words[k]);`}}
+    for(var k=0u;k<${layout.recordWords}u;k++){${layout.shared ? `pointPool.values[at+k]=words[k];` : split[0] ? `${current}.values[at-${layout.lookup}u+k]=words[k];` : `atomicStore(&${current}.values[at+k],words[k]);`}}
   }
   `
       : ''
@@ -466,6 +465,7 @@ export function createSparseHistory(
     ensure(samples: number): Promise<void>;
     repack(samples: number): Promise<void>;
     observe(index: number, status: Uint32Array, serial: number): void;
+    /** Local payload allocation, not references into a shared point pool. */
     observations: { samples: number; cells: number; serial: number }[];
     begin(encoder: GPUCommandEncoder, index: number, reset: boolean): void;
     encodeStatus(encoder: GPUCommandEncoder, index: number): void;
@@ -589,6 +589,8 @@ export function createSparseHistory(
       const header = new Uint32Array(layout.directory);
       header[12] = layout.shared ? 2 : 0;
       header[13] = layout.recordWords;
+      // Word 14 counts local payload allocations. Shared index tables leave
+      // it zero; the stable point pool owns their allocation accounting.
       header[15] = sampleReserve;
       header.set(
         [
@@ -729,7 +731,11 @@ export function createSparseHistory(
       observations,
       observe(index, status, serial) {
         if (serial < observations[index].serial) return;
-        observations[index] = { cells: status[0], samples: status[4], serial };
+        observations[index] = {
+          cells: status[0],
+          samples: layout.shared ? 0 : status[4],
+          serial,
+        };
       },
       get reservation() {
         return Math.max(...capacities);

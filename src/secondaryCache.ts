@@ -7,6 +7,7 @@ import {
 } from './rays/settings';
 import { ratioVisibilityActive } from './visibilityCache';
 import { cacheGIShader } from './shaders/cacheGI';
+import { cachePresentationLayout } from './shaders/cachePresentation';
 import { type SparseHistoryLayout } from './sparseHistory';
 import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import type { GPUContext, PipelineBuilder } from './gpu';
@@ -144,7 +145,8 @@ export function validateSecondaryAllocation(
 type Dispatch = (
   entry: string,
   encoder: GPUCommandEncoder,
-  groups: number | { buffer: GPUBuffer; offset: number }
+  groups: number | { buffer: GPUBuffer; offset: number },
+  label?: string
 ) => void;
 
 /** Four auxiliary stores supplement ordinary viewport history. Only geometry is
@@ -301,6 +303,12 @@ export function createSecondaryCache(
     // tracing that column holds display counts, then the displayed source IDs
     // consumed by reconstruction; storage-cell geometry is not display geometry.
     const scheduled = raySchedulerActive(state.store);
+    const presentation =
+      scheduled &&
+      primaryStorage!().layout.shared &&
+      !(inlineVisibility && !usesLegacyGI(state.store))
+        ? cachePresentationLayout(width * height * layers)
+        : undefined;
     const primaryFresh = scheduled
       ? rayCapacity()
       : width * height * layers * state.store.gi.samplesPerBounce;
@@ -356,6 +364,13 @@ export function createSecondaryCache(
           GPUBufferUsage.COPY_DST |
           GPUBufferUsage.COPY_SRC
       );
+      const presentationScratch = presentation
+        ? buffer(
+            presentation.words,
+            'Classified presentation prefix sums',
+            GPUBufferUsage.STORAGE
+          )
+        : undefined;
       device.queue.writeBuffer(
         input,
         0,
@@ -410,6 +425,8 @@ export function createSecondaryCache(
         nativeLayout,
         grids,
         input,
+        presentation,
+        presentationScratch,
         parameters,
         previousParameters,
         parametersData,
@@ -437,6 +454,7 @@ export function createSecondaryCache(
         freshWord,
         intervalWord,
         intervalBase,
+        transientWord,
         ownerWord,
         inverseWord,
         countWord,
@@ -736,7 +754,14 @@ export function createSecondaryCache(
           encoder,
           Math.ceil(r.freshSlots / 64)
         );
-        dispatch('rescueGatherOffers', encoder, Math.ceil(r.countCells / 64));
+        dispatch(
+          r.primaryLayout.shared
+            ? 'rescueGatherFreshOffers'
+            : 'rescueGatherOffers',
+          encoder,
+          Math.ceil(r.countCells / 64),
+          'Fresh sample admission'
+        );
       }
     }
   };
@@ -776,8 +801,8 @@ export function createSecondaryCache(
       const r = resources(),
         gi = giResources();
       if (!r || !gi) return;
-      encoder.clearBuffer(gi.buffer, gi.valuesOffset);
       if (!pointPool?.()) {
+        encoder.clearBuffer(gi.buffer, gi.valuesOffset);
         dispatch('cacheGIIndex', encoder, Math.ceil(r.countCells / 64));
         dispatch('cacheGIResolve', encoder, Math.ceil(gi.physicalSlots / 64));
       }
@@ -785,6 +810,10 @@ export function createSecondaryCache(
     rayBeginBatch(encoder: GPUCommandEncoder) {
       const r = resources();
       if (!r) return;
+      // Clear immediately before the next writers, once per batch. Frames with
+      // no jobs do not touch the correction workset.
+      const gi = giResources();
+      if (gi && pointPool?.()) encoder.clearBuffer(gi.buffer, gi.valuesOffset);
       encoder.clearBuffer(
         r.input,
         r.freshWord * 4,
@@ -797,7 +826,10 @@ export function createSecondaryCache(
       );
     },
     rayCommitBatch(encoder: GPUCommandEncoder, dispatch: Dispatch) {
-      const gi = giResources();
+      const r = resources(),
+        gi = giResources(),
+        freshCreators =
+          !!r?.primaryLayout.shared && !r.independentOwners && !r.backwardOnly;
       if (gi) {
         for (const entry of pointPool?.()
           ? ['cacheGIUpdate']
@@ -823,13 +855,21 @@ export function createSecondaryCache(
               'cacheGIFinishSeeds',
               'cacheGICommit',
             ])
-          dispatch(entry, encoder, Math.ceil(gi.physicalSlots / 64));
-        encoder.clearBuffer(
-          gi.buffer,
-          gi.valuesOffset +
-            (pointPool?.() ? 0 : (gi.physicalSlots * 4 + 1) * 4),
-          gi.physicalSlots * (pointPool?.() ? 5 : 8) * 4
-        );
+          dispatch(
+            entry,
+            encoder,
+            Math.ceil(
+              (entry === 'cacheGIFinishSeeds' && freshCreators
+                ? r!.freshSlots
+                : gi.physicalSlots) / 64
+            )
+          );
+        if (!pointPool?.())
+          encoder.clearBuffer(
+            gi.buffer,
+            gi.valuesOffset + (gi.physicalSlots * 4 + 1) * 4,
+            gi.physicalSlots * 8 * 4
+          );
       }
     },
     rayClassify(encoder: GPUCommandEncoder, dispatch: Dispatch) {
@@ -851,11 +891,7 @@ export function createSecondaryCache(
           r.offerWord * 4,
           r.width * r.height * r.layers * 4
         );
-      dispatch(
-        'rescueClassifyCoverage',
-        encoder,
-        Math.ceil((r.primarySlots + r.slots) / 64)
-      );
+      dispatch('rescueClassifyCoverage', encoder, Math.ceil(r.countCells / 64));
     },
     snapshot,
     presentationGeometry(
@@ -892,6 +928,10 @@ export function createSecondaryCache(
       const r = resources();
       if (!r) return '';
       const gi = giResources();
+      // Unique source writers communicate through pass boundaries. Preserve the
+      // byte layout while retaining atomics for contested offers and debug paths.
+      const plainMetadata =
+        r.primaryLayout.shared && !r.independentOwners && !r.backwardOnly;
       return /*wgsl*/ `
         struct RescueWords{values:array<u32>}
         struct RescueAtomicWords{values:array<atomic<u32>>}
@@ -901,25 +941,40 @@ export function createSecondaryCache(
         ${x.bindVarBuffer('storage', 'rescueCurrent:RescuePayload', r.histories[1 - bank()])}
         ${sparseHistoryWGSL('auxSparse', r.sparseLayout, 'rescueCurrent', 'rescuePrevious', true, false, [true, false])}
         struct CacheAnchor{point:vec4u,normal:vec4f}
-        struct RescueInput{metadata:vec4u,inverse:array<atomic<u32>,${r.inverseSlots}>,cellCounts:array<u32,${r.countCells * 2}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.countCells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * r.recordWords}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,16>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>,` : ''}transient:array<atomic<u32>>}
+        struct RescueInput{metadata:vec4u,inverse:array<atomic<u32>,${r.inverseSlots}>,cellCounts:array<u32,${r.countCells * 2}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.countCells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * r.recordWords}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,16>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>,` : ''}${plainMetadata ? `transientControl:array<u32,4>,destinations:array<u32,${r.metadataSlots}>,ownerStates:array<u32,${r.metadataSlots}>,` : ''}transient:array<atomic<u32>>}
 
         ${x.bindVarBuffer('storage', 'rescueInput:RescueInput', r.input)}
+        ${r.presentationScratch ? x.bindVarBuffer('storage', 'presentationScratch:array<u32>', r.presentationScratch) : ''}
         fn rescueOwnerIndex(i:u32)->u32{return 4u+rescueInput.metadata.z+i;}
-        fn rescueOfferIndex(i:u32)->u32{return 4u+rescueInput.metadata.z*2u+i;}
+        ${
+          plainMetadata
+            ? `fn rescueOfferIndex(i:u32)->u32{return i;}
+        fn rescueValue(i:u32)->u32{return rescueInput.destinations[i-4u];}
+        fn rescueSetValue(i:u32,value:u32){rescueInput.destinations[i-4u]=value;}
+        fn cacheOwnerPacked(metadata:u32)->u32{return rescueInput.ownerStates[metadata];}
+        fn cacheSetOwnerPacked(metadata:u32,value:u32){rescueInput.ownerStates[metadata]=value;}
+        fn cacheSetFreshExactMiss(metadata:u32){rescueInput.ownerStates[metadata]|=CACHE_FRESH_EXACT_MISS;}
+        fn cacheConsumeFreshExactMiss(metadata:u32)->bool{let checked=rescueInput.ownerStates[metadata];rescueInput.ownerStates[metadata]=checked&~CACHE_FRESH_EXACT_MISS;return (checked&CACHE_FRESH_EXACT_MISS)!=0u;}`
+            : `fn rescueOfferIndex(i:u32)->u32{return 4u+rescueInput.metadata.z*2u+i;}
         fn rescueValue(i:u32)->u32{return atomicLoad(&rescueInput.transient[i]);}
         fn rescueSetValue(i:u32,value:u32){atomicStore(&rescueInput.transient[i],value);}
+        fn cacheOwnerPacked(metadata:u32)->u32{return atomicLoad(&rescueInput.transient[rescueOwnerIndex(metadata)]);}
+        fn cacheSetOwnerPacked(metadata:u32,value:u32){atomicStore(&rescueInput.transient[rescueOwnerIndex(metadata)],value);}
+        fn cacheSetFreshExactMiss(metadata:u32){atomicOr(&rescueInput.transient[rescueOwnerIndex(metadata)],CACHE_FRESH_EXACT_MISS);}
+        fn cacheConsumeFreshExactMiss(metadata:u32)->bool{return (atomicAnd(&rescueInput.transient[rescueOwnerIndex(metadata)],~CACHE_FRESH_EXACT_MISS)&CACHE_FRESH_EXACT_MISS)!=0u;}`
+        }
 
         ${x.bindVarBuffer('uniform', 'rescueConfig:RescueConfig', r.parameters)}
         ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
-        ${secondaryShader(state.store, r, device.limits.maxComputeWorkgroupsPerDimension, presentationOnly)}
-        ${gi ? `struct CacheGIWork{${pointPool?.() ? '' : `queueCount:atomic<u32>,queuePadding:array<u32,3>,payloads:vec4u,dimensions:vec4u,capacities:vec4u,planes:array<vec4u,${r.grids.length}>,`}values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'cacheGI:CacheGIWork', gi.buffer)} ${cacheGIShader(state.store, gi)}` : ''}
+        ${secondaryShader(state.store, r, Math.min(256, device.limits.maxComputeWorkgroupsPerDimension), presentationOnly)}
+        ${gi ? `struct CacheGIWork{${pointPool?.() ? '' : `queueCount:atomic<u32>,queuePadding:array<u32,3>,payloads:vec4u,dimensions:vec4u,capacities:vec4u,planes:array<vec4u,${r.grids.length}>,`}values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'cacheGI:CacheGIWork', gi.buffer)} ${cacheGIShader(state.store, gi, plainMetadata)}` : ''}
       `;
     },
     begin(encoder: GPUCommandEncoder, dispatch: Dispatch, changed: boolean) {
       const r = resources();
       if (!r) return;
       encoder.clearBuffer(r.input, (r.statsWord + 11) * 4, 4);
-      if (giResources()) {
+      if (giResources() && !pointPool?.()) {
         const gi = giResources()!;
         if (!pointPool?.()) encoder.clearBuffer(gi.buffer, 0, 4);
         encoder.clearBuffer(gi.buffer, gi.valuesOffset);
@@ -954,7 +1009,14 @@ export function createSecondaryCache(
       dispatch(
         'rescueInitialize',
         encoder,
-        Math.ceil(Math.max(r.sourceSlots, r.metadataSlots) / 64)
+        Math.ceil(
+          Math.max(
+            r.countCells,
+            r.metadataSlots,
+            r.freshSlots,
+            r.inverseSlots
+          ) / 64
+        )
       );
       dispatch('rescueAllocateCells', encoder, Math.ceil(r.countCells / 64));
       dispatch('rescueCopyStatic', encoder, Math.ceil(r.countCells / 64));
@@ -962,14 +1024,28 @@ export function createSecondaryCache(
         state.store.gBuffer.policy === SampleRetention.KeepFirst &&
         !r.independentOwners &&
         !r.backwardOnly;
+      // Copying unchanged cells above already preserves every retained point.
+      // Retry ownership only after camera, geometry, or cache layout changes.
+      const compactMigration =
+        !!pointPool?.() && !r.independentOwners && !r.backwardOnly;
+      const placementChanged =
+        (changed || r.parametersData[12]) &&
+        (!compactMigration || state.runtime.counter > 1);
+      const migrationGroups = compactMigration
+        ? { buffer: r.input, offset: r.transientWord * 4 }
+        : Math.ceil(r.countCells / 64);
+      if (compactMigration && placementChanged)
+        dispatch('rescuePrepareMigration', encoder, 1);
       for (
         let round = 0;
         round <
-        (changed || r.parametersData[12]
+        (placementChanged
           ? offers
             ? Math.min(16, Math.max(4, r.layers * 2))
             : 3
-          : 1);
+          : pointPool?.() && !r.independentOwners && !r.backwardOnly
+            ? 0
+            : 1);
         round++
       ) {
         if (offers && round === 0)
@@ -982,23 +1058,14 @@ export function createSecondaryCache(
             encoder,
             Math.ceil((r.width * r.height * r.layers + r.cells) / 64)
           );
-        else
-          dispatch(
-            'rescueSelectOwners',
-            encoder,
-            Math.ceil(r.sourceSlots / 64)
-          );
+        else dispatch('rescueSelectOwners', encoder, migrationGroups);
         if (offers) {
           dispatch(
             'rescueAllocateOffers',
             encoder,
             Math.ceil(r.countCells / 64)
           );
-          dispatch(
-            'rescueScatterOffers',
-            encoder,
-            Math.ceil(r.sourceSlots / 64)
-          );
+          dispatch('rescueScatterOffers', encoder, migrationGroups);
         }
         dispatch(
           offers ? 'rescueGatherOffers' : 'rescueGatherCells',
@@ -1015,6 +1082,10 @@ export function createSecondaryCache(
         !r.independentOwners &&
         !r.backwardOnly;
       return [
+        ...(pointPool?.() && !r.independentOwners && !r.backwardOnly
+          ? ['rescuePrepareMigration']
+          : []),
+
         'rescueInitialize',
         'rescueAllocateOffers',
         'rescueScatterOffers',
@@ -1061,11 +1132,24 @@ export function createSecondaryCache(
                 ]
             : []),
         'rescueGatherOffers',
+        ...(r.primaryLayout.shared ? ['rescueGatherFreshOffers'] : []),
         ...(raySchedulerActive(state.store)
           ? ['rescueClassifyCoverage']
           : ['rescueClassifyPresentation']),
         ...(usesLegacyGI(state.store) ? ['rescueClassifyFresh'] : []),
         'rescueCompose',
+        ...(resources()?.presentation
+          ? [
+              ...resources()!.presentation!.levels.map(
+                (_, i) => `rescuePresentationScan${i}`
+              ),
+              ...resources()!
+                .presentation!.levels.slice(0, -1)
+                .map((_, i) => `rescuePresentationOffset${i}`),
+              'rescuePresentationScatter',
+              'rescueComposeClassified',
+            ]
+          : []),
       ];
     },
     end(encoder: GPUCommandEncoder, dispatch: Dispatch, scheduled = false) {
@@ -1168,7 +1252,36 @@ export function createSecondaryCache(
           encoder,
           Math.ceil(r.primaryFresh / 64)
         );
-      dispatch('rescueCompose', encoder, Math.ceil((r.width * r.height) / 64));
+      if (scheduled && r.presentation) {
+        r.presentation.levels.forEach((level, i) =>
+          dispatch(
+            `rescuePresentationScan${i}`,
+            encoder,
+            Math.ceil(level.count / 256)
+          )
+        );
+        for (let i = r.presentation.levels.length - 2; i >= 0; i--)
+          dispatch(
+            `rescuePresentationOffset${i}`,
+            encoder,
+            Math.ceil(r.presentation.levels[i].count / 64)
+          );
+        dispatch(
+          'rescuePresentationScatter',
+          encoder,
+          Math.ceil(r.countCells / 64)
+        );
+        dispatch(
+          'rescueComposeClassified',
+          encoder,
+          Math.ceil((r.width * r.height) / 64)
+        );
+      } else
+        dispatch(
+          'rescueCompose',
+          encoder,
+          Math.ceil((r.width * r.height) / 64)
+        );
     },
     finish() {
       if (resources()) {

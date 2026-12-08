@@ -1,5 +1,23 @@
 import { viewBasisWGSL, type RescueViewLayout } from '../cacheViews';
 
+/** Distance to a depth slab bounds distance to every point the cell can own. */
+export const cacheCellDepthBoundsWGSL = /*wgsl*/ `
+  fn cacheCellDepthDistanceLowerBound(local:vec3f,kind:u32,range:vec3f)->f32{
+    if !(range.z>0.)||range.x>range.y||!all(abs(range.xy)<vec2f(3.402823e38))||!all(abs(local)<vec3f(3.402823e38)){return 0.;}
+    var bound=0.;
+    if kind==0u{bound=max(0.,max(range.x-local.z,local.z-range.y));}
+    else if kind<=4u{
+      let axis=select(local.x,local.y,kind<3u)*select(-1.,1.,kind%2u==1u);
+      // Normalize before multiplying by coordinates, so grazing slopes do not
+      // overflow lo*lo or hi*hi. Each component is one outward half-space.
+      let inverse=vec2f(1)/max(vec2f(1),abs(range.xy));let slope=range.xy*inverse;
+      let violations=(slope*local.z-axis*inverse)*vec2f(1,-1)/sqrt(inverse*inverse+slope*slope);
+      bound=max(0.,max(violations.x,violations.y));
+    }
+    return select(0.,bound,abs(bound)<3.402823e38);
+  }
+`;
+
 /** View descriptors specialize the same cell/gather pipeline. Only projection
  * and geometry addressing differ; admission, quotas and lighting stay shared. */
 export function cacheViewProjection(
@@ -13,6 +31,7 @@ export function cacheViewProjection(
   const primaryAux = p.some((g) => g.view === 0);
   return /*wgsl*/ `
   ${viewBasisWGSL}
+  ${cacheCellDepthBoundsWGSL}
   const CACHE_VIEW_PLANES=${p.length + 1}u;
   const cachePlaneKinds=array<vec2u,${p.length + 1}>(vec2u(0),${p.map((g) => `vec2u(${g.view}u,${g.kind}u)`).join(',')});
   const cachePlaneGrids=array<vec4u,${p.length}>(${p.map((g) => `vec4u(${g.first}u,${g.width}u,${g.height}u,${g.layers}u)`).join(',')});
@@ -30,14 +49,37 @@ export function cacheViewProjection(
   fn cacheLocal(p:vec3f,plane:u32,previous:bool)->vec3f{var inverse=viewInvMatrix;if previous{inverse=previousViewInvMatrix;}let q=(inverse*vec4f(p,1)).xyz;return cacheViewPoint(vec3f(q.xy,-q.z),cachePlaneKinds[plane].x);}
   fn cacheLocalNormal(n:vec3f,plane:u32)->vec3f{let q=(viewInvMatrix*vec4f(n,0)).xyz;return cacheViewPoint(vec3f(q.xy,-q.z),cachePlaneKinds[plane].x);}
   fn cacheWorld(p:vec3f,plane:u32)->vec3f{let q=cacheFromView(p,cachePlaneKinds[plane].x);return (viewMatrix*vec4f(q.xy,-q.z,1)).xyz;}
-  fn cacheCoordinates(sample:HistorySample,plane:u32,previous:bool)->vec3f{
-    let c=cachePlaneConfig(plane,previous);let q=cacheLocal(sample.position,plane,previous);let z=q.z;
+  // Owner selection already knows the point's camera-local position. Keep that
+  // transform and the logarithmic projection outside its candidate-cell loop.
+  fn cacheSampleView(sample:HistorySample)->u32{return cacheViewOwner(rescueLocal(sample.position),rescueConfig.bounds.xy);}
+  fn cachePlaneAcceptsView(plane:u32,view:u32)->bool{return cachePlaneKinds[plane].x==view;}
+  fn cachePlaneAcceptsLocal(plane:u32,local:vec3f,c:RescueConfig)->bool{
+    if any(abs(local.xy/local.z)>c.bounds.xy){return false;}
+    let kind=cacheKind(plane);if kind>0u{let positive=select(local.x>=0.,local.y>=0.,kind<3u);if positive!=(kind%2u==1u){return false;}}
+    return true;
+  }
+  // Each normalized half-space violation bounds distance to every point that
+  // this plane can store. Taking their maximum stays conservative at seams;
+  // unlike an owner-view test, it still permits nearby points across a seam.
+  fn cachePlaneDistanceLowerBound(local:vec3f,plane:u32,c:RescueConfig)->f32{
+    var bound=max(0.,max(c.bounds.z-local.z,local.z-c.bounds.w));
+    let side=(abs(local.xy)-c.bounds.xy*local.z)/sqrt(vec2f(1)+c.bounds.xy*c.bounds.xy);
+    bound=max(bound,max(side.x,side.y));
+    let kind=cacheKind(plane);if kind>0u{let half=select(local.x,local.y,kind<3u);bound=max(bound,select(half,-half,kind%2u==1u));}
+    return bound;
+  }
+  fn cachePlaneDistanceTolerance(local:vec3f,c:RescueConfig)->f32{
+    return 2e-6*max(1.,max(max(max(abs(local.x),abs(local.y)),abs(local.z)),max(abs(c.bounds.z),abs(c.bounds.w))));
+  }
+  fn cacheCoordinatesLocal(q:vec3f,plane:u32,c:RescueConfig)->vec3f{
+    let z=q.z;
     if !(z>=c.bounds.z&&z<=c.bounds.w){return vec3f(-1);}
     let kind=cacheKind(plane);if kind==0u{return vec3f((q.xy/(z*c.bounds.xy)*.5+.5)*vec2f(c.dims.xy),z);}
     let w=log((c.map.x+z)/(c.map.x+c.bounds.z))/c.map.y;
     let horizontal=select(q.y/c.bounds.y,q.x/c.bounds.x,kind<3u)/z;
     return vec3f((horizontal*.5+.5)*f32(select(c.dims.y,c.dims.x,kind<3u)),w*f32(c.dims.z),z);
   }
+  fn cacheCoordinates(sample:HistorySample,plane:u32,previous:bool)->vec3f{return cacheCoordinatesLocal(cacheLocal(sample.position,plane,previous),plane,cachePlaneConfig(plane,previous));}
   fn cacheInfo(cell:u32)->vec4u{
     if cell<CACHE_PRIMARY_CELLS{let pixel=cell%(${width * height}u);return vec4u(0u,pixel%${width}u,pixel/${width}u,cell/${width * height}u);}
     let local=cell-CACHE_PRIMARY_CELLS;var low=0u;var high=${p.length}u;
@@ -55,34 +97,40 @@ export function cacheViewProjection(
     let info=cacheInfo(cell);var q=cacheCoordinates(sample,info.x,false);if info.x==0u{q=projectHistorySample(sample);}
     return all(q.xy>=vec2f(info.yz))&&all(q.xy<vec2f(info.yz)+1.);
   }
-  fn cachePackedCell(cell:u32)->vec4u{let info=cacheInfo(cell);let c=cachePlaneConfig(info.x,false);let kind=cacheKind(info.x);var xy=info.yz;if kind>0u{xy.y+=c.dims.y+(kind-1u)*c.dims.z;}return cachePackedView(cachePlaneKinds[info.x].x,vec2i(xy),info.w);}
-  fn cacheIdentity(cell:u32)->vec2u{let info=cacheInfo(cell);if info.x==0u{return textureLoad(primaryIdentityMaps,vec2i(info.yz),i32(info.w),0).xy;}${primaryAux ? `if cachePlaneKinds[info.x].x==0u{return textureLoad(layerIdentityMaps,vec2i(info.yz),i32((cacheKind(info.x)-1u)*${layers}u+info.w),0).xy;}` : ''}return cachePackedCell(cell).yz;}
-  fn cacheGeometry(cell:u32)->vec4f{
-    let info=cacheInfo(cell);if info.x==0u{return textureLoad(primaryGeometryMaps,vec2i(info.yz),i32(info.w),0);}${primaryAux ? `if cachePlaneKinds[info.x].x==0u{return textureLoad(layerGeometryMaps,vec2i(info.yz),i32((cacheKind(info.x)-1u)*${layers}u+info.w),0);}` : ''}
-    let packed=cachePackedCell(cell);if packed.z==MISS_OBJECT{return vec4f(0);}
+  fn cachePackedCellInfo(info:vec4u)->vec4u{let c=cachePlaneConfig(info.x,false);let kind=cacheKind(info.x);var xy=info.yz;if kind>0u{xy.y+=c.dims.y+(kind-1u)*c.dims.z;}return cachePackedView(cachePlaneKinds[info.x].x,vec2i(xy),info.w);}
+  fn cachePackedCell(cell:u32)->vec4u{return cachePackedCellInfo(cacheInfo(cell));}
+  fn cacheIdentityInfo(info:vec4u)->vec2u{if info.x==0u{return textureLoad(primaryIdentityMaps,vec2i(info.yz),i32(info.w),0).xy;}${primaryAux ? `if cachePlaneKinds[info.x].x==0u{return textureLoad(layerIdentityMaps,vec2i(info.yz),i32((cacheKind(info.x)-1u)*${layers}u+info.w),0).xy;}` : ''}return cachePackedCellInfo(info).yz;}
+  fn cacheIdentity(cell:u32)->vec2u{return cacheIdentityInfo(cacheInfo(cell));}
+  fn cacheGeometryInfo(info:vec4u)->vec4f{
+    if info.x==0u{return textureLoad(primaryGeometryMaps,vec2i(info.yz),i32(info.w),0);}${primaryAux ? `if cachePlaneKinds[info.x].x==0u{return textureLoad(layerGeometryMaps,vec2i(info.yz),i32((cacheKind(info.x)-1u)*${layers}u+info.w),0);}` : ''}
+    let packed=cachePackedCellInfo(info);if packed.z==MISS_OBJECT{return vec4f(0);}
     return vec4f(worldNormalForGeometry(Geometry(vec3f(0),1.,packed.y,packed.z)),bitcast<f32>(packed.x));
   }
-  fn cacheEquation(cell:u32)->vec4f{let info=cacheInfo(cell);let g=cacheGeometry(cell);if dot(g.xyz,g.xyz)==0.{return vec4f(0);}let id=cacheIdentity(cell);let n=cacheLocalNormal(g.xyz,info.x);let point=cacheLocal((models[id.y].world*vec4f(faces[id.x].p0,1)).xyz,info.x,false);return vec4f(n,dot(n,point));}
+  fn cacheGeometry(cell:u32)->vec4f{return cacheGeometryInfo(cacheInfo(cell));}
+  fn cacheEquationInfo(info:vec4u,g:vec4f)->vec4f{if dot(g.xyz,g.xyz)==0.{return vec4f(0);}let id=cacheIdentityInfo(info);let n=cacheLocalNormal(g.xyz,info.x);let point=cacheLocal((models[id.y].world*vec4f(faces[id.x].p0,1)).xyz,info.x,false);return vec4f(n,dot(n,point));}
+  fn cacheEquation(cell:u32)->vec4f{let info=cacheInfo(cell);return cacheEquationInfo(info,cacheGeometryInfo(info));}
   fn cacheComputeDepthInterval(cell:u32)->vec3f{
-    let info=cacheInfo(cell);let kind=cacheKind(info.x);let c=cachePlaneConfig(info.x,false);let equation=cacheEquation(cell);if dot(equation.xyz,equation.xyz)==0.{return vec3f(0);}
+    let info=cacheInfo(cell);let kind=cacheKind(info.x);let c=cachePlaneConfig(info.x,false);let equation=cacheEquationInfo(info,cacheGeometryInfo(info));if dot(equation.xyz,equation.xyz)==0.{return vec3f(0);}
     var range=footprintInterval(kind,info.yz,CACHE_FOOTPRINT,equation,c.bounds,c.map.xy,c.dims.xyz);if range.z==0.{return range;}
     let center=footprintPoint(kind,vec2f(info.yz)+.5,equation,c.bounds,c.map.xy,c.dims.xyz);let depth=footprintDepth(kind,center.xyz);let epsilon=max(c.map.z*select(1./center.z,1.,kind==0u),2e-6*max(1.,abs(depth)));range.x-=epsilon;range.y+=epsilon;return range;
   }
   fn cacheDepthInterval(cell:u32)->vec3f{let r=rescueInput.intervals[cell];return vec3f(r,select(0.,1.,r.x<=r.y));}
+  fn cacheContainsCellProjection(cell:u32,xy:vec2u,projected:vec2f,depth:f32)->bool{
+    let delta=projected-(vec2f(xy)+.5);if any(delta<vec2f(-CACHE_FOOTPRINT*.5))||any(delta>=vec2f(CACHE_FOOTPRINT*.5)){return false;}
+    let r=cacheDepthInterval(cell);return r.z!=0.&&depth>=r.x&&depth<r.y;
+  }
   fn cacheContains(sample:HistorySample,cell:u32)->bool{
     if sample.objectIdx==MISS_OBJECT{return false;}let info=cacheInfo(cell);let view=cachePlaneKinds[info.x].x;
-    if cacheViewOwner(rescueLocal(sample.position),rescueConfig.bounds.xy)!=view{return false;}
-    let q=cacheCoordinates(sample,info.x,false);if q.z<=0.||!all(abs(q)<vec3f(3.402823e38)){return false;}
-    let c=cachePlaneConfig(info.x,false);let local=cacheLocal(sample.position,info.x,false);if any(abs(local.xy/local.z)>c.bounds.xy){return false;}
-    let kind=cacheKind(info.x);if kind>0u{let positive=select(local.x>=0.,local.y>=0.,kind<3u);if positive!=(kind%2u==1u){return false;}}
-    let delta=q.xy-(vec2f(info.yz)+.5);if any(delta<vec2f(-CACHE_FOOTPRINT*.5))||any(delta>=vec2f(CACHE_FOOTPRINT*.5)){return false;}
-    let r=cacheDepthInterval(cell);let depth=footprintDepth(kind,local);return r.z!=0.&&depth>=r.x&&depth<r.y;
+    let camera=rescueLocal(sample.position);if cacheViewOwner(camera,rescueConfig.bounds.xy)!=view{return false;}
+    let c=cachePlaneConfig(info.x,false);let local=cacheViewPoint(camera,view);let q=cacheCoordinatesLocal(local,info.x,c);if q.z<=0.||!all(abs(q)<vec3f(3.402823e38)){return false;}
+    if !cachePlaneAcceptsLocal(info.x,local,c){return false;}
+    return cacheContainsCellProjection(cell,info.yz,q.xy,footprintDepth(cacheKind(info.x),local));
   }
   fn cacheAnchorSample(a:CacheAnchor)->HistorySample{var s:HistorySample;s.position=bitcast<vec3f>(a.point.xyz);s.objectIdx=select(MISS_OBJECT,0u,a.point.w==1u);return s;}
   fn cacheAnchorFor(cell:u32)->CacheAnchor{
     let info=cacheInfo(cell);if info.x==0u{let s=primaryRasterSurface(info.yz,info.w);return CacheAnchor(vec4u(bitcast<vec3u>(s.position),select(1u,2u,s.object==MISS_OBJECT)),vec4f(s.normal,0));}
-    let g=cacheGeometry(cell);if dot(g.xyz,g.xyz)==0.{return CacheAnchor(vec4u(0),vec4f(0));}
-    let c=cachePlaneConfig(info.x,false);let point=footprintPoint(cacheKind(info.x),vec2f(info.yz)+.5,cacheEquation(cell),c.bounds,c.map.xy,c.dims.xyz);
+    let g=cacheGeometryInfo(info);if dot(g.xyz,g.xyz)==0.{return CacheAnchor(vec4u(0),vec4f(0));}
+    let c=cachePlaneConfig(info.x,false);let point=footprintPoint(cacheKind(info.x),vec2f(info.yz)+.5,cacheEquationInfo(info,g),c.bounds,c.map.xy,c.dims.xyz);
     if point.w==0.{return CacheAnchor(vec4u(0),vec4f(0));}return CacheAnchor(vec4u(bitcast<vec3u>(cacheWorld(point.xyz,info.x)),1u),vec4f(g.xyz,0));
   }
 `;

@@ -1,6 +1,7 @@
 import { SampleRetention, usesLegacyGI, type RendererSettings } from '../store';
 import { SampleDimension, SamplingPass } from '../sampling/types';
 import { GISampleFlags } from '../shaders/sampleHistory';
+import { rayTargetOrderedCDFEnabled } from './targets';
 
 export function rayCacheWGSL(
   s: RendererSettings,
@@ -25,8 +26,8 @@ export function rayCacheWGSL(
     ${
       gi
         ? `giNodesReady=true;if giParameters.paused!=0u{return 0.;}
-    let slot=rayRefinementSlot(index);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot||!giValid(slot){return 0.;}
-    let sample=giLoad(slot);let visible=(((sample.gi.flags>>4u)&31u)-1u)==0u;
+    let slot=rayRefinementSlot(index);if slot==CACHE_NONE{return 0.;}
+    let sample=giRefinementSample(slot);if !giSampleValid(sample){return 0.;}let visible=(((sample.gi.flags>>4u)&31u)-1u)==0u;
     return rayRefinementPriority(sample.gi.updates,sample.giError,frame.counter-min(frame.counter,sample.gi.lastUpdate),visible);`
         : 'return 0.;'
     }
@@ -75,29 +76,54 @@ export function rayCacheWGSL(
     rayJob.data.hitIds.w=${gi ? 'sample.gi.flags&6u' : '0u'};
     rayJob.data.stage.x=1u;
   }
-  fn raySeedTarget(slot:u32,serial:u32)->bool {
-    counter=frame.counter;layer=0u;${gi ? 'giNodesReady=true;if giParameters.paused!=0u{return false;}' : ''}
-    if frame.retainedOnly!=0u{return false;}
-    let selection=rayChooseTarget(serial^seed,serial+1u);if selection.kind==CACHE_NONE{return false;}
-    raySamplingResumed=false;
+  fn raySeedDirect(slot:u32,serial:u32)->RayDirectSeed {
+    var result:RayDirectSeed;result.kind=CACHE_NONE;result.receiver=CACHE_NONE;
+    counter=frame.counter;layer=0u;${gi ? 'giNodesReady=true;if giParameters.paused!=0u{return result;}' : ''}
+    if frame.retainedOnly!=0u{return result;}
+    ${rayTargetOrderedCDFEnabled() ? 'rayConfigureTargetCDF(slot,rayDispatch.batchCount,seed^rayTargetHash(frame.counter));' : ''}
+    let selection=rayChooseTarget(serial^seed,serial+1u);if selection.kind==CACHE_NONE{return result;}
     var pixel=vec2u(selection.index%viewport.x,(selection.index/viewport.x)%viewport.y);
     var sample:HistorySample;var receiver=CACHE_NONE;
     if selection.kind==1u{
-      receiver=rayRefinementSlot(selection.index);${gi ? 'if receiver==CACHE_NONE{return false;}sample=giLoad(receiver);' : 'return false;'}
+      receiver=rayRefinementSlot(selection.index);${gi ? 'if receiver==CACHE_NONE{return result;}sample=giLoad(receiver);' : 'return result;'}
     }
     if selection.kind<=1u||selection.kind==3u{beginSampling(pixel,0u,${SamplingPass.Camera}u,serial);}
     else{let info=cacheInfo(selection.index);pixel=info.yz%viewport;beginSampling(pixel,info.w^(info.x<<8u),${SamplingPass.GIObservation}u,serial);}
     rng_state=seed^serial;
-    rayJob.selected=receiver;rayJob.data.metadata=vec4u(selection.kind,0u,seed,viewport.y);
     if selection.kind==2u{
-      sample=rayPointOnFragment(selection.index,sample2D(${SampleDimension.Film}u));if sample.objectIdx==MISS_OBJECT{return false;}
+      sample=rayPointOnFragment(selection.index,sample2D(${SampleDimension.Film}u));if sample.objectIdx==MISS_OBJECT{return result;}
     }
-    if selection.kind==1u||selection.kind==2u{rayUseSurface(slot,sample);}
+    if selection.kind==1u||selection.kind==2u{
+      result.point=vec4f(sample.position,1);result.identity=vec4u(sample.faceIdx,sample.objectIdx,sample.frontFace,${gi ? 'sample.gi.flags&6u' : '0u'});
+    }
     else{
       let film=cameraSampleFilm(pixel,sample2D(${SampleDimension.Film}u),${s.camera.jitterStrength});
-      rayJob.data.ray=cameraRay(film,viewMatrix);
+      result.ray=cameraRay(film,viewMatrix);
     }
-    rayJob.data.address=raySaveSampling();return true;
+    result.kind=selection.kind;result.receiver=receiver;return result;
+  }
+  fn raySeedTarget(slot:u32,serial:u32)->bool {
+    let initial=raySeedDirect(slot,serial);if initial.kind==CACHE_NONE{return false;}
+    rayJob.selected=initial.receiver;rayJob.data.metadata=vec4u(initial.kind,0u,seed,viewport.y);
+    if initial.point.w==1.{
+      var sample:HistorySample;sample.position=initial.point.xyz;sample.faceIdx=initial.identity.x;sample.objectIdx=initial.identity.y;sample.frontFace=initial.identity.z;
+      ${gi ? 'sample.gi.flags=initial.identity.w;' : ''}
+      rayUseSurface(slot,sample);
+    }else{rayJob.data.ray=initial.ray;}
+    return true;
+  }
+  fn rayDirectKnownSurface(initial:RayDirectSeed)->RayDirectSurface{
+    let position=initial.point.xyz;let face=faces[initial.identity.x];let model=models[initial.identity.y];
+    var normal=worldNormalForGeometry(Geometry(position,1.,initial.identity.x,initial.identity.y));
+    if materials[face.materialIdx].doubleSided!=0u&&initial.identity.z==0u{normal=-normal;}
+    let local=(model.inverseWorld*vec4f(position,1)).xyz-face.p0;
+    let xx=dot(face.e1,face.e1);let xy=dot(face.e1,face.e2);let yy=dot(face.e2,face.e2);let denominator=max(xx*yy-xy*xy,1e-30);
+    let bary=vec2f((yy*dot(local,face.e1)-xy*dot(local,face.e2))/denominator,(xx*dot(local,face.e2)-xy*dot(local,face.e1))/denominator);
+    let ray=Ray(position+normal,-normal);let hit=BVHIntersectionResult(true,vec3f(1,bary),initial.identity.x,initial.identity.y);
+    var lod=hit;lod.barycentric.x=distance(position,viewMatrix[3].xyz);
+    surfaceLod=textureLOD(lod,Ray(viewMatrix[3].xyz,normalize(position-viewMatrix[3].xyz)));
+    var surface=surfaceAt(hit,ray);surface.metallic=-1.;
+    return RayDirectSurface(surface,ray,vec4f(offsetRay(position,normal),0),vec4f(normal,surfaceLod));
   }
   fn rayCachedRadiance(hit:BVHIntersectionResult,ray:Ray)->RayCachedRadiance{
     ${
@@ -108,29 +134,42 @@ export function rayCacheWGSL(
     }
     return RayCachedRadiance(false,vec3f(0));
   }
-  fn rayPublishObservation(slot:u32){
-    
+  fn rayReleaseObservation(kind:u32,serial:u32){let pixel=sampleContext.pixel;rayReleaseTarget(RayTarget(kind,pixel.x+pixel.y*viewport.x,serial+1u));}
+  fn rayPublishVertex(slot:u32,vertex:u32,kind:u32,receiver:u32,serial:u32,point:vec4f,identity:vec4u,value:vec3f){
     counter=frame.counter;${gi ? 'giNodesReady=true;' : ''}
-    let job=rayJob.data;
-    let pixel=job.address.context.pixel;let index=pixel.x+pixel.y*job.address.width;
-    rayReleaseTarget(RayTarget(job.metadata.x,index,rayJob.serial+1u));
-    for(var vertex=0u;vertex<job.stage.w;vertex++){
-      let v=job.vertices[vertex];let value=v.local.xyz;
-      if !all(abs(value)<vec3f(f32max)){continue;}
-      var sample:HistorySample;sample.position=v.point.xyz;sample.faceIdx=v.identity.x;sample.objectIdx=v.identity.y;
-      sample.frontFace=v.identity.z;sample.contribution=value;sample.weight=1.;sample.birth=frame.counter+1u;
-      sample.priority=${s.gBuffer.policy === SampleRetention.UniformReservoir ? 'rayTargetHash(rayJob.serial^vertex)' : '0u'};
+    if !all(abs(value)<vec3f(f32max)){return;}
+    var sample:HistorySample;sample.position=point.xyz;sample.faceIdx=identity.x;sample.objectIdx=identity.y;
+    sample.frontFace=identity.z;sample.contribution=value;sample.weight=1.;sample.birth=frame.counter+1u;
+    sample.priority=${s.gBuffer.policy === SampleRetention.UniformReservoir ? 'rayTargetHash(serial^vertex)' : '0u'};
       ${
         gi
           ? `
-      sample.giError=1.;sample.gi=GIState(1u,0u,0u,v.identity.w|select(0u,${GISampleFlags.Secondary}u,vertex>0u||job.metadata.x==2u));
-      var found=CACHE_NONE;if vertex==0u&&job.metadata.x==1u{found=rayJob.selected;}else{found=giFind(sample);}if found!=CACHE_NONE{let previous=giLoad(found);giPublish(found,giAlpha(previous.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-previous.contribution));continue;}
-      if giParameters.warmStart!=0u{let prior=giRetainedPrior(sample,false);if prior.found{let initial=max(prior.radiance,giEmission(sample));sample.contribution=initial+giAlpha(1u,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-initial);}}
+      sample.giError=1.;sample.gi=GIState(1u,0u,0u,identity.w|select(0u,${GISampleFlags.Secondary}u,vertex>0u||kind==2u));
+      var found=CACHE_NONE;var prior:GIPrior;var priorReady=false;
+      if vertex==0u&&kind==1u{found=receiver;}
+      else if giParameters.warmStart!=0u{let lookup=giFindPublish(sample);found=lookup.slot;prior=GIPrior(lookup.prior,lookup.priorFound);priorReady=true;}
+      else{found=giFind(sample);}
+      if found!=CACHE_NONE{let previous=giLoad(found);giPublish(found,giAlpha(previous.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-previous.contribution));return;}
+      if giParameters.warmStart!=0u{if !priorReady{prior=giRetainedPrior(sample,false);}if prior.found{let initial=max(prior.radiance,giEmission(sample));sample.contribution=initial+giAlpha(1u,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-initial);}}
       `
           : ''
       }
       let destination=select(${capacity}u+slot*${Math.max(1, vertices - 1)}u+vertex-1u,slot,vertex==0u);
       rescueWriteFresh(destination,sample);
+      ${
+        gi
+          ? `// No admission mutates the index until this tracing pass finishes.
+      // Reuse this exact miss only for the first fresh admission search.
+      // Fresh metadata is contiguous after the point pool. Resolve it directly;
+      // the general old/current cell resolver would bind both history banks.
+      cacheSetFreshExactMiss(1u+rescueInput.metadata.x+rescueInput.metadata.y+destination);`
+          : ''
+      }
+  }
+  fn rayPublishObservation(slot:u32){
+    let job=rayJob.data;rayReleaseObservation(job.metadata.x,rayJob.serial);
+    for(var vertex=0u;vertex<job.stage.w;vertex++){
+      let v=job.vertices[vertex];rayPublishVertex(slot,vertex,job.metadata.x,rayJob.selected,rayJob.serial,v.point,v.identity,v.local.xyz);
     }
   }
   fn rayAtomicOutput(pixel:u32,channel:u32,value:f32){

@@ -32,7 +32,6 @@ import {
   completeJobStepBound,
 } from './rays/integrator';
 import { jobSamplingModule } from './rays/sampling';
-import { deferredLightingWGSL } from './rays/deferredLighting';
 import { rayCacheWGSL } from './rays/cache';
 import { raySchedulerActive } from './rays/settings';
 import { sampleHistoryMemoryLayout } from './shaders/sampleHistoryMemory';
@@ -1605,25 +1604,24 @@ function createFramePipeline(
     ).vertices;
     const options = visibilityOptions(store, true);
     return `${computeShader(x, false, true)}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
-      ${deferredLightingWGSL(lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true, effectiveMeshSampling(store), ...options), options[1])}
       ${completeJobIntegratorWGSL({ bounces: store.gi.bouncesDepth, progressive: usesLegacyGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesLegacyGI(store) && store.gi.coherentSampling })}
       ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount)}
       @compute @workgroup_size(1) fn waveCheckAllocation(){
-        let growth=min(${r.capacity}u,atomicLoad(&waveQueue.control[14]))*${vertices}u;
+        let growth=min(${r.capacity}u,rayDispatch.remaining)*${vertices}u;
         ${
           pointPool()
             ? `let used=atomicLoad(&pointPool.highWater)-atomicLoad(&pointPool.freeCount);
         let required=used+growth;
         let allowed=pointPool.capacity>=required;
-        atomicStore(&waveQueue.control[22],select(0u,1u,allowed));
-        if !allowed{atomicMax(&waveQueue.control[23],required);}`
+        rayDispatch.allocationAllowed=select(0u,1u,allowed);
+        if !allowed{atomicMax(&rayDispatch.primaryRequired,required);}`
             : `let primaryRequired=atomicLoad(&currentHistory.allocation[14])+growth;
         let auxiliaryRequired=atomicLoad(&rescueCurrent.allocation[14])+growth;
         let primaryLimit=min(primaryRequired,${sparsePrimary()!.layout.cells * sparsePrimary()!.layout.capacity}u);
         let auxiliaryLimit=min(auxiliaryRequired,${secondaryCache.allocationArena()!.layout.cells * secondaryCache.allocationArena()!.layout.capacity}u);
         let allowed=atomicLoad(&currentHistory.allocation[15])>=primaryLimit&&atomicLoad(&rescueCurrent.allocation[15])>=auxiliaryLimit;
-        atomicStore(&waveQueue.control[22],select(0u,1u,allowed));
-        if !allowed{atomicMax(&waveQueue.control[23],primaryRequired);atomicMax(&waveQueue.control[24],auxiliaryRequired);}`
+        rayDispatch.allocationAllowed=select(0u,1u,allowed);
+        if !allowed{atomicMax(&rayDispatch.primaryRequired,primaryRequired);atomicMax(&rayDispatch.auxiliaryRequired,auxiliaryRequired);}`
         }
       }`;
   };
@@ -1688,7 +1686,13 @@ function createFramePipeline(
       skybox: store.skybox,
     };
     const maximumSteps = completeJobStepBound(jobOptions);
-    const queueKey = JSON.stringify([r.capacity, layout.words, maximumSteps]);
+    const direct = jobOptions.bounces === 1 && jobOptions.progressive;
+    const queueKey = JSON.stringify([
+      r.capacity,
+      layout.words,
+      maximumSteps,
+      direct,
+    ]);
     if (queueKey !== rayJobsKey) {
       const previous = rayJobs;
       rayJobs = createRayJobs(gpu, {
@@ -1696,6 +1700,7 @@ function createFramePipeline(
         payloadWords: layout.words,
         payloadType: 'WaveObservation',
         maximumSteps,
+        direct,
         allocationGuard: true,
         shader: rayProgram,
       });
@@ -1777,7 +1782,10 @@ function createFramePipeline(
     pass.setPipeline(p.pipeline);
     p.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
     const groups = Math.ceil(count / 64);
-    const maximum = device.limits.maxComputeWorkgroupsPerDimension;
+    const maximum = Math.min(
+      256,
+      device.limits.maxComputeWorkgroupsPerDimension
+    );
     pass.dispatchWorkgroups(
       Math.min(groups, maximum),
       Math.ceil(groups / maximum)
@@ -1824,7 +1832,10 @@ function createFramePipeline(
   // Presentation never admits observations. Make this a shader constant so
   // native compilers can remove retention-only code before optimizing gathers.
   const rescueShader = (entry: string) => (x: PipelineBuilder) =>
-    computeShader(x, entry === 'rescueCompose');
+    computeShader(
+      x,
+      entry === 'rescueCompose' || entry === 'rescueComposeClassified'
+    );
   const prepareCachePipelines = async (check = () => {}) => {
     if (!secondaryEnabled()) return;
     const scheduled = raySchedulerActive(store);
@@ -1907,7 +1918,8 @@ function createFramePipeline(
   const dispatchRescue = (
     entryPoint: string,
     encoder: GPUCommandEncoder,
-    groups: number | { buffer: GPUBuffer; offset: number }
+    groups: number | { buffer: GPUBuffer; offset: number },
+    label = entryPoint
   ) => {
     if (!groups) return;
     const endBindings = gpu.profiling.scope('cache.pipelineBindings');
@@ -1931,14 +1943,14 @@ function createFramePipeline(
         12
       );
     }
-    computePass(encoder, { label: entryPoint }, (pass) => {
+    computePass(encoder, { label }, (pass) => {
       pass.setPipeline(next.pipeline);
       pass.setBindGroup(0, next.bindGroups[0]);
       pass.setBindGroup(1, next.bindGroups[1], [0]);
       if (typeof groups === 'number') {
         const x = Math.min(
           groups,
-          device.limits.maxComputeWorkgroupsPerDimension
+          Math.min(256, device.limits.maxComputeWorkgroupsPerDimension)
         );
         pass.dispatchWorkgroups(x, Math.ceil(groups / x));
       } else pass.dispatchWorkgroupsIndirect(cacheIndirectArguments!, 0);
