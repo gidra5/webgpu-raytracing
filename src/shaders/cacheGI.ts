@@ -14,6 +14,7 @@ import math, { giAtomicWGSL } from './giMath';
 import { giSurfaceModule } from './giSurface';
 import { cacheCellSignaturesEnabled } from './cacheCellSignature';
 import { rotationVisibilityWGSL } from '../visibilityReuse';
+import { sparseRecordFields } from '../sparseHistory';
 
 // Diagnostic A/B selection is read while generating a renderer's pipelines.
 // Both visit orders select the same nearest point, including exact ties.
@@ -40,6 +41,7 @@ export function cacheGIShader(
   const native = usesSixViewRescue(s);
   const ownerFirst = native && cacheGILookupOwnerFirstEnabled();
   const cellSignatures = stable && cacheCellSignaturesEnabled();
+  const gradients = sparseRecordFields(r.recordWords).gradients;
   return /*wgsl*/ `
   ${math}
   ${giSurfaceModule(s)}
@@ -123,7 +125,7 @@ export function cacheGIShader(
     sample.giError=1.;sample.gi=GIState(0u,${s.gi.bouncesDepth === 1 ? '0u' : 'frame.counter+1u'},0u,s0.gi.flags|GI_SECONDARY);
     rescueWriteFresh(${r.primaryFresh}u+index,sample);
   }
-  ${giPriorShader(stable, native, cellSignatures)}
+  ${giPriorShader(stable, native, cellSignatures, gradients)}
   ${stable ? cacheGIPublishLookup(r.recordWords, native, cellSignatures) : ''}
   @compute @workgroup_size(64) fn cacheGISeedPriors(@builtin(global_invocation_id) id:vec3u){
     giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot||giParameters.warmStart==0u||giParameters.paused!=0u||frame.retainedOnly!=0u{return;}
@@ -160,10 +162,10 @@ export function cacheGIShader(
       let q=cacheCoordinatesLocal(local,plane,config);`
           : 'let q=cacheCoordinates(point,plane,false);'
       }if !(q.z>0.)||!all(abs(q)<vec3f(3.402823e38)){continue;}
-      let size=cacheGIPlaneSize(plane);let mid=vec2i(floor(q.xy));
-      for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
-        let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
-        for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
+      for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
+        let size=cacheLayerSize(plane,depth);let mid=vec2i(floor(cacheLayerXY(q.xy,plane,depth)));
+        for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+          let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
           let cell=cacheCell(plane,vec2u(xy),depth);${cellSignatures ? 'let packed=cachePackedCounts(cell);let count=cacheCountFromPacked(packed);if count==0u||!cacheSignatureAllows(packed,triangleBit){continue;}' : 'let count=cacheCount(cell);if count==0u{continue;}'}
           ${native ? 'if cacheCellDepthDistanceLowerBound(local,cacheKind(plane),cacheDepthInterval(cell))>separation+tolerance{continue;}' : ''}
           ${stable ? 'let range=cacheCurrentCellPoints(cell);' : 'let base=cacheBase(cell);'}
@@ -187,7 +189,7 @@ export function cacheGIShader(
           }
         }
       }}
-    }return GILookup(best,select(reason,0u,best!=CACHE_NONE),point.frontFace,radiance,position);
+    }${gradients ? `if best!=CACHE_NONE{radiance=${stable ? 'radianceGradientPointAt(best,radiance,position,point.position,point.faceIdx,point.objectIdx)' : 'radianceGradientSampleAt(giLoad(best),point.position)'};}` : ''}return GILookup(best,select(reason,0u,best!=CACHE_NONE),point.frontFace,radiance,position);
   }
 
 

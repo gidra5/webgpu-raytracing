@@ -9,20 +9,12 @@ import {
   SkyboxType,
   MeshLightSampling,
 } from '../src/store';
-import { CacheResolution } from '../src/multiview/types';
 
 it('replenishes interior and silhouette coverage after camera movement with full-probability GI', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:256px;height:144px';
   document.body.append(canvas);
   const state = createTestState();
-  const views = state.store.multiview.views.map((v) => ({
-    ...v,
-    enabled: true,
-    resolutionMode: CacheResolution.Absolute,
-    resolution: { u: 16, v: 16, w: 32 },
-    layers: 2,
-  }));
   state.setSettings({
     randomSeed: 20250802,
     skybox: SkyboxType.None,
@@ -38,12 +30,13 @@ it('replenishes interior and silhouette coverage after camera movement with full
       policy: SampleRetention.KeepFirst,
     },
     reprojection: {
+      layerResolutionScale: 1,
       cellFootprint: 2,
       secondaryPlanes: true,
       secondaryViews: true,
       secondaryDepthResolution: 128,
     },
-    multiview: { views },
+
     gi: {
       enabled: true,
 

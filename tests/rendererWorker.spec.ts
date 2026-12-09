@@ -274,13 +274,12 @@ it('renders in a worker while UI events remain responsive, and recovers from fai
   let clicks = 0;
   button.onclick = () => clicks++;
   const state = createTestState();
-  const views = JSON.parse(
-    JSON.stringify(state.store.multiview.views)
-  ) as typeof state.store.multiview.views;
-  views.forEach((v) => (v.enabled = false));
   state.setSettings({
-    multiview: { views, depthResolution: 4 },
-    reprojection: { secondaryPlanes: false, secondaryViews: false },
+    reprojection: {
+      layerResolutionScale: 1,
+      secondaryPlanes: false,
+      secondaryViews: false,
+    },
     gBuffer: { layers: 1, samples: 1 },
     gi: { bouncesDepth: 1 },
   });
@@ -298,7 +297,11 @@ it('renders in a worker while UI events remain responsive, and recovers from fai
     state.setSettings({
       pixelRenderProbability: 1,
       exposure: 1,
-      reprojection: { secondaryPlanes: false, secondaryViews: false },
+      reprojection: {
+        layerResolutionScale: 1,
+        secondaryPlanes: false,
+        secondaryViews: false,
+      },
       gBuffer: { layers: 1, samples: 1 },
       gi: { bouncesDepth: 1 },
     });
@@ -347,7 +350,9 @@ it('renders in a worker while UI events remain responsive, and recovers from fai
     state.setSettings({ exposure: 3 });
     await client.renderFrame(4, true);
     expect(state.runtime.error).toBe('');
-    state.setSettings({ reprojection: { enabled: false } });
+    state.setSettings({
+      reprojection: { layerResolutionScale: 1, enabled: false },
+    });
     await client.renderFrame(5, true);
     const count = state.runtime.counter;
     await client.renderFrame(6, true);
@@ -356,12 +361,13 @@ it('renders in a worker while UI events remain responsive, and recovers from fai
     // invalid native-view projection code or grazing presentation bounds.
     state.setSettings({
       reprojection: {
+        layerResolutionScale: 1,
         enabled: true,
         secondaryPlanes: true,
         secondaryViews: true,
         secondaryDepthResolution: 4,
       },
-      multiview: { views: views.map((view) => ({ ...view, enabled: true })) },
+
       gBuffer: { layers: 2 },
       exposure: 1,
       pixelRenderProbability: 1,

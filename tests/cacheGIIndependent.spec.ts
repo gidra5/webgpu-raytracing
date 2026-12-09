@@ -2,7 +2,6 @@ import { expect, it } from 'vitest';
 import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { NormalsType, SampleRetention, SkyboxType } from '../src/store';
-import { CacheResolution } from '../src/multiview/types';
 import { createTestState } from './support/appState';
 import { sampleKey } from './support/sampleKey';
 import { wall } from './support/secondaryScene';
@@ -11,15 +10,6 @@ it('uses progressive two-bounce references with secondary XY views alone', async
   canvas.style.cssText = 'width:4px;height:4px';
   document.body.append(canvas);
   const state = createTestState();
-  const views = JSON.parse(
-    JSON.stringify(state.store.multiview.views)
-  ) as typeof state.store.multiview.views;
-  views.forEach((v, i) => {
-    v.enabled = i < 2;
-    v.resolutionMode = CacheResolution.Absolute;
-    v.resolution = { u: 4, v: 4, w: 8 };
-    v.layers = 1;
-  });
   state.setSettings({
     skybox: SkyboxType.None,
     normalsType: NormalsType.Flat,
@@ -32,8 +22,12 @@ it('uses progressive two-bounce references with secondary XY views alone', async
       graceSamples: 1,
       policy: SampleRetention.KeepFirst,
     },
-    reprojection: { secondaryViews: true, secondaryPlanes: false },
-    multiview: { views },
+    reprojection: {
+      layerResolutionScale: 1,
+      secondaryViews: true,
+      secondaryPlanes: false,
+    },
+
     gi: {
       enabled: true,
       bouncesDepth: 2,

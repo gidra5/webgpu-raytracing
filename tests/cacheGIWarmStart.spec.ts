@@ -22,6 +22,7 @@ it('initializes new migrated GI points with one prior step and preserves indepen
       policy: SampleRetention.KeepFirst,
     },
     reprojection: {
+      layerResolutionScale: 1,
       secondaryPlanes: true,
       secondaryViews: false,
       secondaryDepthResolution: 16,

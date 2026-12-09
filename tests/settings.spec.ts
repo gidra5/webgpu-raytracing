@@ -66,6 +66,7 @@ import {
   viewportSampleCapacity,
   cacheRecordWords,
   supportsSixViewRescue,
+  usesRadianceGradients,
 } from '../src/store';
 describe('settings changes', () => {
   it('discards retired GI options from old settings without mutating the input', () => {
@@ -101,12 +102,14 @@ describe('settings changes', () => {
       });
       expect(supportsSixViewRescue(state.store)).toBe(true);
       expect(viewportSampleCapacity(state.store)).toBe(9);
-      expect(cacheRecordWords(state.store)).toBe(13);
+      expect(usesRadianceGradients(state.store)).toBe(true);
+      expect(cacheRecordWords(state.store)).toBe(19);
       state.setSettings({
         reprojection: { secondaryPlanes: false, secondaryViews: false },
         multiview: { reprojectionCapacityScale: 5 },
       });
       expect(viewportSampleCapacity(state.store)).toBe(2);
+      expect(cacheRecordWords(state.store)).toBe(13);
       state.setSettings({
         reprojection: { secondaryPlanes: true, secondaryViews: true },
         camera: { circleOfConfusion: 0.1 },
@@ -117,7 +120,7 @@ describe('settings changes', () => {
         camera: { circleOfConfusion: 0 },
         gi: { enabled: false },
       });
-      expect(cacheRecordWords(state.store)).toBe(9);
+      expect(cacheRecordWords(state.store)).toBe(15);
     } finally {
       state.disposeState();
     }
@@ -226,22 +229,13 @@ describe('settings changes', () => {
   it('migrates retired multiview controls without retaining backend switches', () => {
     const state = createAppState();
     try {
-      const oldViews = JSON.parse(
-        JSON.stringify(defaultSettings.multiview.views)
-      ).map((v: any) => {
-        delete v.layers;
-        return {
-          ...v,
-          capacity: 12,
-          resolutionScale: 0.5,
-          capacityScale: 0.5,
-          occupancyScale: 0.5,
-          planes: Array.from({ length: 5 }, (_, i) => ({
-            enabled: true,
-            layers: i === 0 ? 1 : 4,
-          })),
-        };
-      });
+      const oldViews = Array.from({ length: 6 }, () => ({
+        enabled: true,
+        capacity: 12,
+        resolutionMode: 1,
+        resolution: { u: 16, v: 16, w: 32 },
+        planes: Array.from({ length: 5 }, () => ({ enabled: true, layers: 4 })),
+      }));
       const input = {
         multiview: {
           enabled: true,
@@ -249,15 +243,17 @@ describe('settings changes', () => {
           worldThreshold: 0.7,
           cellThreshold: 0.8,
           views: oldViews,
+          depthResolution: 512,
+          limitDepthResolution: false,
         },
       };
       state.setSettings(input as any);
       expect(state.store.reprojection.secondaryViews).toBe(true);
       expect(state.store.multiview).not.toHaveProperty('enabled');
       expect(state.store.multiview).not.toHaveProperty('selection');
-      expect(state.store.multiview.views[1].layers).toBe(4);
-      expect(state.store.multiview.views[1]).not.toHaveProperty('planes');
-      expect(state.store.multiview.views[1]).not.toHaveProperty('capacity');
+      expect(state.store.multiview).not.toHaveProperty('views');
+      expect(state.store.multiview).not.toHaveProperty('depthResolution');
+      expect(state.store.multiview).not.toHaveProperty('limitDepthResolution');
       expect(input.multiview.views[1].planes).toHaveLength(5);
       state.setSettings({
         ...input,
@@ -271,6 +267,7 @@ describe('settings changes', () => {
   it('validates rescue-plane controls and resets their layout history', () => {
     const state = createAppState();
     try {
+      state.setSettings({ reprojection: { secondaryDepthResolution: 64 } });
       state.setRuntime('counter', 12);
       state.setSettings({
         reprojection: {
@@ -304,6 +301,23 @@ describe('settings changes', () => {
       expect(() =>
         state.setSettings({ reprojection: { cellFootprint: NaN } })
       ).toThrow('reprojection.cellFootprint');
+    } finally {
+      state.disposeState();
+    }
+  });
+  it('validates layer scaling and rebuilds cache resources when it changes', () => {
+    const state = createAppState();
+    try {
+      expect(state.store.reprojection.layerResolutionScale).toBe(0.75);
+      state.setRuntime('counter', 12);
+      state.setSettings({ reprojection: { layerResolutionScale: 0.6 } });
+      expect(state.store.reprojection.layerResolutionScale).toBe(0.6);
+      expect(state.runtime.counter).toBe(0);
+      for (const layerResolutionScale of [0, -1, NaN, Infinity])
+        expect(() =>
+          state.setSettings({ reprojection: { layerResolutionScale } })
+        ).toThrow('layerResolutionScale');
+      expect(state.store.reprojection.layerResolutionScale).toBe(0.6);
     } finally {
       state.disposeState();
     }

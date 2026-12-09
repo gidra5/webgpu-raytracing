@@ -25,6 +25,7 @@ it.each([false, true])(
         policy: SampleRetention.UniformReservoir,
       },
       reprojection: {
+        layerResolutionScale: 1,
         secondaryPlanes: true,
         secondaryViews: false,
         secondaryDepthResolution: 8,

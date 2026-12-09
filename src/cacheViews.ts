@@ -1,6 +1,11 @@
 import type { RendererSettings } from './store';
 import { resolveCache, type CacheLayout } from './multiview/projection';
-import type { SparseGrid } from './sparseHistory';
+import { sparseGridCells, type SparseGrid } from './sparseHistory';
+import { raySchedulerActive } from './rays/settings';
+
+/** Legacy pixel tracing keeps its uniform peel grid. */
+export const cacheLayerResolutionScale = (s: RendererSettings) =>
+  raySchedulerActive(s) ? s.reprojection.layerResolutionScale : 1;
 
 export type RescuePlane = SparseGrid & {
   view: number;
@@ -15,15 +20,20 @@ export type RescueViewLayout = {
   height: number;
   depth: number;
 };
-/** Forward stays identical to the existing viewport/rescue setup. Other views
- * repeat that setup at their base resolutions, with one peel count per view.
- * Per-plane counts, per-view quotas, deep LOD and selection modes are not used. */
+/** Secondary views use fixed base resolutions and two geometry peels. All
+ * cache planes share the configured resolution reduction for deeper layers. */
 export function rescueViewLayout(
   s: RendererSettings,
   width: number,
   height: number
 ): RescueViewLayout {
-  const cache = resolveCache(s.multiview, s.camera, width, height);
+  const cache = resolveCache(
+    s.multiview,
+    s.camera,
+    width,
+    height,
+    s.reprojection.secondaryDepthResolution
+  );
   const planes: RescuePlane[] = [];
   let first = 0,
     chain = width * height;
@@ -41,10 +51,11 @@ export function rescueViewLayout(
       width: w,
       height: h,
       layers,
+      layerScale: cacheLayerResolutionScale(s),
       first,
       chain,
     });
-    first += w * h * layers;
+    first += sparseGridCells(planes[planes.length - 1]);
     chain += w * h;
   };
   if (s.reprojection.secondaryPlanes)
@@ -57,9 +68,9 @@ export function rescueViewLayout(
         s.gBuffer.layers
       );
   for (let view = 1; view < 6; view++)
-    if (s.multiview.views[view].enabled) {
+    if (s.reprojection.secondaryViews) {
       const v = cache.views[view],
-        layers = s.multiview.views[view].layers;
+        layers = 2;
       for (
         let kind = 0;
         kind < (s.reprojection.secondaryPlanes ? 5 : 1);

@@ -16,6 +16,7 @@ export const testSettings = {
     secondaryPlanes: false,
     secondaryViews: false,
     secondaryDepthResolution: 128,
+    layerResolutionScale: 1,
     cellFootprint: 1.5,
   },
   reconstructionOptions: {

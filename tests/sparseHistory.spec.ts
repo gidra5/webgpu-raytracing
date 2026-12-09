@@ -6,7 +6,139 @@ import {
   sparseHistoryAddress,
   sparseHistoryWGSL,
   gatherSparseSamples,
+  sparseGridLevels,
+  sparseGridCells,
+  sparseHistoryLayout,
+  sparseHistoryLayoutFromHeader,
+  SPARSE_HISTORY_MAGIC,
 } from '../src/sparseHistory';
+
+it('packs shrinking layers with independent cell and tile offsets', () => {
+  const grids = [
+    { width: 9, height: 7, layers: 5, layerScale: 0.75 },
+    { width: 5, height: 11, layers: 4, layerScale: 0.5 },
+  ];
+  expect(sparseGridLevels(grids[0]).map((l) => [l.width, l.height])).toEqual([
+    [9, 7],
+    [7, 5],
+    [5, 4],
+    [4, 3],
+    [3, 2],
+  ]);
+  expect(grids.map(sparseGridCells)).toEqual([136, 77]);
+  const layout = sparseHistoryLayout(grids, 2);
+  expect(layout.cells).toBe(213);
+  expect(layout.dense).toBe(118);
+  expect(layout.tiles).toBe(7);
+  expect(layout.planes[1].first).toBe(136);
+  expect(layout.planes[1].levels.map((l) => l.first)).toEqual([
+    136, 191, 209, 212,
+  ]);
+  expect(
+    sparseGridLevels({
+      width: 1,
+      height: 1,
+      layers: 16,
+      layerScale: 0.1,
+    }).every((l) => l.width === 1 && l.height === 1)
+  ).toBe(true);
+  const header = new Uint32Array(20);
+  header[3] = SPARSE_HISTORY_MAGIC;
+  header[4] = 2;
+  header[5] = 1;
+  header[12] = 1;
+  header.set([5, 5, 6], 16);
+  new Float32Array(header.buffer)[19] = 0.7;
+  expect(sparseHistoryLayoutFromHeader(header)!.planes[0].levels).toEqual(
+    sparseHistoryLayout(
+      [{ width: 5, height: 5, layers: 6, layerScale: 0.7 }],
+      2
+    ).planes[0].levels
+  );
+});
+
+it('agrees with GPU scaled-layer addressing and round-trips the layout header', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let dispose = () => {};
+  const arena = createRoot((stop) => {
+    dispose = stop;
+    return createSparseHistory(gpu, () => ({
+      grids: [
+        { width: 9, height: 7, layers: 5, layerScale: 0.75 },
+        { width: 5, height: 11, layers: 4, layerScale: 0.5 },
+      ],
+      capacity: 2,
+      recordWords: 13,
+      label: 'Scaled layer test',
+    }));
+  })()!;
+  let read: GPUBuffer | undefined;
+  try {
+    await arena.ensure(arena.layout.cells * 2);
+    const source = arena.buffers()[0],
+      layout = arena.layout;
+    read = gpu.device.createBuffer({
+      size: source.size,
+      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+    });
+    const pipeline = gpu.computePipeline({
+      shader: (x) => `struct Words{values:array<atomic<u32>>}
+      ${x.bindVarBuffer('storage', 'current:Words', source)}
+      ${sparseHistoryWGSL('s', layout, 'current', 'current')}
+      @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
+        let cell=id.x;if cell>=${layout.cells}u{return;}
+        let info=sCellInfo(cell);let size=sLayerSize(info.x,info.w);
+        var words:array<u32,13>;words[0]=info.x;words[1]=info.y;words[2]=info.z;words[3]=info.w;
+        words[4]=sLayerFirst(info.x,info.w);words[5]=size.x;words[6]=size.y;
+        words[7]=sLayerCell(info.x,info.yz,info.w);words[8]=cell+1u;
+        sStore(cell*2u,words);
+      }`,
+    });
+    const encoder = gpu.device.createCommandEncoder();
+    arena.begin(encoder, 0, false);
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(pipeline.pipeline);
+      pipeline.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
+      pass.dispatchWorkgroups(Math.ceil(layout.cells / 64));
+    });
+    encoder.copyBufferToBuffer(source, read);
+    gpu.device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const words = new Uint32Array(read.getMappedRange());
+    const restored = sparseHistoryLayoutFromHeader(words)!;
+    expect(restored.cells).toBe(layout.cells);
+    expect(restored.planes.map((p) => p.layerScale)).toEqual([0.75, 0.5]);
+    layout.planes.forEach((plane, index) =>
+      plane.levels.forEach((level, layer) => {
+        for (let y = 0; y < level.height; y++)
+          for (let x = 0; x < level.width; x++) {
+            const cell = level.first + x + y * level.width,
+              at = sparseHistoryAddress(restored, words, cell * 2);
+            expect(at).toBeGreaterThan(0);
+            expect(Array.from(words.slice(at, at + 9))).toEqual([
+              index,
+              x,
+              y,
+              layer,
+              level.first,
+              level.width,
+              level.height,
+              cell,
+              cell + 1,
+            ]);
+            expect(sparseHistoryAddress(restored, words, cell * 2 + 1)).toBe(
+              -1
+            );
+          }
+      })
+    );
+    read.unmap();
+  } finally {
+    read?.destroy();
+    dispose();
+    gpu.dispose();
+  }
+});
 
 it('drops unused reservation slack when layers shrink and preserves matching grids', async () => {
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);

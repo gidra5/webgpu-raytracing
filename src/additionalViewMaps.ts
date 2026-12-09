@@ -105,9 +105,7 @@ export function createAdditionalViewMaps(
             depthCompare: 'greater',
           },
         });
-      const activeViews = layout.cache.views.filter(
-          (v) => v.id > 0 && state.store.multiview.views[v.id].enabled
-        ),
+      const activeViews = layout.cache.views.filter((v) => v.id > 0),
         kinds = state.store.reprojection.secondaryPlanes ? 5 : 1,
         culling = createRasterCulling(
           gpu,
@@ -129,7 +127,7 @@ export function createAdditionalViewMaps(
           (buffer) => owned.add(buffer)
         );
       const views = activeViews.map((v, viewIndex) => {
-        const layers = state.store.multiview.views[v.id].layers,
+        const layers = 2,
           { u: w, v: h, w: d } = v.axes,
           atlasHeight =
             h + (state.store.reprojection.secondaryPlanes ? 4 * d : 0);

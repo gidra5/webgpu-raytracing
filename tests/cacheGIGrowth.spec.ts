@@ -2,7 +2,6 @@ import { expect, it, vi } from 'vitest';
 import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { SampleRetention, SkyboxType } from '../src/store';
-import { CacheResolution } from '../src/multiview/types';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
 
@@ -11,13 +10,6 @@ it('grows occupied GI arenas after a probability edit without compiling pipeline
   canvas.style.cssText = 'width:8px;height:8px';
   document.body.append(canvas);
   const state = createTestState();
-  const views = state.store.multiview.views.map((v, i) => ({
-    ...v,
-    enabled: i < 2,
-    resolutionMode: CacheResolution.Absolute,
-    resolution: { u: 4, v: 4, w: 8 },
-    layers: 1,
-  }));
   state.setSettings({
     skybox: SkyboxType.None,
     randomSeed: 42,
@@ -30,8 +22,12 @@ it('grows occupied GI arenas after a probability edit without compiling pipeline
       graceSamples: 0,
       policy: SampleRetention.KeepFirst,
     },
-    reprojection: { secondaryPlanes: false, secondaryViews: true },
-    multiview: { views },
+    reprojection: {
+      layerResolutionScale: 1,
+      secondaryPlanes: false,
+      secondaryViews: true,
+    },
+
     gi: {
       enabled: true,
 

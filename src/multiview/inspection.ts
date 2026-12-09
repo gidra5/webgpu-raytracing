@@ -3,6 +3,7 @@ export type CacheRecord = {
   position: V3;
   normal: V3;
   radiance: V3;
+  radianceGradient?: { u: V3; v: V3 };
   face: number;
   object: number;
   side: number;

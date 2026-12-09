@@ -8,9 +8,6 @@ import UI from '../src/UI';
 import { testSettings as defaultSettings } from './support/appState';
 import { validateSampleHistoryAllocation } from '../src/shaders/sampleHistory';
 import MemoryReport from '../src/MemoryReport';
-import { SecondaryViewSettingsPanel } from '../src/MultiviewSettings';
-import { createTestState } from './support/appState';
-import { defaultMultiviewSettings } from '../src/multiview/types';
 import {
   appState,
   ProjectionType,
@@ -142,64 +139,6 @@ it('edits adaptive dispatch sizes without resetting history and fits the narrow 
     await page.viewport(original.width, original.height);
     appState.setSettings(structuredClone(defaultSettings));
     appState.setRuntime('rays', { allowance: 0 });
-  }
-});
-it('applies multiview drafts without resetting sampling and fits a narrow panel', () => {
-  const state = createTestState(),
-    host = document.createElement('div');
-  host.className = 'settings-panel';
-  host.style.cssText = 'position:relative;width:280px;max-width:280px';
-  document.body.append(host);
-  const dispose = render(
-    () => (
-      <SecondaryViewSettingsPanel
-        state={state}
-        defaults={defaultMultiviewSettings}
-      />
-    ),
-    host
-  );
-  try {
-    host.querySelector('details')!.open = true;
-    const input = [
-      ...host.querySelectorAll<HTMLInputElement>('label input'),
-    ].find((e) => e.parentElement?.textContent?.includes('Depth axis D'))!;
-    const revision = state.runtime.historyRevision;
-    input.value = '64';
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(state.store.multiview.depthResolution).toBe(128);
-    expect(host.textContent).not.toContain('Reprojection capacity multiplier');
-    expect(host.textContent).not.toContain('Linear depth range');
-    state.setSettings({
-      multiview: { reprojectionCapacityScale: 3, linearRange: 6.5 },
-    });
-    [...host.querySelectorAll('button')]
-      .find((e) => e.textContent === 'Apply cache layout')!
-      .click();
-    expect(state.store.multiview.depthResolution).toBe(64);
-    expect(state.store.multiview.reprojectionCapacityScale).toBe(3);
-    expect(state.store.multiview.linearRange).toBe(6.5);
-    expect(state.runtime.historyRevision).toBe(revision);
-    const forward = host.querySelectorAll('details')[1];
-    forward.open = false;
-    state.setRuntime('sceneId', 'other');
-    expect(forward.open).toBe(false);
-    expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth + 1);
-    [...host.querySelectorAll('button')]
-      .find((e) => e.textContent === 'Reset draft')!
-      .click();
-    expect(state.store.multiview.depthResolution).toBe(64);
-    [...host.querySelectorAll('button')]
-      .find((e) => e.textContent === 'Apply cache layout')!
-      .click();
-    expect(state.store.multiview.depthResolution).toBe(128);
-    expect(state.store.multiview.reprojectionCapacityScale).toBe(3);
-    expect(state.store.multiview.linearRange).toBe(6.5);
-    expect(document.pointerLockElement).toBeNull();
-  } finally {
-    dispose();
-    state.disposeState();
-    host.remove();
   }
 });
 it('shows allocation shares separately from real device limits without inventing total VRAM', () => {
@@ -470,7 +409,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.store.reconstructionOptions).toEqual(
       defaultSettings.reconstructionOptions
     );
-    expect(reconstructionSection.querySelectorAll('input')).toHaveLength(2);
+    expect(reconstructionSection.querySelectorAll('input')).toHaveLength(3);
     input('Pixel color EMA').click();
     expect(input('EMA samples').valueAsNumber).toBe(
       2 / defaultSettings.reconstructionOptions.emaRate - 1
@@ -513,6 +452,15 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     input('Pixel color EMA').click();
     input('Fill unsampled pixels').click();
     expect(appState.store.reconstructionOptions.fillHoles).toBe(true);
+    const gradientRevision = appState.runtime.historyRevision;
+    input('UV-gradient gap reconstruction').click();
+    expect(appState.store.reconstructionOptions.uvGradientFill).toBe(true);
+    expect(appState.runtime.historyRevision).toBe(gradientRevision);
+    expect(input('UV-gradient gap reconstruction').closest('details')).toBe(
+      disclosure('Reconstruction')
+    );
+    input('UV-gradient gap reconstruction').click();
+    expect(appState.store.reconstructionOptions.uvGradientFill).toBe(false);
     edit('Hole-filling passes', '3');
     edit('First hole-filling step (px)', '2');
     edit('Hole-filling step multiplier', '3');
@@ -568,12 +516,16 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.store.multiview.reprojectionCapacityScale).toBe(3);
     expect(appState.store.multiview.linearRange).toBe(6.5);
     input('Secondary views').click();
-    expect(
-      disclosure('Reprojection').contains(disclosure('Secondary view layout'))
-    ).toBe(true);
-    expect(disclosure('Reprojection').contains(input('Depth axis D'))).toBe(
-      true
+    expect(host.textContent).not.toContain('Secondary view layout');
+    expect(host.textContent).not.toContain('Depth axis D');
+    expect(input('Cache layer resolution scale').value).toBe(
+      String(defaultSettings.reprojection.layerResolutionScale)
     );
+    edit('Cache layer resolution scale', '0.6');
+    expect(appState.store.reprojection.layerResolutionScale).toBe(0.6);
+    expect(
+      disclosure('Reprojection').contains(input('Cache layer resolution scale'))
+    ).toBe(true);
     expect(
       [...host.querySelectorAll('summary')].some(
         (e) => e.textContent === 'Multiview cache'

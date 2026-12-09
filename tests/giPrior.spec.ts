@@ -25,6 +25,7 @@ it('accepts only mature, local, same-triangle and same-side GI priors', async ()
  const viewport=vec2u(100);const viewMatrix=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
  fn cacheCoordinates(point:HistorySample,plane:u32,previous:bool)->vec3f{return vec3f(.5,.5,2);}
  fn cacheGIPlaneSize(plane:u32)->vec2u{return vec2u(1);}fn cacheGIPlaneLayers(plane:u32)->u32{return 1u;}
+ fn cacheLayerSize(plane:u32,layer:u32)->vec2u{return vec2u(1);}fn cacheLayerXY(xy:vec2f,plane:u32,layer:u32)->vec2f{return xy;}
  fn cacheCell(plane:u32,xy:vec2u,layer:u32)->u32{return 0u;}fn cacheBase(cell:u32)->u32{return 0u;}fn cacheCount(cell:u32)->u32{return 1u;}
  fn giLoad(slot:u32)->HistorySample{return candidate;}
  ${giPriorWGSL}

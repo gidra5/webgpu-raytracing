@@ -22,6 +22,7 @@ import {
   TransportCorrectness,
   usesTransportHistory,
   usesLegacyGI,
+  usesRadianceGradients,
   viewportSampleCapacity,
   type SettingsPatch,
   type RendererSettings,
@@ -29,11 +30,7 @@ import {
 import type { SceneCamera } from './scene/gltf';
 import './ui.css';
 import MemoryReport from './MemoryReport';
-import {
-  SecondaryViewSettingsPanel,
-  MultiviewPreview,
-  CacheLayerStatistics,
-} from './MultiviewSettings';
+import { MultiviewPreview, CacheLayerStatistics } from './MultiviewSettings';
 import type { CacheSnapshot } from './multiview/inspection';
 import { samplingNotices } from './sampling/notices';
 import {
@@ -1095,6 +1092,23 @@ export default function UI(props: { actions: UIActions }) {
                   </p>
                 </Show>
                 {check(
+                  'UV-gradient gap reconstruction',
+                  'reconstructionOptions.uvGradientFill'
+                )}
+                <Show when={store.reconstructionOptions.uvGradientFill}>
+                  <p class="hint">
+                    Reconstruct empty pixels from nearby cached samples on the
+                    same surface. Real observations keep their original color;
+                    reconstructed pixels do not add samples or lighting work.
+                  </p>
+                  <Show when={!usesRadianceGradients(store)}>
+                    <p class="hint">
+                      Requires adaptive ray sampling with a diffuse perspective
+                      camera and secondary cache planes or views.
+                    </p>
+                  </Show>
+                </Show>
+                {check(
                   'Fill unsampled pixels',
                   'reconstructionOptions.fillHoles'
                 )}
@@ -1190,8 +1204,8 @@ export default function UI(props: { actions: UIActions }) {
                 </For>
                 <Show when={store.reconstruction === ReconstructionFilter.None}>
                   <p class="hint">
-                    Denoising is off. EMA and hole filling can be enabled
-                    independently.
+                    Denoising is off. EMA, hole filling and UV-gradient gap
+                    reconstruction can be enabled independently.
                   </p>
                 </Show>
               </>,
@@ -1543,18 +1557,24 @@ export default function UI(props: { actions: UIActions }) {
                     'reprojection.secondaryPlanes'
                   )}
                   {check('Secondary views', 'reprojection.secondaryViews')}
-                  <Show when={store.reprojection.secondaryViews}>
-                    <SecondaryViewSettingsPanel
-                      state={appState}
-                      defaults={() => props.actions.defaults().multiview}
-                    />
-                  </Show>
+                  {number(
+                    'Cache layer resolution scale',
+                    'reprojection.layerResolutionScale',
+                    0.01,
+                    1,
+                    0.01
+                  )}
+                  <p class="hint">
+                    Each deeper cache layer reduces both resolution axes by this
+                    factor. Layer zero keeps its full resolution.
+                  </p>
                   <Show when={store.reprojection.secondaryViews}>
                     <p class="hint">
-                      Retain observations in the enabled Back, Right, Left, Up
-                      and Down views. Configure resolutions and layers here
-                      under Secondary view layout. Secondary rescue planes
-                      independently adds their auxiliary planes.
+                      Retain observations in Back, Right, Left, Up and Down
+                      views. Back uses half the forward resolution; side views
+                      use a quarter of the shorter viewport dimension. Each uses
+                      two layers. Secondary rescue planes independently add
+                      their auxiliary planes.
                     </p>
                   </Show>
                   <Show
@@ -1610,6 +1630,7 @@ export default function UI(props: { actions: UIActions }) {
                 'reprojection.secondaryPlanes',
                 'reprojection.secondaryViews',
                 'reprojection.secondaryDepthResolution',
+                'reprojection.layerResolutionScale',
                 'reprojection.cellFootprint',
                 'multiview',
               ]

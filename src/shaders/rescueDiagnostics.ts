@@ -34,7 +34,7 @@ export default (s: RendererSettings, r: SecondaryCacheLayout) =>
     let visible=visibleSampleLayer(sample,0xffffffffu);let primary=rescueInPrimary(sample);
     var currentCount=0u;
     if visible<${s.gBuffer.layers}u{
-      let pixel=vec2u(floor(display.xy));let cell=pixel.x+pixel.y*viewport.x+visible*viewport.x*viewport.y;
+      let cell=cacheCellFromBase(0u,display.xy,visible);
       for(var k=0u;k<SAMPLE_CAPACITY;k++){currentCount+=select(0u,1u,currentSampleBirth(cell*SAMPLE_CAPACITY+k)!=0u);}
     }
     if primary{atomicAdd(&rescueInput.counters[5],1u);}
@@ -55,7 +55,7 @@ export default (s: RendererSettings, r: SecondaryCacheLayout) =>
         if rescueMatch(sample,textureLoad(layerIdentityMaps,xy,i32(plane*${s.gBuffer.layers}u+depth),0).xy){
           masks[side]|=1u<<depth;
           if select(xzEligible,yzEligible,side==1u){
-            let row=rescueConfig.planes[plane];let cell=row.y+u32(xy.x)+u32(xy.y)*row.x+depth*row.x*rescueConfig.dims.z;
+            let cell=cacheCellFromBase(plane+1u,vec2f(xy)+.5,depth)-CACHE_PRIMARY_CELLS;
             var occupied=0u;for(var k=0u;k<${r.capacity}u;k++){occupied+=select(0u,1u,rescueLoad(cell*${r.capacity}u+k,true).birth!=0u);}
             if occupied>=${r.capacity}u{full++;}
             else if occupied>0u&&!rescueMatch(sample,vec2u(rescueLoad(cell*${r.capacity}u,true).faceIdx,rescueLoad(cell*${r.capacity}u,true).objectIdx)){freeSurfaceBlocked++;}

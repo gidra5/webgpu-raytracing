@@ -2,7 +2,6 @@ import { expect, it } from 'vitest';
 import { quat, vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { NormalsType, SampleRetention, SkyboxType } from '../src/store';
-import { CacheResolution } from '../src/multiview/types';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
 
@@ -17,15 +16,6 @@ it.each([
     canvas.style.cssText = 'width:8px;height:8px';
     document.body.append(canvas);
     const state = createTestState();
-    const views = JSON.parse(
-      JSON.stringify(state.store.multiview.views)
-    ) as typeof state.store.multiview.views;
-    for (const view of views) {
-      view.enabled = true;
-      view.resolutionMode = CacheResolution.Absolute;
-      view.resolution = { u: 8, v: 8, w: 16 };
-      view.layers = 2;
-    }
     state.setSettings({
       skybox: SkyboxType.None,
       normalsType: NormalsType.Flat,
@@ -45,11 +35,12 @@ it.each([
         policy,
       },
       reprojection: {
+        layerResolutionScale: 1,
         secondaryViews: true,
         secondaryPlanes: true,
         secondaryDepthResolution: 16,
       },
-      multiview: { views },
+
       gi: {
         enabled: true,
 

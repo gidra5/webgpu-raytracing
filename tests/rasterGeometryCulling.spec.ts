@@ -2,7 +2,6 @@ import { mat4, vec3 } from 'gl-matrix';
 import { expect, it } from 'vitest';
 import { createRenderer } from '../src/render';
 import { setRasterCullingEnabled } from '../src/rasterCulling';
-import { CacheResolution } from '../src/multiview/types';
 import { SampleRetention } from '../src/store';
 import { createTestState } from './support/appState';
 import { cube, wall } from './support/secondaryScene';
@@ -151,21 +150,12 @@ async function captureGeometry(culling: boolean) {
   canvas.style.cssText = 'width:16px;height:16px';
   document.body.append(canvas);
   const state = createTestState();
-  const views = state.store.multiview.views.map((view) => ({
-    ...view,
-    resolution: { ...view.resolution },
-  }));
-  for (const view of views) {
-    view.enabled = true;
-    view.resolutionMode = CacheResolution.Absolute;
-    view.resolution = { u: 16, v: 16, w: 32 };
-    view.layers = 3;
-  }
   state.setSettings({
     randomSeed: 42,
     camera: { jitterStrength: 0, near: 0.01, far: 50 },
-    multiview: { views, depthResolution: 32, limitDepthResolution: false },
+
     reprojection: {
+      layerResolutionScale: 1,
       secondaryViews: true,
       secondaryPlanes: true,
       secondaryDepthResolution: 32,

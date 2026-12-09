@@ -9,6 +9,7 @@ import { vec3 } from 'gl-matrix';
 import {
   sparseHistoryAddress,
   sparseHistoryLayoutFromHeader,
+  sparseHistoryWGSL,
 } from '../src/sparseHistory';
 
 it('detects lost, duplicated, unknown and changed-radiance orbit records', async () => {
@@ -48,26 +49,56 @@ it('detects lost, duplicated, unknown and changed-radiance orbit records', async
       8 * 8 * 2,
       viewportSampleCapacity(state.store)
     );
-    validator = await createRescueValidator(renderer, layout, 1);
     const gpu = renderer.debugGPU!;
     const primary = [...gpu.resources].find(
       (r) => r.label === 'Sample history 0'
     ) as GPUBuffer;
-    const raw = new Uint32Array(await renderer.readBuffer('Sample history 0'));
+    let raw = new Uint32Array(await renderer.readBuffer('Sample history 0'));
     const sparseLayout = sparseHistoryLayoutFromHeader(raw)!;
     const capacity = viewportSampleCapacity(state.store);
     let first = -1,
-      second = -1;
+      second = -1,
+      emptySlot = -1;
     for (let slot = 0; slot < layout.slots; slot += capacity) {
       const at = sparseHistoryAddress(sparseLayout, raw, slot);
       if (at >= 0 && raw[at + 8] !== 0) {
+        const candidate = slot + capacity - 1;
+        const address = sparseHistoryAddress(sparseLayout, raw, candidate);
+        if (address >= 0 && raw[address + 8] !== 0) continue;
         first = at;
-        second = sparseHistoryAddress(sparseLayout, raw, slot + 1);
+        second = address;
+        emptySlot = candidate;
         break;
       }
     }
     expect(first).toBeGreaterThanOrEqual(0);
+    if (second < 0) {
+      // Empty quotas do not own payloads. Reserve one empty grace record for
+      // fault injection before freezing the validator's original population.
+      expect(raw[14]).toBeLessThan(raw[15]);
+      const pipeline = gpu.computePipeline({
+        shader: (x) => `struct Words{values:array<atomic<u32>>}
+        ${x.bindVarBuffer('storage', 'history:Words', primary)}
+        ${sparseHistoryWGSL('inject', sparseLayout, 'history', 'history')}
+        @compute @workgroup_size(1) fn main(){
+          let at=injectEnsure(${emptySlot}u);
+          if at!=0xffffffffu{atomicStore(&history.values[at+8u],0u);}
+        }`,
+      });
+      const encoder = gpu.device.createCommandEncoder();
+      gpu.computePass(encoder, {}, (pass) => {
+        pass.setPipeline(pipeline.pipeline);
+        pipeline.bindGroups.forEach((group, index) =>
+          pass.setBindGroup(index, group)
+        );
+        pass.dispatchWorkgroups(1);
+      });
+      gpu.device.queue.submit([encoder.finish()]);
+      raw = new Uint32Array(await renderer.readBuffer('Sample history 0'));
+      second = sparseHistoryAddress(sparseLayout, raw, emptySlot);
+    }
     expect(second).toBeGreaterThanOrEqual(0);
+    validator = await createRescueValidator(renderer, layout, 1);
     const baseline = await validator.check(1);
     expect(baseline.finite).toBeGreaterThan(0);
     expect(baseline.background).toBe(0);

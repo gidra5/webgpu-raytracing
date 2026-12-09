@@ -1,6 +1,7 @@
 import { SampleRetention } from '../store';
 import {
   sparseSampleAccessors,
+  sparseRecordFields,
   type SparseHistoryLayout,
 } from '../sparseHistory';
 export const LOGICAL_SAMPLE_BYTES = 48;
@@ -261,6 +262,7 @@ export function sampleHistoryTypes(
     ${transport ? 'transport: TransportState,' : ''}
     ${gi ? 'gi:GIState,' : ''}
     ${gi && sparse ? 'giError:f32,' : ''}
+    ${sparse && sparseRecordFields(sparse.recordWords).gradients ? 'radianceGradientU:vec3f,radianceGradientV:vec3f,' : ''}
     ${lens ? 'lens:vec2f,' : ''}
   }
   ${

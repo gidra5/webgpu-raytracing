@@ -50,7 +50,7 @@ export function rayCacheWGSL(
     let anchor=cacheAnchorFor(cell);if anchor.point.w!=1u{return sample;}
     let info=cacheInfo(cell);let identity=cacheIdentity(cell);if identity.y==MISS_OBJECT{return sample;}
     ${native ? 'let config=cachePlaneConfig(info.x,false);let kind=cacheKind(info.x);' : 'let config=rescueConfig;let kind=info.x;'}
-    let p=footprintPoint(kind,vec2f(info.yz)+uv,cacheEquation(cell),config.bounds,config.map.xy,config.dims.xyz);
+    let p=footprintPoint(kind,vec2f(info.yz)+uv,cacheEquation(cell),config.bounds,config.map.xy,cacheLayerDims(info.x,info.w,config.dims.xyz));
     if p.w==0.{return sample;}
     ${native ? 'let world=cacheWorld(p.xyz,info.x);' : 'let world=(viewMatrix*vec4f(p.xy,-p.z,1)).xyz;'}
     let face=faces[identity.x];let local=(models[identity.y].inverseWorld*vec4f(world,1)).xyz-face.p0;
@@ -138,8 +138,8 @@ export function rayCacheWGSL(
     ${
       gi
         ? `giNodesReady=true;let lookup=giLookupResult(hit,ray);if lookup.slot!=CACHE_NONE{
-      ${emitterCount > 0 ? 'var cached:HistorySample;cached.position=lookup.position;cached.faceIdx=hit.faceIdx;cached.objectIdx=hit.objectIdx;cached.frontFace=lookup.frontFace;' : ''}
-      return RayCachedRadiance(true,lookup.radiance${emitterCount > 0 ? '-giEmission(cached)' : ''});}`
+      ${emitterCount > 0 ? 'var query:HistorySample;query.position=ray.pos+ray.dir*hit.barycentric.x;query.faceIdx=hit.faceIdx;query.objectIdx=hit.objectIdx;query.frontFace=lookup.frontFace;' : ''}
+      return RayCachedRadiance(true,lookup.radiance${emitterCount > 0 ? '-giEmission(query)' : ''});}`
         : ''
     }
     return RayCachedRadiance(false,vec3f(0));
@@ -213,6 +213,9 @@ export function rayCacheWGSL(
     if atomicLoad(&rescueInput.inverse[pixel])!=CACHE_NONE||count==0u{return;}
     let color=vec3f(bitcast<f32>(atomicLoad(&rayPriorities.output[pixel*10u])),bitcast<f32>(atomicLoad(&rayPriorities.output[pixel*10u+1u])),bitcast<f32>(atomicLoad(&rayPriorities.output[pixel*10u+2u])));
     textureStore(imageTexture,xy,0,vec4f(color,f32(count)));
+    // A real fresh observation can be displayed without a retained source.
+    // Distinguish it from a hole while preserving the geometry fallback.
+    atomicStore(&rescueInput.inverse[pixel],0xfffffffeu);
   }
   `;
 }

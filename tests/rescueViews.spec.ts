@@ -3,18 +3,23 @@ import { vec3, quat } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { createTestState } from './support/appState';
 import { cube } from './support/secondaryScene';
-import { CacheResolution } from '../src/multiview/types';
 import { rescueViewLayout } from '../src/cacheViews';
 import { usesSixViewRescue } from '../src/store';
 import { secondaryCacheActive } from '../src/secondaryCache';
+import { sparseGridCells, sparseGridLevels } from '../src/sparseHistory';
 
-it('resolves a forward-preserving rescue layout without deep/per-plane customization', () => {
+it('resolves fixed views with scaled deep cache layers', () => {
   const state = createTestState();
   try {
     state.setSettings({
       gBuffer: { layers: 3 },
-      reprojection: { secondaryPlanes: true, secondaryDepthResolution: 32 },
-      multiview: { depthResolution: 32 },
+      reprojection: {
+        secondaryViews: true,
+        secondaryPlanes: true,
+        secondaryDepthResolution: 32,
+        layerResolutionScale: 0.75,
+      },
+      rayBudget: { enabled: true },
     });
     const r = rescueViewLayout(state.store, 80, 48);
     expect(r.planes).toHaveLength(29);
@@ -24,6 +29,7 @@ it('resolves a forward-preserving rescue layout without deep/per-plane customiza
       width: 80,
       height: 32,
       layers: 3,
+      layerScale: 0.75,
     });
     expect(r.planes[4]).toMatchObject({
       view: 1,
@@ -39,6 +45,16 @@ it('resolves a forward-preserving rescue layout without deep/per-plane customiza
       height: 12,
       layers: 2,
     });
+    expect(
+      sparseGridLevels(r.planes[0]).map(({ width, height }) => [width, height])
+    ).toEqual([
+      [80, 32],
+      [60, 24],
+      [45, 18],
+    ]);
+    expect(r.planes[1].first).toBe(sparseGridCells(r.planes[0]));
+    state.setSettings({ rayBudget: { enabled: false } });
+    expect(rescueViewLayout(state.store, 80, 48).planes[0].layerScale).toBe(1);
   } finally {
     state.disposeState();
   }
@@ -75,19 +91,9 @@ it('rasterizes and retains the same observations through side/back views without
   canvas.style.cssText = 'width:16px;height:16px';
   document.body.append(canvas);
   const state = createTestState();
-  const views = JSON.parse(
-    JSON.stringify(state.store.multiview.views)
-  ) as typeof state.store.multiview.views;
-  views.forEach((v) => {
-    v.enabled = true;
-    v.resolutionMode = CacheResolution.Absolute;
-    v.resolution = { u: 16, v: 16, w: 32 };
-    v.layers = 3;
-  });
   state.setSettings({
     randomSeed: 42,
     pixelRenderProbability: 1,
-    multiview: { views },
     reprojection: {
       secondaryViews: true,
       secondaryPlanes: true,
@@ -157,18 +163,8 @@ it('supports XY secondary views with rescue planes disabled', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:8px;height:8px';
   document.body.append(canvas);
-  const state = createTestState(),
-    views = JSON.parse(
-      JSON.stringify(state.store.multiview.views)
-    ) as typeof state.store.multiview.views;
-  views.forEach((v, i) => {
-    v.enabled = i === 1;
-    v.resolutionMode = CacheResolution.Absolute;
-    v.resolution = { u: 8, v: 8, w: 8 };
-    v.layers = 2;
-  });
+  const state = createTestState();
   state.setSettings({
-    multiview: { views },
     reprojection: {
       secondaryViews: true,
       secondaryPlanes: false,

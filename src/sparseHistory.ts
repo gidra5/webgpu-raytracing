@@ -13,8 +13,30 @@ export type SparseGrid = {
   width: number;
   height: number;
   layers: number;
+  layerScale?: number;
   key?: string;
 };
+
+/** Layer sizes are rounded from the base grid, so CPU and shader descriptors
+ * agree even for odd resolutions or layers that have reached a single cell. */
+export function sparseGridLevels(grid: SparseGrid) {
+  let first = 0,
+    tile = 0;
+  return Array.from({ length: grid.layers }, (_, layer) => {
+    const scale = Math.pow(Math.fround(grid.layerScale ?? 1), layer),
+      width = Math.max(1, Math.round(Math.fround(grid.width * scale))),
+      height = Math.max(1, Math.round(Math.fround(grid.height * scale))),
+      result = { width, height, first, tile };
+    first += width * height;
+    if (layer) tile += Math.ceil(width / 8) * Math.ceil(height / 8);
+    return result;
+  });
+}
+export const sparseGridCells = (grid: SparseGrid) =>
+  sparseGridLevels(grid).reduce(
+    (sum, level) => sum + level.width * level.height,
+    0
+  );
 
 /** Dense layer zero, tiled deep-layer directory, and a compact payload arena.
  * Directory entries are handles, not sample identities. Empty tiles need no
@@ -31,19 +53,41 @@ export function sparseHistoryLayout(
     dense = 0,
     tiles = 0;
   const planes = grids.map((grid) => {
-    const plane = { ...grid, first: cells, dense, tile: tiles };
-    cells += grid.width * grid.height * grid.layers;
+    const levels = sparseGridLevels(grid).map((level) => ({
+      ...level,
+      first: cells + level.first,
+      tile: tiles + level.tile,
+    }));
+    const count = levels.reduce(
+      (sum, level) => sum + level.width * level.height,
+      0
+    );
+    const plane = {
+      ...grid,
+      first: cells,
+      dense,
+      tile: tiles,
+      levels,
+      cells: count,
+    };
+    cells += count;
     dense += grid.width * grid.height;
-    tiles +=
-      Math.ceil(grid.width / 8) *
-      Math.ceil(grid.height / 8) *
-      (grid.layers - 1);
+    tiles += levels
+      .slice(1)
+      .reduce(
+        (sum, level) =>
+          sum + Math.ceil(level.width / 8) * Math.ceil(level.height / 8),
+        0
+      );
     return plane;
   });
   const extended =
     grids.length > 4 ||
     grids.some(
-      (g) => g.height !== grids[0].height || g.layers !== grids[0].layers
+      (g) =>
+        g.height !== grids[0].height ||
+        g.layers !== grids[0].layers ||
+        (g.layerScale ?? 1) !== 1
     );
   const directory = extended ? 16 + grids.length * 4 : 16,
     masks = directory + cells - dense;
@@ -102,7 +146,14 @@ export function validateSparseHistoryAllocation(
       Math.ceil(
         grids.reduce(
           (sum, g) =>
-            sum + g.width * g.height * (1 - Math.pow(0.5, g.layers - 1)),
+            sum +
+            sparseGridLevels(g)
+              .slice(1)
+              .reduce(
+                (n, level, layer) =>
+                  n + level.width * level.height * Math.pow(0.5, layer + 1),
+                0
+              ),
           0
         )
       )
@@ -135,6 +186,13 @@ export function sparseHistoryLayoutFromHeader(words: Uint32Array) {
         width: words[16 + i * 4],
         height: words[17 + i * 4],
         layers: words[18 + i * 4],
+        layerScale: words[19 + i * 4]
+          ? new Float32Array(
+              words.buffer,
+              words.byteOffset + (19 + i * 4) * 4,
+              1
+            )[0]
+          : 1,
       })),
       words[4],
       words[13] || 10,
@@ -160,11 +218,14 @@ export function sparseHistoryAddress(
 ) {
   const cell = Math.floor(slot / layout.capacity);
   const p = layout.planes.find(
-    (p) => cell >= p.first && cell < p.first + p.width * p.height * p.layers
-  )!;
-  const local = cell - p.first,
-    pixel = local % (p.width * p.height),
-    layer = Math.floor(local / (p.width * p.height));
+    (p) => cell >= p.first && cell < p.first + p.cells
+  );
+  if (!p) return -1;
+  const layer = p.levels.findIndex(
+    (level) =>
+      cell >= level.first && cell < level.first + level.width * level.height
+  );
+  const pixel = cell - p.levels[layer].first;
   let record = p.dense + pixel;
   if (layer) {
     const handle =
@@ -251,10 +312,22 @@ export function gatherSparseSamples(
 }
 
 export function sparseRecordFields(words: number) {
-  const gi = words >= 13,
-    priority = words === (gi ? 14 : 10),
+  const gradients = [15, 16, 19, 20].includes(words),
+    base = words - (gradients ? 6 : 0),
+    gi = base === 13 || base === 14,
+    priority = base === 10 || base === 14,
     state = 9 + Number(priority);
-  return { gi, priority, state, flags: state + 2, error: state + 3 };
+  if (![9, 10, 13, 14].includes(base))
+    throw Error('Unsupported sparse sample record size: ' + words);
+  return {
+    gi,
+    priority,
+    state,
+    flags: state + 2,
+    error: state + 3,
+    gradients,
+    gradient: base,
+  };
 }
 export const sparseSampleCodec = (prefix: string, words = 10) => {
   const f = sparseRecordFields(words);
@@ -263,11 +336,13 @@ export const sparseSampleCodec = (prefix: string, words = 10) => {
     var s:HistorySample;s.position=bitcast<vec3f>(vec3u(w[0],w[1],w[2]));s.faceIdx=w[3];
     s.contribution=bitcast<vec3f>(vec3u(w[4],w[5],w[6]));s.objectIdx=select(w[7]&0x7fffffffu,0xffffffffu,w[7]==0xffffffffu);
     s.frontFace=select(w[7]>>31u,0u,w[7]==0xffffffffu);s.birth=w[8];s.priority=${f.priority ? 'w[9]' : '0u'};s.weight=1.;
-    ${f.gi ? `s.gi=GIState(w[${f.state}],w[${f.state + 1}],0u,w[${f.flags}]);s.giError=bitcast<f32>(w[${f.error}]);` : ''}return s;
+    ${f.gi ? `s.gi=GIState(w[${f.state}],w[${f.state + 1}],0u,w[${f.flags}]);s.giError=bitcast<f32>(w[${f.error}]);` : ''}
+    ${f.gradients ? `s.radianceGradientU=bitcast<vec3f>(vec3u(w[${f.gradient}],w[${f.gradient + 1}],w[${f.gradient + 2}]));s.radianceGradientV=bitcast<vec3f>(vec3u(w[${f.gradient + 3}],w[${f.gradient + 4}],w[${f.gradient + 5}]));` : ''}return s;
   }
   fn ${prefix}Encode(s:HistorySample)->array<u32,${words}>{
     let p=bitcast<vec3u>(s.position);let c=bitcast<vec3u>(s.contribution);
-    return array<u32,${words}>(p.x,p.y,p.z,s.faceIdx,c.x,c.y,c.z,select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==0xffffffffu),s.birth${f.priority ? ',s.priority' : ''}${f.gi ? ',s.gi.updates,s.gi.lastUpdate,s.gi.flags,bitcast<u32>(s.giError)' : ''});
+    ${f.gradients ? 'let gu=bitcast<vec3u>(s.radianceGradientU);let gv=bitcast<vec3u>(s.radianceGradientV);' : ''}
+    return array<u32,${words}>(p.x,p.y,p.z,s.faceIdx,c.x,c.y,c.z,select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==0xffffffffu),s.birth${f.priority ? ',s.priority' : ''}${f.gi ? ',s.gi.updates,s.gi.lastUpdate,s.gi.flags,bitcast<u32>(s.giError)' : ''}${f.gradients ? ',gu.x,gu.y,gu.z,gv.x,gv.y,gv.z' : ''});
   }
 `;
 };
@@ -292,7 +367,7 @@ export function sparseSampleAccessors(
         (name) => `
       fn ${name.toLowerCase()}SampleBirth(slot:u32)->u32{return primarySparse${name}Word(slot,8u);}
       fn load${name}Sample(slot:u32)->HistorySample{let at=primarySparse${name}Address(slot);var w:array<u32,${layout.recordWords}>;for(var k=0u;k<${layout.recordWords}u;k++){w[k]=primarySparse${name}At(at,k);}return primarySparseDecode(w);}
-      fn load${name}Geometry(slot:u32)->HistorySample{let at=primarySparse${name}Address(slot);var w:array<u32,${layout.recordWords}>;for(var k=0u;k<4u;k++){w[k]=primarySparse${name}At(at,k);}w[7]=primarySparse${name}At(at,7u);w[8]=primarySparse${name}At(at,8u);${layout.recordWords > 9 ? `w[9]=primarySparse${name}At(at,9u);` : ''}return primarySparseDecode(w);}
+      fn load${name}Geometry(slot:u32)->HistorySample{let at=primarySparse${name}Address(slot);var w:array<u32,${layout.recordWords}>;for(var k=0u;k<4u;k++){w[k]=primarySparse${name}At(at,k);}w[7]=primarySparse${name}At(at,7u);w[8]=primarySparse${name}At(at,8u);${sparseRecordFields(layout.recordWords).priority || sparseRecordFields(layout.recordWords).gi ? `w[9]=primarySparse${name}At(at,9u);` : ''}return primarySparseDecode(w);}
       fn loadRaw${name}Radiance(slot:u32)->vec3f{let at=primarySparse${name}Address(slot);return vec3f(bitcast<f32>(primarySparse${name}At(at,4u)),bitcast<f32>(primarySparse${name}At(at,5u)),bitcast<f32>(primarySparse${name}At(at,6u)));}
       fn load${name}Radiance(slot:u32)->vec3f{return loadRaw${name}Radiance(slot);}
     `
@@ -328,11 +403,39 @@ export function sparseHistoryWGSL(
       : `${source}.${field}[${at}]`;
   };
   const metadata = split[0] ? `${current}.allocation` : `${current}.values`;
-  const planes = layout.planes
-    .map(
-      (
-        p
-      ) => `if cell>=${p.first}u&&cell<${p.first + p.width * p.height * p.layers}u {
+  let firstLevel = 0;
+  const levelStarts = layout.planes.map((p) => {
+    const result = firstLevel;
+    firstLevel += p.layers;
+    return result;
+  });
+  const uniform = layout.planes.every((p) => (p.layerScale ?? 1) === 1);
+  const geometry = `
+  const ${name}Layers=array<vec4u,${firstLevel}>(${layout.planes.flatMap((p) => p.levels.map((l) => `vec4u(${l.width}u,${l.height}u,${l.first}u,${l.tile}u)`)).join(',')});
+  const ${name}PlaneLayers=array<vec2u,${layout.planes.length}>(${layout.planes.map((p, i) => `vec2u(${levelStarts[i]}u,${p.layers}u)`).join(',')});
+  const ${name}PlaneCells=array<vec4u,${layout.planes.length}>(${layout.planes.map((p) => `vec4u(${p.first}u,${p.dense}u,${p.width * p.height}u,0u)`).join(',')});
+  ${uniform ? '' : `const ${name}LayerOwners=array<vec2u,${firstLevel}>(${layout.planes.flatMap((p, plane) => p.levels.map((_, layer) => `vec2u(${plane}u,${layer}u)`)).join(',')});`}
+  fn ${name}LayerSize(plane:u32,layer:u32)->vec2u{if plane>=${layout.planes.length}u{return vec2u(0);}let p=${name}PlaneLayers[plane];if layer>=p.y{return vec2u(0);}return ${name}Layers[p.x+layer].xy;}
+  fn ${name}LayerFirst(plane:u32,layer:u32)->u32{if plane>=${layout.planes.length}u{return 0xffffffffu;}let p=${name}PlaneLayers[plane];if layer>=p.y{return 0xffffffffu;}return ${name}Layers[p.x+layer].z;}
+  fn ${name}LayerCell(plane:u32,xy:vec2u,layer:u32)->u32{let size=${name}LayerSize(plane,layer);if any(xy>=size){return 0xffffffffu;}return ${name}LayerFirst(plane,layer)+xy.x+xy.y*size.x;}
+  fn ${name}CellInfo(cell:u32)->vec4u{
+    if cell>=${layout.cells}u{return vec4u(0xffffffffu);}
+    ${
+      uniform
+        ? `var plane=0u;${layout.planes.length > 1 ? `var hi=${layout.planes.length}u;while plane+1u<hi{let mid=(plane+hi)/2u;if ${name}PlaneCells[mid].x<=cell{plane=mid;}else{hi=mid;}}` : ''}
+    let p=${name}PlaneCells[plane];let size=${name}Layers[${name}PlaneLayers[plane].x].xy;
+    let local=cell-p.x;let pixel=local%p.z;return vec4u(plane,pixel%size.x,pixel/size.x,local/p.z);`
+        : `var lo=0u;var hi=${firstLevel}u;
+    while lo+1u<hi{let mid=(lo+hi)/2u;if ${name}Layers[mid].z<=cell{lo=mid;}else{hi=mid;}}
+    let level=${name}Layers[lo];let owner=${name}LayerOwners[lo];let pixel=cell-level.z;
+    return vec4u(owner.x,pixel%level.x,pixel/level.x,owner.y);`
+    }
+  }
+  `;
+  const planes = uniform
+    ? layout.planes
+        .map(
+          (p) => `if cell>=${p.first}u&&cell<${p.first + p.cells}u {
     let local=cell-${p.first}u;let layer=local/${p.width * p.height}u;
     let pixel=local%${p.width * p.height}u;
     if layer==0u{return vec4u(${p.dense}u+pixel,0u,0u,1u);}
@@ -340,10 +443,20 @@ export function sparseHistoryWGSL(
     let tile=${p.tile}u+(layer-1u)*${Math.ceil(p.width / 8) * Math.ceil(p.height / 8)}u+x/8u+(y/8u)*${Math.ceil(p.width / 8)}u;
     return vec4u(cell-${p.dense + p.width * p.height}u,${layout.masks}u+tile*2u+((y%8u)*8u+x%8u)/32u,1u<<(((y%8u)*8u+x%8u)%32u),0u);
   }`
-    )
-    .join('\n');
+        )
+        .join('\n') + 'return vec4u(0);'
+    : `
+    let info=${name}CellInfo(cell);if info.x==0xffffffffu{return vec4u(0);}
+    let p=${name}PlaneCells[info.x];
+    if info.w==0u{return vec4u(p.y+cell-p.x,0u,0u,1u);}
+    let level=${name}Layers[${name}PlaneLayers[info.x].x+info.w];
+    let x=info.y;let y=info.z;let tile=level.w+x/8u+(y/8u)*((level.x+7u)/8u);
+    let bit=(y%8u)*8u+x%8u;
+    return vec4u(cell-p.y-p.z,${layout.masks}u+tile*2u+bit/32u,1u<<(bit%32u),0u);
+  `;
   return /*wgsl*/ `
-  fn ${name}Cell(cell:u32)->vec4u{${planes}return vec4u(0);}
+  ${geometry}
+  fn ${name}Cell(cell:u32)->vec4u{${planes}}
   ${['Current', 'Previous']
     .map((which) => {
       const source = which === 'Current' ? current : previous;
@@ -497,7 +610,8 @@ export function createSparseHistory(
           (g.key !== undefined ? p.key === g.key : i === j) &&
           p.width === g.width &&
           p.height === g.height &&
-          p.layers === g.layers
+          p.layers === g.layers &&
+          (p.layerScale ?? 1) === (g.layerScale ?? 1)
       )
     );
     const compatible =
@@ -605,9 +719,10 @@ export function createSparseHistory(
       );
       if (layout.directory > 16) {
         header[12] = layout.shared ? 3 : 1;
-        config.grids.forEach((g, i) =>
-          header.set([g.width, g.height, g.layers, 0], 16 + i * 4)
-        );
+        config.grids.forEach((g, i) => {
+          header.set([g.width, g.height, g.layers, 0], 16 + i * 4);
+          new Float32Array(header.buffer)[19 + i * 4] = g.layerScale ?? 1;
+        });
       } else
         header.set(
           config.grids.map((g) => g.width),
@@ -837,7 +952,7 @@ export function createSparseHistory(
         @compute @workgroup_size(64) fn copy(@builtin(global_invocation_id) id:vec3u){
           let cell=id.x+id.y*${maxGroups}u*64u;if cell>=${layout.cells}u{return;}
           var sourceCell=0xffffffffu;
-          ${matches.map((p, i) => (p ? `if cell>=${layout.planes[i].first}u&&cell<${layout.planes[i].first + layout.planes[i].width * layout.planes[i].height * layout.planes[i].layers}u{sourceCell=cell-${layout.planes[i].first}u+${p.first}u;}` : '')).join('\n')}
+          ${matches.map((p, i) => (p ? `if cell>=${layout.planes[i].first}u&&cell<${layout.planes[i].first + layout.planes[i].cells}u{sourceCell=cell-${layout.planes[i].first}u+${p.first}u;}` : '')).join('\n')}
           if sourceCell==0xffffffffu{return;}
           for(var k=0u;k<${Math.min(from.capacity, layout.capacity)}u;k++){
             let slot=sourceCell*${from.capacity}u+k;let destination=cell*${layout.capacity}u+k;

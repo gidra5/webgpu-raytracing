@@ -7,6 +7,7 @@ import {
 } from './rays/settings';
 import { ratioVisibilityActive } from './visibilityCache';
 import { cacheGIShader } from './shaders/cacheGI';
+import { radianceGradientShader } from './shaders/radianceGradient';
 import { cachePresentationLayout } from './shaders/cachePresentation';
 import { type SparseHistoryLayout } from './sparseHistory';
 import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
@@ -23,7 +24,7 @@ import {
   type AppState,
 } from './store';
 import secondaryShader from './shaders/secondaryCache';
-import { rescueViewLayout } from './cacheViews';
+import { cacheLayerResolutionScale, rescueViewLayout } from './cacheViews';
 import { emptyMultiviewMetrics } from './multiview/types';
 import type {
   CacheSnapshot,
@@ -33,6 +34,7 @@ import type {
 import { trianglePlane, type SurfaceLookup } from './multiview/surfaces';
 import {
   createSparseHistory,
+  sparseGridCells,
   sparseHistoryAddress,
   sparseRecordFields,
   sparseHistoryLayoutFromHeader,
@@ -87,11 +89,18 @@ export function validateSecondaryAllocation(
         width: w,
         height: depth,
         layers,
+        layerScale: cacheLayerResolutionScale(s),
         key: `0/${i + 1}`,
       }));
-  const cells = grids.reduce((n, g) => n + g.width * g.height * g.layers, 0),
+  const cells = grids.reduce((n, g) => n + sparseGridCells(g), 0),
     slots = cells * retainedCapacity,
-    primary = width * height * layers * viewportSampleCapacity(s),
+    primary =
+      sparseGridCells({
+        width,
+        height,
+        layers,
+        layerScale: cacheLayerResolutionScale(s),
+      }) * viewportSampleCapacity(s),
     pixels = width * height,
     fresh = raySchedulerActive(s)
       ? rayBatchCapacity(pixels, s, limits) *
@@ -108,7 +117,7 @@ export function validateSecondaryAllocation(
     cacheRecordWords(s)
   );
   const main = validateSparseHistoryAllocation(
-    [{ width, height, layers }],
+    [{ width, height, layers, layerScale: cacheLayerResolutionScale(s) }],
     retainedCapacity,
     limits,
     cacheRecordWords(s)
@@ -135,10 +144,14 @@ export function validateSecondaryAllocation(
     (24 +
       2 * (1 + main.sampleReserve + aux.sampleReserve + fresh) +
       fresh * cacheRecordWords(s) +
-      primary +
-      5 * (pixels * layers + cells) +
+      (raySchedulerActive(s) ? pixels * layers : primary) +
+      4 * (main.layout.cells + cells) +
       Math.max(
-        pixels * layers,
+        main.layout.cells + cells,
+        raySchedulerActive(s) ? pixels * layers : 0
+      ) +
+      Math.max(
+        main.layout.cells,
         (main.layout.dense + main.reserve) * retainedCapacity
       ) +
       (aux.layout.dense + aux.reserve) * retainedCapacity) *
@@ -236,6 +249,7 @@ export function createSecondaryCache(
                 width,
                 height: state.store.reprojection.secondaryDepthResolution,
                 layers: state.store.gBuffer.layers,
+                layerScale: cacheLayerResolutionScale(state.store),
               })),
           capacity: viewportSampleCapacity(state.store),
           recordWords: cacheRecordWords(state.store),
@@ -299,11 +313,10 @@ export function createSecondaryCache(
     let cells = 0;
     grids.forEach((g) => {
       starts.push(cells);
-      cells += g.width * g.height * g.layers;
+      cells += sparseGridCells(g);
     });
     const slots = cells * capacity,
-      primarySlots =
-        width * height * layers * viewportSampleCapacity(state.store);
+      primarySlots = primaryStorage!().layout.cells * capacity;
     // Scratch phases reuse owner IDs and accepted flags for presentation.
     // Geometry stays in raster maps; inverse maps primary slots back to
     // their immutable sources so tracing can release records it replaces. After
@@ -334,18 +347,29 @@ export function createSecondaryCache(
     const metadataSlots = 1 + metadataPrimary + metadataAuxiliary + freshSlots;
     const inverseSlots = scheduled ? width * height * layers : primarySlots;
     const inverseWord = 4;
-    const countCells = width * height * layers + cells;
+    const countCells = primaryStorage!().layout.cells + cells;
     const countWord = inverseWord + inverseSlots;
     const offerCountWord = countWord + countCells * 2;
+    // Admission addresses cache cells; presentation reuses the same column for
+    // full-resolution display pixels/peels, even when cache layers are smaller.
+    const offerCountCapacity = Math.max(
+      countCells,
+      scheduled ? inverseSlots : 0
+    );
     const offerPrimary = Math.max(
-      width * height * layers,
+      usesLegacyGI(state.store) &&
+        (!presentation || independentOwners || backwardOnly)
+        ? width * height * layers
+        : primaryStorage!().layout.cells,
       (primaryStorage!().layout.dense + primaryStorage!().cells) * capacity
     );
     const offerSlots =
       offerPrimary +
       (sparse()!.layout.dense + sparse()!.reservation) * capacity;
     const intervalBase =
-      offerCountWord + countCells + (independentOwners ? countCells : 0);
+      offerCountWord +
+      offerCountCapacity +
+      (independentOwners ? countCells : 0);
     const intervalWord = Math.ceil(intervalBase / 2) * 2;
     const freshWord = intervalWord + countCells * 2;
     const metadataWords = freshWord + freshSlots * recordWords;
@@ -426,7 +450,17 @@ export function createSecondaryCache(
       // cannot recover a population copied linearly with the old cell stride.
       const preserved =
         !!retainedHistories &&
-        retainedGrid.every((v, i) => v === [width, height, depth, layers][i]);
+        retainedGrid.every(
+          (v, i) =>
+            v ===
+            [
+              width,
+              height,
+              depth,
+              layers,
+              cacheLayerResolutionScale(state.store),
+            ][i]
+        );
       for (const r of owned) if (!before.has(r)) allocation.add(r);
       return {
         get histories() {
@@ -475,6 +509,7 @@ export function createSecondaryCache(
         offerPrimary,
         offerSlots,
         offerCountWord,
+        offerCountCapacity,
         metadataWords,
         statsWord,
         independentOwners,
@@ -514,7 +549,13 @@ export function createSecondaryCache(
     previous = next;
     retainedHistories = next?.histories;
     retainedGrid = next
-      ? [next.width, next.height, next.depth, next.layers]
+      ? [
+          next.width,
+          next.height,
+          next.depth,
+          next.layers,
+          cacheLayerResolutionScale(state.store),
+        ]
       : [];
     return next;
   });
@@ -633,6 +674,7 @@ export function createSecondaryCache(
         width: r.width,
         height: r.height,
         layers: r.layers,
+        layerScale: cacheLayerResolutionScale(state.store),
         first: 0,
       },
       ...r.nativeLayout.planes,
@@ -659,15 +701,22 @@ export function createSecondaryCache(
           view: p.view,
           plane: p.kind,
           layer,
-          width: p.width,
-          height: p.height,
+          width: (group === 0 ? mainLayout : r.sparseLayout).planes[
+            group === 0 ? 0 : group - 1
+          ].levels[layer].width,
+          height: (group === 0 ? mainLayout : r.sparseLayout).planes[
+            group === 0 ? 0 : group - 1
+          ].levels[layer].height,
           capacity: r.capacity,
           occupancy: 1,
           lod: 0,
         });
-        for (let pixel = 0; pixel < p.width * p.height; pixel++) {
-          const local = p.first + pixel + layer * p.width * p.height,
-            cell = group === 0 ? local : r.width * r.height * r.layers + local;
+        const level = (group === 0 ? mainLayout : r.sparseLayout).planes[
+          group === 0 ? 0 : group - 1
+        ].levels[layer];
+        for (let pixel = 0; pixel < level.width * level.height; pixel++) {
+          const local = level.first + pixel,
+            cell = group === 0 ? local : mainLayout.cells + local;
           const c = inputCounts[cell],
             count = (c & 255) + ((c >>> 8) & 255) + ((c >>> 16) & 255);
           if (!count) continue;
@@ -691,6 +740,22 @@ export function createSecondaryCache(
               position: [fl[at], fl[at + 1], fl[at + 2]],
               normal: normal(object, face),
               radiance: [fl[at + 4], fl[at + 5], fl[at + 6]],
+              ...(sparseRecordFields(r.recordWords).gradients
+                ? {
+                    radianceGradient: {
+                      u: [
+                        fl[at + sparseRecordFields(r.recordWords).gradient],
+                        fl[at + sparseRecordFields(r.recordWords).gradient + 1],
+                        fl[at + sparseRecordFields(r.recordWords).gradient + 2],
+                      ] as const,
+                      v: [
+                        fl[at + sparseRecordFields(r.recordWords).gradient + 3],
+                        fl[at + sparseRecordFields(r.recordWords).gradient + 4],
+                        fl[at + sparseRecordFields(r.recordWords).gradient + 5],
+                      ] as const,
+                    },
+                  }
+                : {}),
               face,
               object,
               side: packed >>> 31,
@@ -704,8 +769,8 @@ export function createSecondaryCache(
             const first = records[samples[0]];
             fragments.push({
               dataset,
-              x: pixel % p.width,
-              y: Math.floor(pixel / p.width),
+              x: pixel % level.width,
+              y: Math.floor(pixel / level.width),
               position: first.position,
               normal: first.normal,
               face: first.face,
@@ -988,7 +1053,7 @@ export function createSecondaryCache(
         ${sparseHistoryWGSL('presentAux', r.sparseLayout, 'presentedAuxiliaryWords', 'presentedAuxiliaryWords', false)}
         fn loadPresentedGeometry(pixel:u32)->HistorySample {
           let source=presentedCacheWords[${r.inverseWord}u+pixel];
-          var s:HistorySample;if source==0xffffffffu{return ${fallback ? 'rayPresentedSample(pixel)' : 's'};}
+          var s:HistorySample;if source>=0xfffffffeu{return ${fallback ? 'rayPresentedSample(pixel)' : 's'};}
           if source<${r.primarySlots}u{return loadCurrentGeometry(source);}
           if source>=${r.primarySlots + r.slots}u{
             let at=${r.freshWord}u+(source-${r.primarySlots + r.slots}u)*${r.recordWords}u;
@@ -1021,7 +1086,7 @@ export function createSecondaryCache(
         ${x.bindVarBuffer('storage', 'rescueCurrent:RescuePayload', r.histories[1 - bank()])}
         ${sparseHistoryWGSL('auxSparse', r.sparseLayout, 'rescueCurrent', 'rescuePrevious', true, false, [true, false])}
         struct CacheAnchor{point:vec4u,normal:vec4f}
-        struct RescueInput{metadata:vec4u,inverse:array<atomic<u32>,${r.inverseSlots}>,cellCounts:array<u32,${r.countCells * 2}>,offerCounts:array<atomic<u32>,${r.countCells}>,${r.independentOwners ? `roundCounts:array<u32,${r.countCells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * r.recordWords}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,16>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>,` : ''}${plainMetadata ? 'transientControl:array<u32,4>,' : ''}transient:array<atomic<u32>>}
+        struct RescueInput{metadata:vec4u,inverse:array<atomic<u32>,${r.inverseSlots}>,cellCounts:array<u32,${r.countCells * 2}>,offerCounts:array<atomic<u32>,${r.offerCountCapacity}>,${r.independentOwners ? `roundCounts:array<u32,${r.countCells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * r.recordWords}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,16>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>,` : ''}${plainMetadata ? 'transientControl:array<u32,4>,' : ''}transient:array<atomic<u32>>}
 
         ${x.bindVarBuffer('storage', 'rescueInput:RescueInput', r.input)}
         ${r.presentationScratch ? x.bindVarBuffer('storage', 'presentationScratch:array<u32>', r.presentationScratch) : ''}
@@ -1050,6 +1115,7 @@ export function createSecondaryCache(
         ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
         ${secondaryShader(state.store, r, Math.min(256, device.limits.maxComputeWorkgroupsPerDimension), presentationOnly)}
         ${gi ? `struct CacheGIWork{${pointPool?.() ? '' : `queueCount:atomic<u32>,queuePadding:array<u32,3>,payloads:vec4u,dimensions:vec4u,capacities:vec4u,planes:array<vec4u,${r.grids.length}>,`}values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'cacheGI:CacheGIWork', gi.buffer)} ${gi.pairLinks ? x.bindVarBuffer('storage', 'giLayerPairLinks:array<u32>', gi.pairLinks) : ''} ${cacheGIShader(state.store, gi, plainMetadata)}` : ''}
+        ${sparseRecordFields(r.recordWords).gradients ? radianceGradientShader(r.recordWords, true, !!r.nativeLayout) : ''}
       `;
     },
     begin(encoder: GPUCommandEncoder, dispatch: Dispatch, changed: boolean) {
@@ -1148,7 +1214,7 @@ export function createSecondaryCache(
           dispatch(
             'rescueSnapshotCounts',
             encoder,
-            Math.ceil((r.width * r.height * r.layers + r.cells) / 64)
+            Math.ceil(r.countCells / 64)
           );
         else dispatch('rescueSelectOwners', encoder, migrationGroups);
         if (offers) {
@@ -1165,6 +1231,16 @@ export function createSecondaryCache(
           Math.ceil(r.countCells / 64)
         );
       }
+      if (
+        sparseRecordFields(r.recordWords).gradients &&
+        state.runtime.counter > 1
+      )
+        dispatch(
+          'cacheFitRadianceGradients',
+          encoder,
+          Math.ceil(r.countCells / 64),
+          'UV radiance gradient fit'
+        );
     },
     entryPoints() {
       const r = resources();
@@ -1174,6 +1250,14 @@ export function createSecondaryCache(
         !r.independentOwners &&
         !r.backwardOnly;
       return [
+        ...(sparseRecordFields(r.recordWords).gradients
+          ? [
+              'cacheFitRadianceGradients',
+              ...(state.store.reconstructionOptions.uvGradientFill
+                ? ['cacheFillGradientGaps']
+                : []),
+            ]
+          : []),
         ...(pointPool?.() && !r.independentOwners && !r.backwardOnly
           ? ['rescuePrepareMigration']
           : []),
@@ -1494,6 +1578,7 @@ export function createSecondaryCache(
         const result: {
           position: number[];
           radiance: number[];
+          radianceGradient?: { u: number[]; v: number[] };
           face: number;
           object: number;
           side: number;
@@ -1518,11 +1603,33 @@ export function createSecondaryCache(
           const cell = Math.floor(slot / r.capacity);
           let plane = r.starts.length - 1;
           while (cell < r.starts[plane]) plane--;
-          const local = cell - r.starts[plane],
-            width = r.planeWidths[plane];
+          const levelIndex = r.sparseLayout.planes[plane].levels.findIndex(
+            (l) => cell >= l.first && cell < l.first + l.width * l.height
+          );
+          const level = r.sparseLayout.planes[plane].levels[levelIndex],
+            local = cell - level.first,
+            width = level.width;
           result.push({
             position: Array.from(f.subarray(at, at + 3)),
             radiance: Array.from(f.subarray(at + 4, at + 7)),
+            ...(sparseRecordFields(r.recordWords).gradients
+              ? {
+                  radianceGradient: {
+                    u: Array.from(
+                      f.subarray(
+                        at + sparseRecordFields(r.recordWords).gradient,
+                        at + sparseRecordFields(r.recordWords).gradient + 3
+                      )
+                    ),
+                    v: Array.from(
+                      f.subarray(
+                        at + sparseRecordFields(r.recordWords).gradient + 3,
+                        at + sparseRecordFields(r.recordWords).gradient + 6
+                      )
+                    ),
+                  },
+                }
+              : {}),
             face: payload[at + 3],
             object:
               payload[at + 7] === 0xffffffff
@@ -1547,20 +1654,18 @@ export function createSecondaryCache(
               : {}),
             view: r.nativeLayout?.planes[plane].view ?? 0,
             plane: r.nativeLayout?.planes[plane].kind ?? plane + 1,
-            layer: Math.floor(local / (width * r.grids[plane].height)),
+            layer: levelIndex,
             x: local % width,
-            y: Math.floor(local / width) % r.grids[plane].height,
+            y: Math.floor(local / width),
             group:
               slot % r.capacity <
-              (u[historyBytes / 4 + r.width * r.height * r.layers + cell] & 255)
+              (u[historyBytes / 4 + r.primarySlots / r.capacity + cell] & 255)
                 ? 'own'
                 : slot % r.capacity <
-                    (u[
-                      historyBytes / 4 + r.width * r.height * r.layers + cell
-                    ] &
+                    (u[historyBytes / 4 + r.primarySlots / r.capacity + cell] &
                       255) +
                       ((u[
-                        historyBytes / 4 + r.width * r.height * r.layers + cell
+                        historyBytes / 4 + r.primarySlots / r.capacity + cell
                       ] >>>
                         8) &
                         255)

@@ -4,6 +4,7 @@ import {
   usesLegacyGI,
   cacheRecordWords,
   usesTransportHistory,
+  usesRadianceGradients,
   type RendererSettings,
 } from '../store';
 import { rayObservationLayout } from './integrator';
@@ -19,16 +20,7 @@ export const rayCacheAdmissionFrozen = () =>
   import.meta.env.DEV && freezeAdmission;
 
 export function raySchedulerActive(s: RendererSettings) {
-  return (
-    s.rayBudget.enabled &&
-    s.reprojection.enabled &&
-    (s.reprojection.secondaryPlanes || s.reprojection.secondaryViews) &&
-    s.shadingModel === ShadingModel.Diffuse &&
-    !usesTransportHistory(s) &&
-    s.camera.circleOfConfusion === 0 &&
-    s.camera.projectionType === ProjectionType.Perspective &&
-    !s.motionBlur.enabled
-  );
+  return usesRadianceGradients(s);
 }
 export const rayBatchSizes = [
   4096, 16384, 65536, 262144, 524288, 1048576, 2097152,

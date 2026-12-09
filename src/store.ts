@@ -64,6 +64,7 @@ export const defaultReconstructionOptions = {
   luminanceFloor: 0.01,
   separateObjects: true,
   fillHoles: false,
+  uvGradientFill: false,
   neighborAnchors: false,
   neighborMinimum: 5,
   neighborNormal: 0.95,
@@ -166,6 +167,7 @@ export const reconstructionParameters = [
   ),
   parameter('separateObjects', 'Separate objects', guidedFilters),
   parameter('fillHoles', 'Fill unsampled pixels', []),
+  parameter('uvGradientFill', 'UV-gradient gap reconstruction', []),
   parameter('neighborAnchors', 'Infer geometry from immediate neighbors', []),
   parameter('neighborMinimum', 'Minimum agreeing neighbors', [], 3, 8, 1),
   parameter('neighborNormal', 'Neighbor normal agreement', [], 0, 1, 0.01),
@@ -408,7 +410,8 @@ export const defaultSettings = {
     enabled: true,
     secondaryPlanes: true,
     secondaryViews: true,
-    secondaryDepthResolution: 512,
+    secondaryDepthResolution: 128,
+    layerResolutionScale: 0.75,
     cellFootprint: 2,
     visibilityCheck: false,
     searchRadius: 1,
@@ -416,20 +419,20 @@ export const defaultSettings = {
     debug: false,
   },
   gBuffer: {
-    layers: 3,
-    samples: 1,
+    layers: 7,
+    samples: 2,
     neighborSamples: 1,
     graceSamples: 1,
     policy: SampleRetention.KeepFirst,
   },
   depthLayer: 0,
-  resolutionScale: 0.5,
+  resolutionScale: 1,
   pixelRenderProbability: 1,
   rayBudget: {
     enabled: true,
     // Compatibility with saved settings; dispatch budgets count jobs.
     unit: 'samples' as 'queries' | 'samples',
-    scaling: 'per-pixel' as 'per-pixel' | 'fixed',
+    scaling: 'fixed' as 'per-pixel' | 'fixed',
     perPixel: 1,
     fixed: 65536,
   },
@@ -556,8 +559,7 @@ export function usesSixViewRescue(s: RendererSettings) {
   return (
     s.reprojection.secondaryViews &&
     s.reprojection.enabled &&
-    supportsSixViewRescue(s) &&
-    s.multiview.views.slice(1).some((v) => v.enabled)
+    supportsSixViewRescue(s)
   );
 }
 export function supportsSixViewRescue(s: RendererSettings) {
@@ -573,12 +575,28 @@ export type SettingsPatch = {
     ? Partial<RendererSettings[K]>
     : RendererSettings[K];
 };
-/** Sparse cache records carry GI state only while the shared field is active. */
+/** Gradient records belong to the adaptive diffuse cache. Compatibility
+ * renderers retain their compact record layouts and camera behavior. */
+export function usesRadianceGradients(s: RendererSettings) {
+  return (
+    s.rayBudget.enabled &&
+    s.reprojection.enabled &&
+    (s.reprojection.secondaryPlanes || s.reprojection.secondaryViews) &&
+    s.shadingModel === ShadingModel.Diffuse &&
+    !usesTransportHistory(s) &&
+    s.camera.circleOfConfusion === 0 &&
+    s.camera.projectionType === ProjectionType.Perspective &&
+    !s.motionBlur.enabled
+  );
+}
+/** Geometry and GI-state offsets stay fixed; adaptive records append two RGB
+ * derivatives after the existing record rather than adding another point table. */
 export function cacheRecordWords(s: RendererSettings) {
   return (
     9 +
     Number(s.gBuffer.policy === SampleRetention.UniformReservoir) +
-    (usesLegacyGI(s) ? 4 : 0)
+    (usesLegacyGI(s) ? 4 : 0) +
+    (usesRadianceGradients(s) ? 6 : 0)
   );
 }
 /** Accept old capture JSON at the boundary; application state only uses nested settings. */
@@ -597,23 +615,11 @@ export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
       'selection',
       'worldThreshold',
       'cellThreshold',
+      'views',
+      'depthResolution',
+      'limitDepthResolution',
     ])
       delete mv[name];
-    if (mv.views)
-      mv.views = mv.views.map((view: any) => {
-        const v = { ...view };
-        if (v.layers === undefined && Array.isArray(v.planes))
-          v.layers = Math.max(...v.planes.map((p: any) => p.layers));
-        for (const name of [
-          'planes',
-          'capacity',
-          'resolutionScale',
-          'occupancyScale',
-          'capacityScale',
-        ])
-          delete v[name];
-        return v;
-      });
     next.multiview = mv;
   }
   // Retired capture-only flag: there is no unassigned population or fallback mode.
@@ -713,6 +719,7 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'reprojection.pointAccuracy': [1e-8, 1],
   'reprojection.searchRadius': [0, 4],
   'reprojection.secondaryDepthResolution': [4, 4096, true],
+  'reprojection.layerResolutionScale': [0.01, 1],
   'reprojection.cellFootprint': [1, 2],
   'gBuffer.layers': [1, 16, true],
   'gBuffer.samples': [1, 64, true],
@@ -746,6 +753,11 @@ export function normalizeSettings(
         : [[key, value] as const];
     for (const [path, raw] of values) {
       let value = raw;
+      if (
+        path === 'reprojection.layerResolutionScale' &&
+        (typeof value !== 'number' || value <= 0)
+      )
+        throw new Error(path + ' must be greater than zero');
       if (typeof value === 'number') {
         if (!Number.isFinite(value)) throw new Error(path + ' must be finite');
         const range = ranges[path];
@@ -890,6 +902,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
   if (keys.includes('bvh')) return 'acceleration';
   if (
     keys.includes('resolutionScale') ||
+    (patch.reprojection && 'layerResolutionScale' in patch.reprojection) ||
     (patch.camera && 'circleOfConfusion' in patch.camera) ||
     (patch.gi && 'enabled' in patch.gi) ||
     (patch.transport && 'method' in patch.transport) ||
@@ -1028,7 +1041,13 @@ export function createAppState() {
           .map((key) => [key, patch[key]])
       );
       if (!Object.keys(changed).length) return 'display' as SettingsEffect;
-      const effect = classifySettings(changed);
+      // Full settings snapshots also contain unchanged switches. Compare the
+      // resolved record ABI so numeric budget edits preserve accumulation,
+      // while entering/leaving the adaptive cache rebuilds its point records.
+      const effect =
+        cacheRecordWords(current) !== cacheRecordWords(next)
+          ? 'resources'
+          : classifySettings(changed);
       batch(() => {
         setStore(reconcile(next));
         if (effect === 'acceleration')

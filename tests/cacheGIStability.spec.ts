@@ -2,7 +2,6 @@ import { expect, it } from 'vitest';
 import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { NormalsType, SampleRetention, SkyboxType } from '../src/store';
-import { CacheResolution } from '../src/multiview/types';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
 it('keeps stationary Keep-first coverage while progressive GI learns from offscreen auxiliary nodes', async () => {
@@ -10,18 +9,6 @@ it('keeps stationary Keep-first coverage while progressive GI learns from offscr
   canvas.style.cssText = 'width:4px;height:4px';
   document.body.append(canvas);
   const state = createTestState();
-  const views = structuredClone(
-    state.store.multiview.views.map((v) => ({
-      ...v,
-      resolution: { ...v.resolution },
-    }))
-  );
-  views.forEach((v) => {
-    v.enabled = true;
-    v.resolutionMode = CacheResolution.Absolute;
-    v.resolution = { u: 4, v: 4, w: 8 };
-    v.layers = 2;
-  });
   state.setSettings({
     skybox: SkyboxType.None,
     normalsType: NormalsType.Flat,
@@ -35,11 +22,12 @@ it('keeps stationary Keep-first coverage while progressive GI learns from offscr
       policy: SampleRetention.KeepFirst,
     },
     reprojection: {
+      layerResolutionScale: 1,
       secondaryPlanes: true,
       secondaryViews: true,
       secondaryDepthResolution: 8,
     },
-    multiview: { views },
+
     gi: {
       enabled: true,
       bouncesDepth: 1,

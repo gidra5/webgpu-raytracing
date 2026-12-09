@@ -69,6 +69,9 @@ export default (
     !r.backwardOnly;
   const compactSources =
     r.primaryLayout.shared && !r.independentOwners && !r.backwardOnly;
+  const scaledLayers =
+    r.primaryLayout.planes.some((p) => (p.layerScale ?? 1) !== 1) ||
+    r.sparseLayout.planes.some((p) => (p.layerScale ?? 1) !== 1);
   const classifiedPresentation = !!r.presentation && compactSources;
   const cellSignatures =
     r.primaryLayout.shared &&
@@ -126,6 +129,15 @@ export default (
   @compute @workgroup_size(64) fn cacheGIClearCandidates(@builtin(global_invocation_id) id:vec3u){let i=rescueInvocation(id);if i>=${r.queueSlots}u{return;}let fresh=${r.primaryFresh}u+i;rescueInput.fresh[fresh*${r.recordWords}u+8u]=0u;cacheSetOwnerState(cacheMetadata(CACHE_SOURCE_COUNT+fresh,false),0u);}
   fn cacheGIPlaneSize(plane:u32)->vec2u{${r.nativeLayout ? 'let pc=cachePlaneConfig(plane,false);return footprintSize(cacheKind(plane),pc.dims.xyz);' : 'return select(vec2u(select(viewport.y,viewport.x,plane<3u),rescueConfig.dims.z),viewport,plane==0u);'}}
   fn cacheGIPlaneLayers(plane:u32)->u32{return ${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`};}
+  // Cache grids shrink independently of full-resolution visibility maps.
+  fn cacheLayerSize(plane:u32,layer:u32)->vec2u{if plane==0u{return primarySparseLayerSize(0u,layer);}return auxSparseLayerSize(plane-1u,layer);}
+  fn cacheLayerXY(xy:vec2f,plane:u32,layer:u32)->vec2f{return xy*vec2f(cacheLayerSize(plane,layer))/vec2f(cacheGIPlaneSize(plane));}
+  fn cacheRasterPixel(info:vec4u)->vec2u{let size=cacheGIPlaneSize(info.x);return min(size-vec2u(1),vec2u((vec2f(info.yz)+.5)*vec2f(size)/vec2f(cacheLayerSize(info.x,info.w))));}
+  fn cacheLayerDims(plane:u32,layer:u32,dims:vec3u)->vec3u{let size=cacheLayerSize(plane,layer);var result=dims;let kind=${r.nativeLayout ? 'cacheKind(plane)' : 'plane'};if kind==0u{result.x=size.x;result.y=size.y;}else{result.z=size.y;if kind<3u{result.x=size.x;}else{result.y=size.x;}}return result;}
+  fn cacheInfo(cell:u32)->vec4u{if cell<CACHE_PRIMARY_CELLS{return primarySparseCellInfo(cell);}let info=auxSparseCellInfo(cell-CACHE_PRIMARY_CELLS);return vec4u(info.x+1u,info.yzw);}
+  fn cacheCell(plane:u32,xy:vec2u,depth:u32)->u32{if plane==0u{return primarySparseLayerCell(0u,xy,depth);}return CACHE_PRIMARY_CELLS+auxSparseLayerCell(plane-1u,xy,depth);}
+  fn cacheCellFromBase(plane:u32,xy:vec2f,depth:u32)->u32{return cacheCell(plane,vec2u(floor(cacheLayerXY(xy,plane,depth))),depth);}
+  fn cacheLayerBounds(bounds:vec4i,plane:u32,layer:u32)->vec4i{if any(bounds.xy>bounds.zw){return bounds;}let ratio=vec2f(cacheLayerSize(plane,layer))/vec2f(cacheGIPlaneSize(plane));if all(ratio==vec2f(1)){return bounds;}return vec4i(vec2i(floor(vec2f(bounds.xy)*ratio))-vec2i(1),vec2i(ceil(vec2f(bounds.zw+vec2i(1))*ratio)));}
   fn rescueCoreSelected(cell:u32,selected:ptr<function,array<HistorySample,${C}>>,count:u32)->u32{return cacheCoreCount(cell);}
   fn rescueRetainFresh(cell:u32,selected:ptr<function,array<HistorySample,${C}>>,count:ptr<function,u32>,sample:HistorySample){
     if !cacheContains(sample,cell)||!cacheCore(sample,cell){return;}
@@ -236,10 +248,10 @@ export default (
     ${r.nativeLayout ? 'let camera=rescueLocal(point.position);let view=cacheViewOwner(camera,rescueConfig.bounds.xy);let local=cacheViewPoint(camera,view);' : ''}
     for(var plane=0u;plane<rescueConfig.pad.w;plane++){
       ${r.nativeLayout ? 'if !cachePlaneAcceptsView(plane,view){continue;}let config=cachePlaneConfig(plane,false);if !cachePlaneAcceptsLocal(plane,local,config){continue;}let q=cacheCoordinatesLocal(local,plane,config);' : 'let q=cacheCoordinates(point,plane,false);'}if !(q.z>0.)||!all(abs(q)<vec3f(3.402823e38)){continue;}
-      let size=cacheGIPlaneSize(plane);let mid=vec2i(floor(q.xy));
-      for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
-        let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
-        for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
+      for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
+        let size=cacheLayerSize(plane,depth);let mid=vec2i(floor(cacheLayerXY(q.xy,plane,depth)));
+        for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+          let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
           let cell=cacheCell(plane,vec2u(xy),depth);let base=cacheBase(cell);
           ${cellSignatures ? 'let packed=cachePackedCounts(cell);let count=cacheCountFromPacked(packed);if count==0u||!cacheSignatureAllows(packed,triangleBit){continue;}' : 'let count=cacheCount(cell);if count==0u{continue;}'}let points=cacheCurrentCellPoints(cell);
           for(var k=0u;k<count;k++){let handle=cacheCurrentCellPoint(points,k);if handle==0u{continue;}let at=(handle-1u)*${r.recordWords}u;
@@ -343,13 +355,6 @@ export default (
     let width=select(viewport.y,viewport.x,plane<3u);
     return vec3f((horizontal*.5+.5)*f32(width),w*f32(rescueConfig.dims.z),z);
   }
-  fn cacheInfo(cell:u32)->vec4u{
-    if cell<CACHE_PRIMARY_CELLS{let pixel=cell%(viewport.x*viewport.y);return vec4u(0u,pixel%viewport.x,pixel/viewport.x,cell/(viewport.x*viewport.y));}
-    let local=cell-CACHE_PRIMARY_CELLS;var plane=3u;loop{if plane==0u||local>=rescueConfig.planes[plane].y{break;}plane--;}
-    let q=local-rescueConfig.planes[plane].y;let width=rescueConfig.planes[plane].x;
-    return vec4u(plane+1u,q%width,(q/width)%rescueConfig.dims.z,q/(width*rescueConfig.dims.z));
-  }
-  fn cacheCell(plane:u32,xy:vec2u,depth:u32)->u32{if plane==0u{return xy.x+xy.y*viewport.x+depth*viewport.x*viewport.y;}let row=rescueConfig.planes[plane-1u];return CACHE_PRIMARY_CELLS+row.y+xy.x+xy.y*row.x+depth*row.x*rescueConfig.dims.z;}
   fn cacheLayerChain(plane:u32,xy:vec2u)->u32{
     if plane==0u{return xy.x+xy.y*viewport.x;}
     let row=rescueConfig.planes[plane-1u];return viewport.x*viewport.y+row.y/${L}u+xy.x+xy.y*row.x;
@@ -362,23 +367,22 @@ export default (
     // Use the display projection's exact arithmetic for XY group boundaries.
     // Otherwise equivalent projection formulas can disagree by an ULP at an edge.
     if info.x==0u{p=projectHistorySample(sample);}
+    p=vec3f(cacheLayerXY(p.xy,info.x,info.w),p.z);
     return all(p.xy>=vec2f(info.yz))&&all(p.xy<vec2f(info.yz)+1.);
   }
   fn cacheGeometry(cell:u32)->vec4f{
-    let info=cacheInfo(cell);
-    if info.x==0u{return textureLoad(primaryGeometryMaps,vec2i(info.yz),i32(info.w),0);}
-    return textureLoad(layerGeometryMaps,vec2i(info.yz),i32((info.x-1u)*${L}u+info.w),0);
+    let info=cacheInfo(cell);let pixel=cacheRasterPixel(info);
+    if info.x==0u{return textureLoad(primaryGeometryMaps,vec2i(pixel),i32(info.w),0);}
+    return textureLoad(layerGeometryMaps,vec2i(pixel),i32((info.x-1u)*${L}u+info.w),0);
   }
   fn cacheIdentity(cell:u32)->vec2u {
-    let info=cacheInfo(cell);if info.x==0u{return textureLoad(primaryIdentityMaps,vec2i(info.yz),i32(info.w),0).xy;}
-    return textureLoad(layerIdentityMaps,vec2i(info.yz),i32((info.x-1u)*${L}u+info.w),0).xy;
+    let info=cacheInfo(cell);let pixel=cacheRasterPixel(info);if info.x==0u{return textureLoad(primaryIdentityMaps,vec2i(pixel),i32(info.w),0).xy;}
+    return textureLoad(layerIdentityMaps,vec2i(pixel),i32((info.x-1u)*${L}u+info.w),0).xy;
   }
   fn cacheEquation(cell:u32)->vec4f{
     let info=cacheInfo(cell);let g=cacheGeometry(cell);
     if dot(g.xyz,g.xyz)==0.{return vec4f(0);}
-    var identity:vec2u;
-    if info.x==0u{identity=textureLoad(primaryIdentityMaps,vec2i(info.yz),i32(info.w),0).xy;}
-    else{identity=textureLoad(layerIdentityMaps,vec2i(info.yz),i32((info.x-1u)*${L}u+info.w),0).xy;}
+    let identity=cacheIdentity(cell);
     let q=(viewInvMatrix*vec4f(g.xyz,0)).xyz;let n=vec3f(q.xy,-q.z);
     let point=rescueLocal((models[identity.y].world*vec4f(faces[identity.x].p0,1)).xyz);
     return vec4f(n,dot(n,point));
@@ -386,12 +390,12 @@ export default (
   fn cacheComputeDepthInterval(cell:u32)->vec3f{
     let info=cacheInfo(cell);let equation=cacheEquation(cell);
     if dot(equation.xyz,equation.xyz)==0.{return vec3f(0);}
-    var range=footprintInterval(info.x,info.yz,CACHE_FOOTPRINT,equation,rescueConfig.bounds,rescueConfig.map.xy,rescueConfig.dims.xyz);
+    var range=footprintInterval(info.x,info.yz,CACHE_FOOTPRINT,equation,rescueConfig.bounds,rescueConfig.map.xy,cacheLayerDims(info.x,info.w,rescueConfig.dims.xyz));
     if range.z==0.{return range;}
     // The tangent-plane range must remain conservative at silhouettes. Clipping
     // it at neighboring center-depth midpoints would remove valid parts of a
     // sloped surface (especially immediately behind a foreground edge).
-    let center=footprintPoint(info.x,vec2f(info.yz)+.5,equation,rescueConfig.bounds,rescueConfig.map.xy,rescueConfig.dims.xyz);
+    let center=footprintPoint(info.x,vec2f(info.yz)+.5,equation,rescueConfig.bounds,rescueConfig.map.xy,cacheLayerDims(info.x,info.w,rescueConfig.dims.xyz));
     let depth=footprintDepth(info.x,center.xyz);
     let tolerance=max(rescueConfig.map.z*select(1./center.z,1.,info.x==0u),2e-6*max(1.,abs(depth)));
     range.x-=tolerance;range.y+=tolerance;
@@ -400,7 +404,7 @@ export default (
   fn cacheDepthInterval(cell:u32)->vec3f{let range=rescueInput.intervals[cell];return vec3f(range,select(0.,1.,range.x<=range.y));}
   fn cacheContains(sample:HistorySample,cell:u32)->bool{
     if sample.objectIdx==MISS_OBJECT{return false;}
-    let info=cacheInfo(cell);let p=cacheCoordinates(sample,info.x,false);if p.z<=0.||!all(abs(p)<vec3f(3.402823e38)){return false;}
+    let info=cacheInfo(cell);let projected=cacheCoordinates(sample,info.x,false);let p=vec3f(cacheLayerXY(projected.xy,info.x,info.w),projected.z);if p.z<=0.||!all(abs(p)<vec3f(3.402823e38)){return false;}
     let primary=cacheCoordinates(sample,0u,false);if any(primary.xy<vec2f(0))||any(primary.xy>=viewportf){return false;}
     if info.x>0u{let local=rescueLocal(sample.position);let positive=select(local.x>=0.,local.y>=0.,info.x<3u);if positive!=(info.x%2u==1u){return false;}}
     let delta=p.xy-(vec2f(info.yz)+.5);if !all(delta>=vec2f(-CACHE_FOOTPRINT*.5))||!all(delta<vec2f(CACHE_FOOTPRINT*.5)){return false;}
@@ -411,13 +415,13 @@ export default (
   fn cacheAnchorSample(anchor:CacheAnchor)->HistorySample{var sample:HistorySample;sample.position=bitcast<vec3f>(anchor.point.xyz);sample.objectIdx=select(MISS_OBJECT,0u,anchor.point.w==1u);return sample;}
   fn cacheAnchorFor(cell:u32)->CacheAnchor{
     let info=cacheInfo(cell);if info.x==0u{
-      let surface=primaryRasterSurface(info.yz,info.w);var normal=surface.normal;
+      let surface=primaryRasterSurface(cacheRasterPixel(info),info.w);var normal=surface.normal;
       if surface.object!=MISS_OBJECT&&materials[faces[surface.face].materialIdx].doubleSided!=0u&&dot(normal,surface.position-viewMatrix[3].xyz)>0.{normal=-normal;}
       return CacheAnchor(vec4u(bitcast<vec3u>(surface.position),select(1u,2u,surface.object==MISS_OBJECT)),vec4f(normal,0));
     }
-    let plane=info.x-1u;let geometry=textureLoad(layerGeometryMaps,vec2i(info.yz),i32(plane*${L}u+info.w),0);
+    let geometry=cacheGeometry(cell);
     if dot(geometry.xyz,geometry.xyz)<=0.{return CacheAnchor(vec4u(0),vec4f(0));}
-    let point=footprintPoint(info.x,vec2f(info.yz)+.5,cacheEquation(cell),rescueConfig.bounds,rescueConfig.map.xy,rescueConfig.dims.xyz);
+    let point=footprintPoint(info.x,vec2f(info.yz)+.5,cacheEquation(cell),rescueConfig.bounds,rescueConfig.map.xy,cacheLayerDims(info.x,info.w,rescueConfig.dims.xyz));
     if point.w==0.{return CacheAnchor(vec4u(0),vec4f(0));}let local=vec3f(point.xy,-point.z);
     let world=(viewMatrix*vec4f(local,1)).xyz;return CacheAnchor(vec4u(bitcast<vec3u>(world),1u),vec4f(geometry.xyz,0));
   }
@@ -473,7 +477,10 @@ export default (
     let base=cacheBase(cell);
     ${
       r.primaryLayout.shared
-        ? `if unchanged{
+        ? `// A rebuilt scratch epoch recovered only the previous total count.
+    // Re-admit those references once to recover own/neighbor/grace groups;
+    // copying that total as a packed count would turn every record into own.
+    if unchanged&&rescueConfig.pad.z==0u{
       let packed=rescueInput.cellCounts[rescueConfig.pad.y*${primaryCells + r.cells}u+cell];
       rescueInput.cellCounts[(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+cell]=packed;
       for(var k=0u;k<cachePreviousCount(cell);k++){let source=base+k;let point=cachePointHandle(source,false);if point==0u{continue;}cacheReference(cell,k,point);rescueSetValue(4u+point,cell);cacheSetOwnerState(point,1u);}
@@ -498,7 +505,7 @@ export default (
     if anchor.point.w==0u{return false;}
     let sample=cacheAnchorSample(anchor);cacheDestination=cell;
     let oldCell=select(CACHE_PRIMARY_CELLS+(source-${P}u)/${C}u,source/SAMPLE_CAPACITY,source<${P}u);
-    let old=cacheInfo(oldCell);let bounds=cacheFootprintBounds(sample,anchor.normal.xyz,old.x,false);
+    let old=cacheInfo(oldCell);let bounds=cacheLayerBounds(cacheFootprintBounds(sample,anchor.normal.xyz,old.x,false),old.x,old.w);
     return all(vec2i(old.yz)>=bounds.xy)&&all(vec2i(old.yz)<=bounds.zw);
   }
   fn cacheCellFindsSource(source:u32,cell:u32,anchor:CacheAnchor)->bool {
@@ -517,13 +524,13 @@ export default (
   }
   ${
     directOffers
-      ? `// Nominal slots belong to observations in this exact display footprint.
+      ? `// Nominal slots belong to observations in this layer's exact cell footprint.
   // An unambiguous eligible home needs no tangent-anchor score or normal read.
   // Overlapping depth intervals retain the original general owner search.
   fn cacheUniquePrimaryHome(sample:HistorySample)->u32{
     let projected=projectHistorySample(sample);
     if projected.z<=0.||!all(abs(projected)<vec3f(3.402823e38))||any(projected.xy<vec2f(0))||any(projected.xy>=viewportf){return CACHE_NONE;}
-    let xy=vec2u(floor(projected.xy));var home=CACHE_NONE;
+    var home=CACHE_NONE;
     ${
       r.nativeLayout
         ? `let local=rescueLocal(sample.position);if cacheViewOwner(local,rescueConfig.bounds.xy)!=0u{return CACHE_NONE;}
@@ -533,8 +540,8 @@ export default (
         : ''
     }
     for(var depth=0u;depth<${L}u;depth++){
-      let cell=cacheCell(0u,xy,depth);if cacheCounts(cell).x>=${s.gBuffer.samples}u{continue;}
-      if !${r.nativeLayout ? 'cacheContainsCellProjection(cell,xy,p.xy,projectedDepth)' : 'cacheContains(sample,cell)'}{continue;}
+      let layerXY=cacheLayerXY(projected.xy,0u,depth);let cell=cacheCell(0u,vec2u(floor(layerXY)),depth);if cacheCounts(cell).x>=${s.gBuffer.samples}u{continue;}
+      if !${r.nativeLayout ? 'cacheContainsCellProjection(cell,vec2u(floor(layerXY)),cacheLayerXY(p.xy,0u,depth),projectedDepth)' : 'cacheContains(sample,cell)'}{continue;}
       if home!=CACHE_NONE{return CACHE_NONE;}home=cell;
     }
     return home;
@@ -555,15 +562,18 @@ export default (
     ${r.nativeLayout ? 'let camera=rescueLocal(sample.position);let view=cacheViewOwner(camera,rescueConfig.bounds.xy);let local=cacheViewPoint(camera,view);' : ''}
     ${directOffers ? `let cameraNormal0=(viewInvMatrix*vec4f(normal,0)).xyz;let cameraNormal=vec3f(cameraNormal0.xy,-cameraNormal0.z);let localNormal=${r.nativeLayout ? 'cacheViewPoint(cameraNormal,view)' : 'cameraNormal'};` : ''}
     for(var plane=0u;plane<${r.nativeLayout ? r.nativeLayout.planes.length + 1 : 5}u;plane++){
-      ${r.nativeLayout ? 'if !cachePlaneAcceptsView(plane,view){continue;}let pc=cachePlaneConfig(plane,false);if !cachePlaneAcceptsLocal(plane,local,pc){continue;}let p=cacheCoordinatesLocal(local,plane,pc);let projectedDepth=footprintDepth(cacheKind(plane),local);let size=footprintSize(cacheKind(plane),pc.dims.xyz);' : 'let p=cacheCoordinates(sample,plane,false);let size=select(vec2u(select(viewport.y,viewport.x,plane<3u),rescueConfig.dims.z),viewport,plane==0u);'}
-      if p.z<=0.||!all(abs(p)<vec3f(3.402823e38)){continue;}
+      ${r.nativeLayout ? 'if !cachePlaneAcceptsView(plane,view){continue;}let pc=cachePlaneConfig(plane,false);if !cachePlaneAcceptsLocal(plane,local,pc){continue;}let projected=cacheCoordinatesLocal(local,plane,pc);let projectedDepth=footprintDepth(cacheKind(plane),local);' : 'let projected=cacheCoordinates(sample,plane,false);'}
+      if projected.z<=0.||!all(abs(projected)<vec3f(3.402823e38)){continue;}
       ${
         r.nativeLayout
-          ? 'let kind=cacheKind(plane);let z=local.z;let dx=2.*z*pc.bounds.x/f32(pc.dims.x);let dy=2.*z*pc.bounds.y/f32(pc.dims.y);let dz=(pc.map.x+z)*pc.map.y/f32(pc.dims.z);let scale=select(select(max(dy,dz),max(dx,dz),kind<3u),max(dx,dy),kind==0u);let coreProjection=select(p.xy,projectHistorySample(sample).xy,plane==0u);'
+          ? 'let kind=cacheKind(plane);let z=local.z;let dx=2.*z*pc.bounds.x/f32(pc.dims.x);let dy=2.*z*pc.bounds.y/f32(pc.dims.y);let dz=(pc.map.x+z)*pc.map.y/f32(pc.dims.z);let scale=select(select(max(dy,dz),max(dx,dz),kind<3u),max(dx,dy),kind==0u);let baseCoreProjection=select(projected.xy,projectHistorySample(sample).xy,plane==0u);'
           : `let z=rescueLocal(sample.position).z;let dx=2.*z*rescueConfig.bounds.x/f32(viewport.x);let dy=2.*z*rescueConfig.bounds.y/f32(viewport.y);let dz=(rescueConfig.map.x+z)*rescueConfig.map.y/f32(rescueConfig.dims.z);let scale=select(select(max(dy,dz),max(dx,dz),plane<3u),max(dx,dy),plane==0u);${directOffers ? 'let kind=plane;let projectedDepth=footprintDepth(plane,rescueLocal(sample.position));' : ''}`
       }
-      let lo=max(vec2i(0),vec2i(floor(p.xy-.5-CACHE_FOOTPRINT*.5))+vec2i(1));let hi=min(vec2i(size)-vec2i(1),vec2i(floor(p.xy-.5+CACHE_FOOTPRINT*.5)));
-      for(var depth=0u;depth<${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`};depth++){for(var y=lo.y;y<=hi.y;y++){for(var x=lo.x;x<=hi.x;x++){
+      for(var depth=0u;depth<${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`};depth++){
+        let size=cacheLayerSize(plane,depth);let p=vec3f(cacheLayerXY(projected.xy,plane,depth),projected.z);
+        ${r.nativeLayout ? 'let coreProjection=cacheLayerXY(baseCoreProjection,plane,depth);' : ''}
+        let lo=max(vec2i(0),vec2i(floor(p.xy-.5-CACHE_FOOTPRINT*.5))+vec2i(1));let hi=min(vec2i(size)-vec2i(1),vec2i(floor(p.xy-.5+CACHE_FOOTPRINT*.5)));
+        for(var y=lo.y;y<=hi.y;y++){for(var x=lo.x;x<=hi.x;x++){
         let cell=cacheCell(plane,vec2u(vec2i(x,y)),depth);if !${r.nativeLayout ? 'cacheContainsCellProjection(cell,vec2u(vec2i(x,y)),p.xy,projectedDepth)' : 'cacheContains(sample,cell)'}{continue;}
         ${r.nativeLayout ? 'let core=all(coreProjection>=vec2f(f32(x),f32(y)))&&all(coreProjection<vec2f(f32(x),f32(y))+1.);' : ''}
         ${r.independentOwners ? 'let packed=rescueInput.roundCounts[cell];let selectionCounts=vec3u(packed&255u,(packed>>8u)&255u,(packed>>16u)&255u);' : 'let selectionCounts=cacheCounts(cell);'}
@@ -777,7 +787,7 @@ export default (
   }
   fn cacheVolumeBounds(cell:u32,plane:u32,current:bool)->vec4i{
     let info=cacheInfo(cell);let range=cacheDepthInterval(cell);if range.z==0.{return vec4i(1,1,0,0);}
-    let size=vec2f(footprintSize(info.x,rescueConfig.dims.xyz));
+    let size=vec2f(cacheLayerSize(info.x,info.w));
     let lo=max(vec2f(0),vec2f(info.yz)+.5-CACHE_FOOTPRINT*.5);let hi=min(size,vec2f(info.yz)+.5+CACHE_FOOTPRINT*.5);
     var vertices:array<vec3f,8>;var depths:array<f32,8>;
     var inverse=previousViewInvMatrix;var config=rescuePreviousConfig;if current{inverse=viewInvMatrix;config=rescueConfig;}
@@ -835,7 +845,7 @@ export default (
   fn cacheNeighborHint(i:u32)->CacheAnchor{
     let offsets=array<vec2i,8>(vec2i(-1,-1),vec2i(0,-1),vec2i(1,-1),vec2i(-1,0),vec2i(1,0),vec2i(-1,1),vec2i(0,1),vec2i(1,1));
     let pixel=vec2i(cacheDisplayPixel)+offsets[i];if any(pixel<vec2i(0))||any(pixel>=vec2i(viewport)){return CacheAnchor(vec4u(0),vec4f(0));}
-    return cacheAnchorFor(u32(pixel.x)+u32(pixel.y)*viewport.x+cacheDisplayLayer*viewport.x*viewport.y);
+    let surface=primaryRasterSurface(vec2u(pixel),cacheDisplayLayer);return CacheAnchor(vec4u(bitcast<vec3u>(surface.position),select(1u,2u,surface.object==MISS_OBJECT)),vec4f(surface.normal,0));
   }
   fn cacheSourceBefore(a:u32,b:u32)->bool{
     let x=rescueSource(a);let y=rescueSource(b);
@@ -885,13 +895,8 @@ export default (
   }
   fn cacheQueryPlane(center:vec2f,plane:u32,current:bool,exclude:HistorySample,hasExclude:bool){
     ${r.inlineVisibility ? '' : 'if cacheDisplay&&cacheWeight>=f32(cacheExpected){return;}'}
-    ${r.nativeLayout ? 'let pc=cachePlaneConfig(plane,false);let size=footprintSize(cacheKind(plane),pc.dims.xyz);' : 'let size=select(vec2u(select(viewport.y,viewport.x,plane<3u),rescueConfig.dims.z),viewport,plane==0u);'}let mid=vec2i(floor(center));
-    var bounds=vec4i(mid-vec2i(${radius}),mid+vec2i(${radius}));
-    // Presentation covers a display pixel's depth span. Cache migration stays a
-    // bounded backward search around its anchor; unmatched points are discarded.
-    if !cacheDisplay||(cacheDisplay&&plane>0u){bounds=cacheFootprintBounds(cachePlaneAnchor,cacheHintNormal,plane,current);}
-    bounds=vec4i(max(bounds.xy,vec2i(0)),min(bounds.zw,vec2i(size)-vec2i(1)));
-    // Resolve overlap rectangles once per query, not once per visited source cell.
+    let mid=vec2i(floor(center));var baseBounds=vec4i(mid-vec2i(${radius}),mid+vec2i(${radius}));
+    if !cacheDisplay||(cacheDisplay&&plane>0u){baseBounds=cacheFootprintBounds(cachePlaneAnchor,cacheHintNormal,plane,current);}
     var excluded:array<vec4i,10>;var exclusions=0u;
     if hasExclude{excluded[exclusions]=cacheFootprintBounds(exclude,cacheCameraNormal,plane,true);exclusions++;}
     if cacheDisplay&&cacheRecovering{
@@ -899,23 +904,21 @@ export default (
       if cacheSupportQueried{excluded[exclusions]=cacheFootprintBounds(cacheSupport,worldNormalForGeometry(Geometry(cacheSupport.position,1,cacheSupport.faceIdx,cacheSupport.objectIdx)),plane,true);exclusions++;}
       for(var hint=0u;hint<cacheRecoveryThrough;hint++){let old=cacheNeighborHint(hint);if old.point.w==1u{excluded[exclusions]=cacheFootprintBounds(cacheAnchorSample(old),old.normal.xyz,plane,true);exclusions++;}}
     }
-    for(var y=bounds.y;y<=bounds.w;y++){for(var x=bounds.x;x<=bounds.z;x++){
-      let xy=vec2i(x,y);
-      var seen=false;for(var k=0u;k<exclusions;k++){seen=seen||(all(xy>=excluded[k].xy)&&all(xy<=excluded[k].zw));}if seen{continue;}
-      ${r.inlineVisibility ? '' : `var occupied=0xffffffffu;if current{occupied=atomicLoad(&rescueInput.offerCounts[cacheLayerChain(plane,vec2u(xy))]);}`}
-      for(var depth=0u;depth<${import.meta.env.DEV ? `select(${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`},min(${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`},cachePresentationLayers),cacheDisplay)` : r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`};depth++){
+    for(var depth=0u;depth<${import.meta.env.DEV ? `select(${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`},min(${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`},cachePresentationLayers),cacheDisplay)` : r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`};depth++){
+      let size=cacheLayerSize(plane,depth);
+      let projected=cacheLayerBounds(baseBounds,plane,depth);
+      let bounds=vec4i(max(projected.xy,vec2i(0)),min(projected.zw,vec2i(size)-vec2i(1)));
+      for(var y=bounds.y;y<=bounds.w;y++){for(var x=bounds.x;x<=bounds.z;x++){
+        let xy=vec2i(x,y);var seen=false;
+        for(var k=0u;k<exclusions;k++){let range=cacheLayerBounds(excluded[k],plane,depth);seen=seen||(all(xy>=range.xy)&&all(xy<=range.zw));}if seen{continue;}
+        ${!scaledLayers && !r.inlineVisibility ? 'if current{let occupied=atomicLoad(&rescueInput.offerCounts[cacheLayerChain(plane,vec2u(xy))]);if (occupied&(1u<<depth))==0u{continue;}}' : ''}
         let cell=cacheCell(plane,vec2u(xy),depth);
-        // Presence bits allow sparse gaps. Stop only
-        // when there are no deeper occupied cells at this grid coordinate.
-        ${r.inlineVisibility ? '' : `if current{if (occupied>>depth)==0u{break;}if (occupied&(1u<<depth))==0u{continue;}}`}
-        let base=cacheBase(cell);var count=cachePreviousCount(cell);if current{count=cacheCount(cell);}
-        // Current XY ownership lets presentation skip the unrelated regular group.
-        // Grace may contain either own-footprint or neighboring observations.
+        let base=cacheBase(cell);var count=cachePreviousCount(cell);if current{count=cacheCount(cell);}if count==0u{continue;}
         var first=0u;var skipStart=CACHE_NONE;var skipEnd=0u;
-        if cacheDisplay&&current&&plane==0u{let n=cacheCounts(cell);if all(vec2u(xy)==cacheDisplayPixel){skipStart=n.x;skipEnd=n.x+n.y;}else{first=n.x;}}
+        if cacheDisplay&&current&&plane==0u&&all(size==viewport){let n=cacheCounts(cell);if all(vec2u(xy)==cacheDisplayPixel){skipStart=n.x;skipEnd=n.x+n.y;}else{first=n.x;}}
         var k=first;loop{if k==skipStart{k=skipEnd;}if k>=count{break;}cacheVisit(base+k,current);${r.inlineVisibility ? '' : 'if cacheDisplay&&cacheWeight>=f32(cacheExpected){return;}'}k++;}
-      }
-    }}
+      }}
+    }
   }
   var<private> cachePlaneAnchor:HistorySample;
   fn cacheQuerySpatial(anchor:HistorySample,current:bool,firstPlane:u32,exclude:HistorySample,hasExclude:bool){
@@ -937,7 +940,7 @@ export default (
     cacheQueryPendingFresh();
     // Neighboring previous cells remain discoverable when a geometry center
     // ray misses a thin patch or chooses a different surface in this bucket.
-    cacheQueryPlane(vec2f(info.yz)+.5,info.x,false,empty,false);
+    cacheQueryPlane((vec2f(info.yz)+.5)*vec2f(cacheGIPlaneSize(info.x))/vec2f(cacheLayerSize(info.x,info.w)),info.x,false,empty,false);
     if anchor.point.w!=0u{let sample=cacheAnchorSample(anchor);cacheHintNormal=anchor.normal.xyz;cacheQuerySpatial(sample,false,0u,empty,false);
     }
     // A previous retained fragment also supplies an anchor when raster coverage
@@ -974,8 +977,8 @@ export default (
   }
   fn rescueInPrimary(sample:HistorySample)->bool{
     let p=projectHistorySample(sample);if p.z<=0.||any(p.xy<vec2f(0))||any(p.xy>=viewportf){return false;}let center=vec2i(floor(p.xy));
-    for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){let pixel=center+vec2i(x,y);if any(pixel<vec2i(0))||any(pixel>=vec2i(viewport)){continue;}let key=u32(pixel.x)+u32(pixel.y)*viewport.x;
-      for(var depth=0u;depth<${L}u;depth++){for(var k=0u;k<${C}u;k++){let slot=(key+depth*viewport.x*viewport.y)*SAMPLE_CAPACITY+k;if currentSampleBirth(slot)!=0u&&rescueSame(sample,loadCurrentGeometry(slot)){return true;}}}
+    for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){let pixel=center+vec2i(x,y);if any(pixel<vec2i(0))||any(pixel>=vec2i(viewport)){continue;}
+      for(var depth=0u;depth<${L}u;depth++){for(var k=0u;k<${C}u;k++){let slot=cacheCellFromBase(0u,vec2f(pixel)+.5,depth)*SAMPLE_CAPACITY+k;if currentSampleBirth(slot)!=0u&&rescueSame(sample,loadCurrentGeometry(slot)){return true;}}}
     }}return false;
   }
   // Kept for the explicit strict-surface diagnostic comparison only.
@@ -985,10 +988,11 @@ export default (
   fn cachePlacementFailure(source:u32,sample:HistorySample)->u32{
     var free=false;var hasRange=false;
     for(var plane=0u;plane<${r.nativeLayout ? r.nativeLayout.planes.length + 1 : 5}u;plane++){
-      let p=cacheCoordinates(sample,plane,false);if p.z<=0.||!all(abs(p)<vec3f(3.402823e38)){continue;}
-      ${r.nativeLayout ? 'let pc=cachePlaneConfig(plane,false);let size=footprintSize(cacheKind(plane),pc.dims.xyz);' : 'let size=select(vec2u(select(viewport.y,viewport.x,plane<3u),rescueConfig.dims.z),viewport,plane==0u);'}
-      let lo=max(vec2i(0),vec2i(floor(p.xy-.5-CACHE_FOOTPRINT*.5))+vec2i(1));let hi=min(vec2i(size)-vec2i(1),vec2i(floor(p.xy-.5+CACHE_FOOTPRINT*.5)));
-      for(var layer=0u;layer<${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`};layer++){for(var y=lo.y;y<=hi.y;y++){for(var x=lo.x;x<=hi.x;x++){
+      let projected=cacheCoordinates(sample,plane,false);if projected.z<=0.||!all(abs(projected)<vec3f(3.402823e38)){continue;}
+      for(var layer=0u;layer<${r.nativeLayout ? 'cachePlaneLayers(plane)' : `${L}u`};layer++){
+        let size=cacheLayerSize(plane,layer);let p=vec3f(cacheLayerXY(projected.xy,plane,layer),projected.z);
+        let lo=max(vec2i(0),vec2i(floor(p.xy-.5-CACHE_FOOTPRINT*.5))+vec2i(1));let hi=min(vec2i(size)-vec2i(1),vec2i(floor(p.xy-.5+CACHE_FOOTPRINT*.5)));
+        for(var y=lo.y;y<=hi.y;y++){for(var x=lo.x;x<=hi.x;x++){
         let cell=cacheCell(plane,vec2u(vec2i(x,y)),layer);if !cacheContains(sample,cell){continue;}hasRange=true;if !cacheRoom(source,sample,cell){continue;}
         free=true;if ${directOffers ? 'true' : 'cacheCellFindsSource(source,cell,cacheAnchorFor(cell))'}{return 2u;}
       }}}
@@ -1025,7 +1029,7 @@ export default (
         : `
     let metadata=cacheMetadata(source,true);rescueSetValue(4u+metadata,CACHE_NONE);
     ${
-      classifiedPresentation
+      classifiedPresentation || scaledLayers
         ? ''
         : `// Reuse the finished offer-count column as one layer mask per grid cell.
     // Packed assigned prefixes let exactly one source publish each occupied cell.
@@ -1093,7 +1097,7 @@ export default (
   var<private> cacheBackgroundReady:bool;
   var<private> cacheBackground:vec3f;
   fn cachePresent(cell:u32){
-    if cacheWeight==0.{let geometry=cacheGeometry(cell);if dot(geometry.xyz,geometry.xyz)==0.{
+    if cacheWeight==0.{let surface=primaryRasterSurface(cacheDisplayPixel,cacheDisplayLayer);if surface.object==MISS_OBJECT{
       if !cacheBackgroundReady{cacheBackground=primaryBackgroundRadiance(cameraBackgroundDirection(vec2f(cacheDisplayPixel)+.5,viewMatrix));cacheBackgroundReady=true;}
       // RGB is a direct display lookup. Zero alpha keeps it out of history counts.
       cacheSum=cacheBackground;
@@ -1110,7 +1114,7 @@ export default (
     ${r.inlineVisibility ? `cacheExpected=${s.gBuffer.samples}u;` : `cacheExpected=atomicLoad(&rescueInput.inverse[cell])${usesLegacyGI(s) ? '&0x7fffffffu' : ''};if cacheExpected==0u{cachePresent(cell);return;}`}
     var empty:HistorySample;cacheQueryFresh(${usesLegacyGI(s) ? '1u' : '0u'});cacheQueryPlane(vec2f(cacheDisplayPixel)+.5,0u,true,empty,false);
     ${r.inlineVisibility ? '' : 'if cacheWeight>=f32(cacheExpected){cachePresent(cell);return;}'}
-    let a=cacheAnchorFor(cell);let camera=cacheAnchorSample(a);cacheCameraHint=camera;cacheCameraNormal=a.normal.xyz;cacheCameraQueried=a.point.w==1u;if cacheCameraQueried{cacheHintNormal=cacheCameraNormal;cacheQuerySpatial(camera,true,1u,empty,false);}
+    let surface=primaryRasterSurface(cacheDisplayPixel,cacheDisplayLayer);let a=CacheAnchor(vec4u(bitcast<vec3u>(surface.position),select(1u,2u,surface.object==MISS_OBJECT)),vec4f(surface.normal,0));let camera=cacheAnchorSample(a);cacheCameraHint=camera;cacheCameraNormal=a.normal.xyz;cacheCameraQueried=a.point.w==1u;if cacheCameraQueried{cacheHintNormal=cacheCameraNormal;cacheQuerySpatial(camera,true,1u,empty,false);}
     ${r.inlineVisibility ? '' : 'if cacheWeight>=f32(cacheExpected){cachePresent(cell);return;}'}
     if cacheHasSupport${import.meta.env.DEV ? '&&cachePresentationRecovery' : ''}{cacheHintNormal=worldNormalForGeometry(Geometry(cacheSupport.position,1,cacheSupport.faceIdx,cacheSupport.objectIdx));cacheQuerySpatial(cacheSupport,true,1u,camera,cacheCameraQueried);cacheSupportQueried=true;}
     if cacheWeight<f32(min(cacheExpected,${s.gBuffer.samples}u))${import.meta.env.DEV ? '&&cachePresentationRecovery' : ''}{

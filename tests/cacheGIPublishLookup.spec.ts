@@ -204,7 +204,11 @@ it.each([13, 14])(
     const settings = {
       ...defaultSettings,
       gi: { ...defaultSettings.gi, enabled: true },
-      reprojection: { ...defaultSettings.reprojection, secondaryViews: true },
+      reprojection: {
+        layerResolutionScale: 1,
+        ...defaultSettings.reprojection,
+        secondaryViews: true,
+      },
     };
     setCacheGILookupOwnerFirst(true);
     const lookupSource = cacheGIShader(settings, {
@@ -273,6 +277,7 @@ it.each([13, 14])(
         fn cacheDepthInterval(cell:u32)->vec3f{return vec3f(0,1,1);}
         fn cacheCellDepthDistanceLowerBound(local:vec3f,kind:u32,range:vec3f)->f32{return select(0.,1000.,!nearestMode&&selectedQuery==0u);}
         fn cacheGIPlaneSize(plane:u32)->vec2u{return vec2u(1);}fn cacheGIPlaneLayers(plane:u32)->u32{return 2u;}
+        fn cacheLayerSize(plane:u32,layer:u32)->vec2u{return vec2u(1);}fn cacheLayerXY(xy:vec2f,plane:u32,layer:u32)->vec2f{return xy;}
         fn cacheCell(plane:u32,xy:vec2u,layer:u32)->u32{return plane*2u+layer;}
         fn cacheBase(cell:u32)->u32{return cell*${capacity}u;}fn cacheCount(cell:u32)->u32{return cellCounts[cell];}
         fn cachePackedCounts(cell:u32)->u32{return cellCounts[cell];}
@@ -282,8 +287,8 @@ it.each([13, 14])(
         fn cacheCurrentPointHandle(slot:u32)->u32{return handles[slot];}
         fn cacheInDomain(point:HistorySample)->bool{return true;}
         fn worldNormalForGeometry(geometry:Geometry)->vec3f{return vec3f(0,0,1);}
-        // A location-dependent emitter catches accidental use of the ray hit's
-        // UV/location or omission of its matched triangle, instance and side.
+        // Cached radiance is reconstructed at the query. A location-dependent
+        // emitter verifies subtraction at that query, with matching identity.
         fn giEmission(point:HistorySample)->vec3f{return vec3f(point.position.xy+vec2f(f32(point.faceIdx),f32(point.objectIdx))*.01,f32(point.frontFace)*.01);}
         ${exactLookup}${stableCacheGIAddress(recordWords)}${giPriorShader(true, true)}${cacheGIPublishLookup(recordWords, true)}
         ${lookupStruct}${nearestLookup}${originalLookup!}${cachedRadiance}
@@ -354,11 +359,7 @@ it.each([13, 14])(
             expect(Array.from(values.slice(at + 20, at + 23))).toEqual(
               Array.from(floats.slice(base, base + 3))
             );
-            const emission = [
-              floats[base] + i * 0.01,
-              floats[base + 1] + 0.07,
-              0.01,
-            ];
+            const emission = [(i >= 11 ? 0 : 0.1) + i * 0.01, 0.1 + 0.07, 0.01];
             emission.forEach((value, c) =>
               expect(values[at + 24 + c]).toBeCloseTo(
                 floats[base + 4 + c] - value,

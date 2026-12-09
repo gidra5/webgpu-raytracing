@@ -310,6 +310,8 @@ Saturated result looks like this
 
 There is still a significant noise visible
 
+here a sequence of camera moving around, with iterative GI and full scene sample cache reprojection. Here we render at full resolution (about 2K), with 65k samples per frame. interactive frame rate is about 15-25fps
+![[chrome_1aTY0lP0bj_1796816709.mp4]]
 # Reflection reprojection
 Suppose we compute a reflected point. During camera rotation we can trivially reproject it, as the actual direction of the ray doesnt change, it only moves across the screen.
 

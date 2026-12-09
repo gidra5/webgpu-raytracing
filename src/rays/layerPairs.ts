@@ -7,8 +7,8 @@ import { diffuseConnectionWGSL } from '../shaders/diffuseConnection';
  */
 export const layerPairPropagationWGSL = /* wgsl */ `
   ${diffuseConnectionWGSL}
-  fn rayLayerPairArea(sample:HistorySample,normal:vec3f,plane:u32)->f32{
-    let c=cachePlaneConfig(plane,false);let p=cacheLocal(sample.position,plane,false);
+  fn rayLayerPairArea(sample:HistorySample,normal:vec3f,plane:u32,layer:u32)->f32{
+    var c=cachePlaneConfig(plane,false);c.dims=vec4u(cacheLayerDims(plane,layer,c.dims.xyz),c.dims.w);let p=cacheLocal(sample.position,plane,false);
     let n=cacheLocalNormal(normal,plane);let kind=cacheKind(plane);
     if kind==0u{return p.z*p.z*4.*c.bounds.x*c.bounds.y/(f32(c.dims.x)*f32(c.dims.y)*max(abs(dot(n,vec3f(p.xy/p.z,1))),1e-8));}
     let axis=select(abs(n.x),abs(n.y),kind<3u);
@@ -43,7 +43,7 @@ export const layerPairPropagationWGSL = /* wgsl */ `
     let pixel=vec2u(floor(projected.xy));let identity=vec2u(source.faceIdx,source.objectIdx);
     var cell=CACHE_NONE;var depth=0u;
     for(var layer=0u;layer<cacheGIPlaneLayers(plane);layer++){
-      let candidate=cacheCell(plane,pixel,layer);
+      let candidate=cacheCellFromBase(plane,projected.xy,layer);
       if any(cacheIdentity(candidate)!=identity){continue;}
       let bounds=cacheDepthInterval(candidate);let z=footprintDepth(kind,cacheLocal(source.position,plane,false));
       if bounds.z!=0.&&z>=bounds.x&&z<bounds.y{cell=candidate;depth=layer;break;}
@@ -55,8 +55,8 @@ export const layerPairPropagationWGSL = /* wgsl */ `
     var outward=dot(localNormal,normalize(cacheLocal(source.position,plane,false)));
     if kind!=0u{outward=select(localNormal.x,localNormal.y,kind<3u)*select(-1.,1.,kind%2u==1u);}
     var neighborCell=CACHE_NONE;
-    if outward>0.{if depth+1u<cacheGIPlaneLayers(plane){neighborCell=cacheCell(plane,pixel,depth+1u);}}
-    else if depth>0u{neighborCell=cacheCell(plane,pixel,depth-1u);}
+    if outward>0.{if depth+1u<cacheGIPlaneLayers(plane){neighborCell=cacheCellFromBase(plane,projected.xy,depth+1u);}}
+    else if depth>0u{neighborCell=cacheCellFromBase(plane,projected.xy,depth-1u);}
     else if kind!=0u{
       let opposite=select(kind-1u,kind+1u,kind%2u==1u);
       for(var other=range.x;other<range.x+range.y;other++){
@@ -89,7 +89,7 @@ export const layerPairPropagationWGSL = /* wgsl */ `
     let shadingLod=surfaceLod;surfaceLod=0.;let blocked=sceneAnyHit(Ray(start,segment/extent),extent);surfaceLod=shadingLod;
     if blocked{return;}
     let population=max(1u,cacheCountFromPacked(cachePackedCounts(cell)));
-    let area=rayLayerPairArea(source,normal,plane)/f32(population);
+    let area=rayLayerPairArea(source,normal,plane,depth)/f32(population);
     let factor=diffuseConnectionFactor(info.surface.base,info.surface.normal,normal,source.position-sample.position,area,1./f32(range.y));
     // Bound the off-diagonal correction. Zero residual remains zero even if a
     // finite cache column misses geometry or its footprint is only approximate.

@@ -7,7 +7,6 @@ import {
   SampleRetention,
   SkyboxType,
 } from '../src/store';
-import { CacheResolution } from '../src/multiview/types';
 import { sparseRecordFields } from '../src/sparseHistory';
 import { createTestState } from './support/appState';
 import { cube } from './support/secondaryScene';
@@ -91,6 +90,7 @@ async function orbit(primaryHome: boolean, anchorScores: boolean) {
       policy: SampleRetention.KeepFirst,
     },
     reprojection: {
+      layerResolutionScale: 1,
       enabled: true,
       secondaryPlanes: true,
       secondaryViews: true,
@@ -99,13 +99,6 @@ async function orbit(primaryHome: boolean, anchorScores: boolean) {
     },
     multiview: {
       linearRange: 1,
-      depthResolution: 128,
-      views: Array.from({ length: 6 }, () => ({
-        enabled: true,
-        resolutionMode: CacheResolution.Absolute,
-        resolution: { u: 32, v: 32, w: 128 },
-        layers: 4,
-      })),
     },
     rayBudget: { enabled: true, scaling: 'per-pixel', perPixel: 1 },
     gi: { enabled: true, paused: false, bouncesDepth: 1, warmStart: false },

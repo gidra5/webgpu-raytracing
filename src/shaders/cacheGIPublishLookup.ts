@@ -16,6 +16,7 @@ export function cacheGIPublishLookup(
     ${cellSignatures ? 'let triangleBit=cacheTriangleBit(point.faceIdx,point.objectIdx);' : ''}
     let radius=max(1e-5,4.*max(rescueConfig.bounds.x/f32(viewport.x),rescueConfig.bounds.y/f32(viewport.y))*distance(point.position,viewMatrix[3].xyz));
     var best=radius*radius;var priorStopped=false;
+    ${fields.gradients ? 'var priorSlot=CACHE_NONE;var priorPosition=vec3f(0);' : ''}
     ${native ? 'let camera=rescueLocal(point.position);let ownerView=cacheViewOwner(camera,rescueConfig.bounds.xy);' : ''}
     let packedIdentity=point.objectIdx|(point.frontFace<<31u);
     for(var plane=0u;plane<rescueConfig.pad.w;plane++){
@@ -28,10 +29,10 @@ export function cacheGIPublishLookup(
           : 'let exactPlane=true;let priorPlane=!priorStopped;let q=cacheCoordinates(point,plane,false);'
       }
       if !(q.z>0.)||!all(abs(q)<vec3f(3.402823e38)){continue;}
-      let size=cacheGIPlaneSize(plane);let mid=vec2i(floor(q.xy));
-      for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
-        let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
-        for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
+      for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
+        let size=cacheLayerSize(plane,depth);let mid=vec2i(floor(cacheLayerXY(q.xy,plane,depth)));
+        for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+          let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
           let cell=cacheCell(plane,vec2u(xy),depth);${cellSignatures ? 'let packed=cachePackedCounts(cell);let count=cacheCountFromPacked(packed);if count==0u||!cacheSignatureAllows(packed,triangleBit){continue;}' : 'let count=cacheCount(cell);if count==0u{continue;}'}
           let priorCell=priorPlane${native ? '&&!(cacheCellDepthDistanceLowerBound(local,cacheKind(plane),cacheDepthInterval(cell))>sqrt(best)+tolerance)' : ''};
           if !exactPlane&&!priorCell{continue;}let range=cacheCurrentCellPoints(cell);
@@ -47,7 +48,7 @@ export function cacheGIPublishLookup(
             if birth==0u||birth>frame.counter||updated==0u||pointPool.values[base+${fields.state}u]<4u{continue;}
             let radiance=bitcast<vec3f>(vec3u(pointPool.values[base+4u],pointPool.values[base+5u],pointPool.values[base+6u]));
             if !all(abs(radiance)<vec3f(3.402823e38)){continue;}
-            best=metric;result.prior=radiance;result.priorFound=true;
+            best=metric;result.prior=radiance;result.priorFound=true;${fields.gradients ? 'priorSlot=physical|0x80000000u;priorPosition=position;' : ''}
           }
         }
       }}
@@ -55,6 +56,7 @@ export function cacheGIPublishLookup(
       // an exact owner. A closer prior in another plane must not replace it.
       if result.priorFound{priorStopped=true;}
     }
+    ${fields.gradients ? 'if result.priorFound{result.prior=radianceGradientPointAt(priorSlot,result.prior,priorPosition,point.position,point.faceIdx,point.objectIdx);}' : ''}
     return result;
   }
 `;

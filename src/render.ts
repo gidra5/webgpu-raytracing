@@ -40,6 +40,7 @@ import { jobSamplingModule } from './rays/sampling';
 import { rayCacheWGSL } from './rays/cache';
 import { raySchedulerActive } from './rays/settings';
 import { sampleHistoryMemoryLayout } from './shaders/sampleHistoryMemory';
+import { gradientReconstructionShader } from './shaders/gradientReconstruction';
 import {
   createSparseHistory,
   gatherSparseSamples,
@@ -160,6 +161,7 @@ export type CapturedLinearFrame = {
   pixels: Float32Array;
 };
 export type RetainedSample = {
+  radianceGradient?: { u: number[]; v: number[] };
   lens?: number[];
   position: number[];
   contribution: number[];
@@ -280,7 +282,16 @@ function validateFrameSize(
   validateSecondaryAllocation(settings, width, height, gpu.device.limits);
   if (secondaryCacheActive(settings))
     validateSparseHistoryAllocation(
-      [{ width, height, layers: settings.gBuffer.layers }],
+      [
+        {
+          width,
+          height,
+          layers: settings.gBuffer.layers,
+          layerScale: raySchedulerActive(settings)
+            ? settings.reprojection.layerResolutionScale
+            : 1,
+        },
+      ],
       viewportSampleCapacity(settings),
       gpu.device.limits,
       cacheRecordWords(settings)
@@ -394,6 +405,9 @@ function createFramePipeline(
               width: runtime.view[0],
               height: runtime.view[1],
               layers: store.gBuffer.layers,
+              layerScale: raySchedulerActive(store)
+                ? store.reprojection.layerResolutionScale
+                : 1,
             },
           ],
           capacity: viewportSampleCapacity(store),
@@ -523,7 +537,11 @@ function createFramePipeline(
     store.reconstruction >= ReconstructionFilter.Bilateral &&
     store.reconstructionOptions.diffuseLighting;
   const reconstructionResetKey = createMemo(() =>
-    JSON.stringify({ ...store.reconstructionOptions, emaRate: undefined })
+    JSON.stringify({
+      ...store.reconstructionOptions,
+      emaRate: undefined,
+      uvGradientFill: undefined,
+    })
   );
   const reconstructionData = createMemo(
     (
@@ -820,7 +838,8 @@ function createFramePipeline(
               : ''
           }
           fn bloomSurface(pixel:vec2i,layer:u32,previous:bool)->BloomSurface {
-            let bucket=u32(pixel.x)+u32(pixel.y)*${runtime.view[0]}u+layer*${runtime.view[0] * runtime.view[1]}u;
+            let displayBucket=u32(pixel.x)+u32(pixel.y)*${runtime.view[0]}u+layer*${runtime.view[0] * runtime.view[1]}u;
+            ${sparsePrimary() ? `let size=primarySparseLayerSize(0u,layer);let xy=(vec2u(pixel)*2u+1u)*size/(vec2u(${runtime.view[0]}u,${runtime.view[1]}u)*2u);let bucket=primarySparseLayerCell(0u,xy,layer);` : 'let bucket=displayBucket;'}
             for(var i=0u;i<SAMPLE_CAPACITY;i++) {
               var s:HistorySample;
               if previous{s=loadPrevious${fullSample ? 'Sample' : 'Geometry'}(bucket*SAMPLE_CAPACITY+i);}
@@ -837,7 +856,7 @@ function createFramePipeline(
               reconstruction && !lens
                 ? `
               var g:ReconstructionPixel;
-              if previous{g=bloomPreviousGeometry[bucket];}else{g=bloomCurrentGeometry[bucket];}
+              if previous{g=bloomPreviousGeometry[displayBucket];}else{g=bloomCurrentGeometry[displayBucket];}
               if g.moments.w>0.0{return BloomSurface(g.position.xyz,bitcast<u32>(g.position.w),g.normal.xyz,1u,vec2f(0));}
             `
                 : ''
@@ -1019,7 +1038,11 @@ function createFramePipeline(
         if g.depth>=1e8 {return vec3f(0);}
         return vec3f(1.0/(1.0+max(0.0,g.depth)));
       }
-      fn diagnosticGeometry(bucket:u32,previous:bool)->Geometry {
+      fn diagnosticBucket(bucket:u32)->u32 {
+        ${sparsePrimary() ? `let layer=bucket/(viewport.x*viewport.y);let size=primarySparseLayerSize(0u,layer);let xy=(vec2u(bucket%viewport.x,(bucket/viewport.x)%viewport.y)*2u+1u)*size/(viewport*2u);return primarySparseLayerCell(0u,xy,layer);` : 'return bucket;'}
+      }
+      fn diagnosticGeometry(displayBucket:u32,previous:bool)->Geometry {
+        let bucket=diagnosticBucket(displayBucket);
         for(var i=0u;i<SAMPLE_CAPACITY;i++) {
           var s:HistorySample;
           if previous{s=${usesTransportHistory(store) ? 'loadPreviousSample' : 'loadPreviousGeometry'}(bucket*SAMPLE_CAPACITY+i);}else{s=${usesTransportHistory(store) ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+i);}
@@ -1121,7 +1144,7 @@ function createFramePipeline(
           return vec3f(count / ${viewportSampleCapacity(store)}.0);
         } else if ${store.blitView == BlitView.SampleVariance} {
           var count=0.0;var mean=0.0;var m2=0.0;
-          for(var j=0u;j<SAMPLE_CAPACITY;j++){let sample=loadCurrentSample((idx+layer*viewport.x*viewport.y)*SAMPLE_CAPACITY+j);if sample.birth==0u{continue;}let luminance=dot(sample.contribution*sample.weight,vec3f(0.2126,0.7152,0.0722));count+=1.0;let delta=luminance-mean;mean+=delta/count;m2+=delta*(luminance-mean);}
+          for(var j=0u;j<SAMPLE_CAPACITY;j++){let sample=loadCurrentSample(diagnosticBucket(idx+layer*viewport.x*viewport.y)*SAMPLE_CAPACITY+j);if sample.birth==0u{continue;}let luminance=dot(sample.contribution*sample.weight,vec3f(0.2126,0.7152,0.0722));count+=1.0;let delta=luminance-mean;mean+=delta/count;m2+=delta*(luminance-mean);}
           let variance=m2/max(1.0,count-1.0)*exposure*exposure;return vec3f(variance/(1.0+variance));
         } else if ${store.blitView == BlitView.Depth} {
           return depthColor(diagnosticGeometry(idx+layer*viewport.x*viewport.y,false));
@@ -1870,11 +1893,29 @@ function createFramePipeline(
   const rescueBindingVariants = new Map<string, typeof rescuePipelines>();
   // Presentation never admits observations. Make this a shader constant so
   // native compilers can remove retention-only code before optimizing gathers.
-  const rescueShader = (entry: string) => (x: PipelineBuilder) =>
-    computeShader(
+  const rescueShader = (entry: string) => (x: PipelineBuilder) => {
+    if (entry === 'cacheFillGradientGaps') {
+      const output = postprocessInput().texture;
+      const rawOutput = output === imageTextureArray();
+      return (
+        computeShader(x, false, true) +
+        (rawOutput
+          ? ''
+          : x.bindStorageTexture(
+              'gradientOutput',
+              'write-only',
+              output,
+              true
+            )) +
+        `fn gradientPixelHasObservation(pixel:u32,depth:u32)->bool{return atomicLoad(&rescueInput.inverse[pixel+depth*viewport.x*viewport.y])!=CACHE_NONE;}` +
+        gradientReconstructionShader(!rawOutput)
+      );
+    }
+    return computeShader(
       x,
       entry === 'rescueCompose' || entry === 'rescueComposeClassified'
     );
+  };
   const prepareCachePipelines = async (
     check = () => {},
     signal?: AbortSignal
@@ -1900,6 +1941,9 @@ function createFramePipeline(
         geometryBuffer(),
         prevGeometryBuffer(),
         ...secondaryCache.rayBindingResources(),
+        ...(store.reconstructionOptions.uvGradientFill
+          ? [postprocessInput().texture]
+          : []),
       ].map((b) => {
         if (!b) return 0;
         let id = rayBufferIds.get(b);
@@ -2945,6 +2989,25 @@ function createFramePipeline(
       });
     }
     await finishStage('reconstruction');
+    if (
+      raySchedulerActive(store) &&
+      store.reconstructionOptions.uvGradientFill
+    ) {
+      const gapFill = rescuePipelines.get('cacheFillGradientGaps')!;
+      computePass(
+        encoder,
+        { label: 'UV-gradient gap reconstruction' },
+        (pass) => {
+          pass.setPipeline(gapFill.pipeline);
+          gapFill.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+          pass.dispatchWorkgroups(
+            Math.ceil(runtime.view[0] / 8),
+            Math.ceil(runtime.view[1] / 8),
+            store.gBuffer.layers
+          );
+        }
+      );
+    }
     motionBlur.encode(encoder, exposure?.vectorScale ?? 1);
     if (store.motionBlur.enabled && store.motionBlur.sampleTrue) {
       // Finish the center frame before changing shared geometry/lighting buffers.
@@ -3268,13 +3331,25 @@ function createFramePipeline(
         throw new Error('Sample coordinates are outside the history buffer.');
       const capacity = viewportSampleCapacity(store);
       const samples: RetainedSample[] = [];
+      const gradientReadback: ({ u: number[]; v: number[] } | undefined)[] = [];
       if (lastHistory && geometryData().includes(lastHistory)) {
-        const index =
-          x + y * runtime.view[0] + layer * runtime.view[0] * runtime.view[1];
+        const sparseLayout = sparsePrimary()?.layout;
+        const level = sparseLayout?.planes[0].levels[layer];
+        const index = level
+          ? level.first +
+            Math.min(
+              level.width - 1,
+              Math.floor(((x + 0.5) * level.width) / runtime.view[0])
+            ) +
+            Math.min(
+              level.height - 1,
+              Math.floor(((y + 0.5) * level.height) / runtime.view[1])
+            ) *
+              level.width
+          : x + y * runtime.view[0] + layer * runtime.view[0] * runtime.view[1];
         const layout = historyLayout();
         const sampleBytes = layout.logicalSampleBytes;
         const bytes = capacity * layout.sampleBytes;
-        const sparseLayout = sparsePrimary()?.layout;
         const readback = device.createBuffer({
           size: sparseLayout ? capacity * sparseLayout.recordWords * 4 : bytes,
           usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
@@ -3327,6 +3402,27 @@ function createFramePipeline(
                   const at = i * sparseLayout.recordWords;
                   const start = i * (usesLegacyGI(store) ? 16 : 12);
                   const fields = sparseRecordFields(sparseLayout.recordWords);
+                  if (fields.gradients) {
+                    const gradientFloats = new Float32Array(
+                      raw.buffer,
+                      raw.byteOffset,
+                      raw.length
+                    );
+                    gradientReadback[i] = {
+                      u: Array.from(
+                        gradientFloats.subarray(
+                          at + fields.gradient,
+                          at + fields.gradient + 3
+                        )
+                      ),
+                      v: Array.from(
+                        gradientFloats.subarray(
+                          at + fields.gradient + 3,
+                          at + fields.gradient + 6
+                        )
+                      ),
+                    };
+                  }
                   result.set(raw.subarray(at, at + 9), start);
                   if (fields.priority) result[start + 9] = raw[at + 9];
                   if (fields.gi) {
@@ -3430,6 +3526,8 @@ function createFramePipeline(
               weight: f[offset + 10],
               frontFace: u[offset + 11],
             };
+            if (gradientReadback[i])
+              sample.radianceGradient = gradientReadback[i];
             if (layout.transport) sample.identity = u[offset + 9];
             else if (layout.reservoir) sample.priority = u[offset + 9];
             if (usesLegacyGI(store))
