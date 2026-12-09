@@ -5,6 +5,23 @@ import {
   visibilityOptions,
 } from '../src/shaders/lighting';
 
+it('keeps GI history when layer-pair propagation is toggled and validates its type', () => {
+  const state = createAppState();
+  const revision = state.runtime.historyRevision;
+  try {
+    state.setSettings({ gi: { layerPairPropagation: true } });
+    expect(state.store.gi.layerPairPropagation).toBe(true);
+    expect(state.runtime.historyRevision).toBe(revision);
+    expect(() =>
+      normalizeSettings(defaultSettings, {
+        gi: { layerPairPropagation: 1 as never },
+      })
+    ).toThrow('Invalid GI layer-pair');
+  } finally {
+    state.disposeState();
+  }
+});
+
 it('validates ray budgets and preserves lighting history when only the budget changes', () => {
   const state = createAppState();
   const revision = state.runtime.historyRevision;

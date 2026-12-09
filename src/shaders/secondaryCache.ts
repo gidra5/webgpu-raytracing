@@ -9,6 +9,10 @@ import type { RescueViewLayout } from '../cacheViews';
 import { cacheViewProjection, cacheViewBounds } from './cacheViewProjection';
 import { cacheFootprintWGSL } from './cacheFootprint';
 import { partitionPointWGSL } from './search';
+import {
+  cacheCellSignaturesEnabled,
+  cacheCellSignatureWGSL,
+} from './cacheCellSignature';
 import { raySchedulerActive } from '../rays/settings';
 import { sparseSampleCodec, type SparseHistoryLayout } from '../sparseHistory';
 import {
@@ -66,6 +70,11 @@ export default (
   const compactSources =
     r.primaryLayout.shared && !r.independentOwners && !r.backwardOnly;
   const classifiedPresentation = !!r.presentation && compactSources;
+  const cellSignatures =
+    r.primaryLayout.shared &&
+    usesLegacyGI(s) &&
+    raySchedulerActive(s) &&
+    cacheCellSignaturesEnabled();
   const initializeRetainedOnly =
     classifiedPresentation &&
     !r.diagnosticCapacity &&
@@ -87,6 +96,7 @@ export default (
   const CACHE_FOOTPRINT=f32(${s.reprojection.cellFootprint});
   const CACHE_NONE=0xffffffffu;
   const CACHE_FRESH_EXACT_MISS=4u;
+  ${cellSignatures ? cacheCellSignatureWGSL : ''}
   ${
     import.meta.env.DEV
       ? `// Benchmark-only specialization; ordinary pipelines use all configured layers.
@@ -213,10 +223,16 @@ export default (
     else{if current{at=auxSparseCurrentAddress(slot-${P}u);}else{at=auxSparsePreviousAddress(slot-${P}u);}}
     if at==0xffffffffu{return 0u;}return at/${r.recordWords}u+1u;
   }
-  fn cacheReference(cell:u32,k:u32,point:u32){let slot=cacheBase(cell)+k;if slot<${P}u{primarySparseSetReference(slot,point);}else{auxSparseSetReference(slot-${P}u,point);}}
+  fn cacheReference(cell:u32,k:u32,point:u32){let slot=cacheBase(cell)+k;if slot<${P}u{primarySparseSetReference(slot,point);}else{auxSparseSetReference(slot-${P}u,point);}${
+    cellSignatures
+      ? `// Replacement can change identity without changing any quota count.
+    let counts=(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+cell;rescueInput.cellCounts[counts]&=0xffffffu;`
+      : ''
+  }}
   fn cacheExact(a:HistorySample,b:HistorySample)->bool{return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position);}
   // Existing cache indices are the spatial lookup; no second point hash table.
   fn cacheFindExact(point:HistorySample)->u32{
+    ${cellSignatures ? 'let triangleBit=cacheTriangleBit(point.faceIdx,point.objectIdx);' : ''}
     ${r.nativeLayout ? 'let camera=rescueLocal(point.position);let view=cacheViewOwner(camera,rescueConfig.bounds.xy);let local=cacheViewPoint(camera,view);' : ''}
     for(var plane=0u;plane<rescueConfig.pad.w;plane++){
       ${r.nativeLayout ? 'if !cachePlaneAcceptsView(plane,view){continue;}let config=cachePlaneConfig(plane,false);if !cachePlaneAcceptsLocal(plane,local,config){continue;}let q=cacheCoordinatesLocal(local,plane,config);' : 'let q=cacheCoordinates(point,plane,false);'}if !(q.z>0.)||!all(abs(q)<vec3f(3.402823e38)){continue;}
@@ -225,7 +241,7 @@ export default (
         let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
         for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
           let cell=cacheCell(plane,vec2u(xy),depth);let base=cacheBase(cell);
-          let count=cacheCount(cell);if count==0u{continue;}let points=cacheCurrentCellPoints(cell);
+          ${cellSignatures ? 'let packed=cachePackedCounts(cell);let count=cacheCountFromPacked(packed);if count==0u||!cacheSignatureAllows(packed,triangleBit){continue;}' : 'let count=cacheCount(cell);if count==0u{continue;}'}let points=cacheCurrentCellPoints(cell);
           for(var k=0u;k<count;k++){let handle=cacheCurrentCellPoint(points,k);if handle==0u{continue;}let at=(handle-1u)*${r.recordWords}u;
             let packed=pointPool.values[at+7u];if packed!=(point.objectIdx|(point.frontFace<<31u))||pointPool.values[at+3u]!=point.faceIdx{continue;}
             if all(point.position==bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u]))){return base+k;}}
@@ -241,7 +257,8 @@ export default (
 
   // Three contiguous groups in each compact bucket: own, neighbors, then grace.
   // Each count occupies one byte; no permanent per-sample category is needed.
-  fn cacheCounts(cell:u32)->vec3u{let p=rescueInput.cellCounts[(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+cell];return vec3u(p&255u,(p>>8u)&255u,(p>>16u)&255u);}
+  fn cachePackedCounts(cell:u32)->u32{return rescueInput.cellCounts[(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+cell];}
+  fn cacheCounts(cell:u32)->vec3u{let p=cachePackedCounts(cell);return vec3u(p&255u,(p>>8u)&255u,(p>>16u)&255u);}
   fn cacheSetCounts(cell:u32,n:vec3u){rescueInput.cellCounts[(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+cell]=n.x|(n.y<<8u)|(n.z<<16u);}
   fn cacheCount(cell:u32)->u32{let n=cacheCounts(cell);return n.x+n.y+n.z;}
   fn cacheStorageLimit(cell:u32)->u32{return ${C}u;}
@@ -1028,7 +1045,19 @@ export default (
   @compute @workgroup_size(64) fn rescueClassifyCoverage(@builtin(global_invocation_id) id:vec3u){
     let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS{return;}
     let count=cacheCount(cell);let base=cacheBase(cell);
-    for(var k=0u;k<count;k++){let source=base+k;${r.primaryLayout.shared ? 'cacheBindPoint(source,true);if cacheBoundPoint==0u{continue;}' : ''}rescueClassifyOne(source);}
+    ${cellSignatures ? 'var signature=0u;' : ''}
+    for(var k=0u;k<count;k++){let source=base+k;${r.primaryLayout.shared ? 'cacheBindPoint(source,true);if cacheBoundPoint==0u{continue;}' : ''}
+      ${
+        cellSignatures
+          ? `// Exact lookup also accepts immature or unmarked references. Include
+      // every nonzero handle, independently of presentation eligibility.
+      let at=(cacheBoundPoint-1u)*${r.recordWords}u;
+      signature|=cacheTriangleBit(pointPool.values[at+3u],pointPool.values[at+7u]&0x7fffffffu);`
+          : ''
+      }
+      rescueClassifyOne(source);
+    }
+    ${cellSignatures ? `let counts=(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+cell;rescueInput.cellCounts[counts]=cacheSignaturePack(rescueInput.cellCounts[counts],signature);` : ''}
   }
   ${
     classifiedPresentation && directOffers

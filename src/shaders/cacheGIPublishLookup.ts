@@ -2,13 +2,18 @@ import { sparseRecordFields } from '../sparseHistory';
 
 /** Publication needs either an exact owner or an initial compatible estimate.
  * Traverse their shared neighborhood once without narrowing either query. */
-export function cacheGIPublishLookup(words: number, native: boolean) {
+export function cacheGIPublishLookup(
+  words: number,
+  native: boolean,
+  cellSignatures = false
+) {
   const fields = sparseRecordFields(words);
   return /* wgsl */ `
   struct GIPublishLookup{slot:u32,prior:vec3f,priorFound:bool}
   fn giFindPublish(point:HistorySample)->GIPublishLookup{
     var result=GIPublishLookup(CACHE_NONE,vec3f(0),false);
     if giParameters.warmStart==0u||frame.counter==0u{result.slot=giFind(point);return result;}
+    ${cellSignatures ? 'let triangleBit=cacheTriangleBit(point.faceIdx,point.objectIdx);' : ''}
     let radius=max(1e-5,4.*max(rescueConfig.bounds.x/f32(viewport.x),rescueConfig.bounds.y/f32(viewport.y))*distance(point.position,viewMatrix[3].xyz));
     var best=radius*radius;var priorStopped=false;
     ${native ? 'let camera=rescueLocal(point.position);let ownerView=cacheViewOwner(camera,rescueConfig.bounds.xy);' : ''}
@@ -27,7 +32,7 @@ export function cacheGIPublishLookup(words: number, native: boolean) {
       for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
         let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
         for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
-          let cell=cacheCell(plane,vec2u(xy),depth);let count=cacheCount(cell);if count==0u{continue;}
+          let cell=cacheCell(plane,vec2u(xy),depth);${cellSignatures ? 'let packed=cachePackedCounts(cell);let count=cacheCountFromPacked(packed);if count==0u||!cacheSignatureAllows(packed,triangleBit){continue;}' : 'let count=cacheCount(cell);if count==0u{continue;}'}
           let priorCell=priorPlane${native ? '&&!(cacheCellDepthDistanceLowerBound(local,cacheKind(plane),cacheDepthInterval(cell))>sqrt(best)+tolerance)' : ''};
           if !exactPlane&&!priorCell{continue;}let range=cacheCurrentCellPoints(cell);
           for(var k=0u;k<count;k++){

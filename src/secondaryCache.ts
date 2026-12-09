@@ -543,12 +543,27 @@ export function createSecondaryCache(
       GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
     );
     if (metadata.byteLength) device.queue.writeBuffer(gi, 16, metadata);
+    const pairLinks =
+      pointPool?.() && state.store.gi.layerPairPropagation
+        ? buffer(
+            physicalSlots * 6,
+            'GI layer-pair connections',
+            GPUBufferUsage.STORAGE |
+              GPUBufferUsage.COPY_DST |
+              GPUBufferUsage.COPY_SRC
+          )
+        : undefined;
     onCleanup(() => {
       gi.destroy();
       owned.delete(gi);
+      if (pairLinks) {
+        pairLinks.destroy();
+        owned.delete(pairLinks);
+      }
     });
     return {
       buffer: gi,
+      pairLinks,
       physicalSlots,
       primaryPhysicalSlots,
       primarySlots: r.primarySlots,
@@ -794,8 +809,13 @@ export function createSecondaryCache(
             r.parameters,
             r.previousParameters,
             giResources()?.buffer,
+            giResources()?.pairLinks,
           ]
         : [];
+    },
+    rayResetLayerPairs(encoder: GPUCommandEncoder) {
+      const links = giResources()?.pairLinks;
+      if (links) encoder.clearBuffer(links);
     },
     rayLayout() {
       const r = resources();
@@ -1029,7 +1049,7 @@ export function createSecondaryCache(
         ${x.bindVarBuffer('uniform', 'rescueConfig:RescueConfig', r.parameters)}
         ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
         ${secondaryShader(state.store, r, Math.min(256, device.limits.maxComputeWorkgroupsPerDimension), presentationOnly)}
-        ${gi ? `struct CacheGIWork{${pointPool?.() ? '' : `queueCount:atomic<u32>,queuePadding:array<u32,3>,payloads:vec4u,dimensions:vec4u,capacities:vec4u,planes:array<vec4u,${r.grids.length}>,`}values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'cacheGI:CacheGIWork', gi.buffer)} ${cacheGIShader(state.store, gi, plainMetadata)}` : ''}
+        ${gi ? `struct CacheGIWork{${pointPool?.() ? '' : `queueCount:atomic<u32>,queuePadding:array<u32,3>,payloads:vec4u,dimensions:vec4u,capacities:vec4u,planes:array<vec4u,${r.grids.length}>,`}values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'cacheGI:CacheGIWork', gi.buffer)} ${gi.pairLinks ? x.bindVarBuffer('storage', 'giLayerPairLinks:array<u32>', gi.pairLinks) : ''} ${cacheGIShader(state.store, gi, plainMetadata)}` : ''}
       `;
     },
     begin(encoder: GPUCommandEncoder, dispatch: Dispatch, changed: boolean) {

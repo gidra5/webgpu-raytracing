@@ -1,5 +1,9 @@
 /** Bounded initialization from an established diffuse field; never a display splat. */
-export function giPriorShader(stable = false, native = false) {
+export function giPriorShader(
+  stable = false,
+  native = false,
+  cellSignatures = false
+) {
   return /*wgsl*/ `
   struct GIPrior{radiance:vec3f,found:bool}
   // Read only established points. During the prior pass, migration is complete
@@ -8,6 +12,7 @@ export function giPriorShader(stable = false, native = false) {
   fn giRetainedPrior(point:HistorySample,frozenPrevious:bool)->GIPrior{
     var result=GIPrior(vec3f(0),false);
     if giParameters.warmStart==0u||frame.counter==0u{return result;}
+    ${cellSignatures ? 'let triangleBit=cacheTriangleBit(point.faceIdx,point.objectIdx);' : ''}
     let radius=max(1e-5,4.*max(rescueConfig.bounds.x/f32(viewport.x),rescueConfig.bounds.y/f32(viewport.y))*distance(point.position,viewMatrix[3].xyz));
     var best=radius*radius;
     ${native ? 'let camera=rescueLocal(point.position);' : ''}
@@ -23,7 +28,7 @@ export function giPriorShader(stable = false, native = false) {
       for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
         let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
         for(var depth=0u;depth<cacheGIPlaneLayers(plane);depth++){
-          let cell=cacheCell(plane,vec2u(xy),depth);let count=cacheCount(cell);if count==0u{continue;}
+          let cell=cacheCell(plane,vec2u(xy),depth);${cellSignatures ? 'let packed=cachePackedCounts(cell);let count=cacheCountFromPacked(packed);if count==0u||!cacheSignatureAllows(packed,triangleBit){continue;}' : 'let count=cacheCount(cell);if count==0u{continue;}'}
           ${native ? 'if cacheCellDepthDistanceLowerBound(local,cacheKind(plane),cacheDepthInterval(cell))>sqrt(best)+tolerance{continue;}' : ''}
           ${stable ? 'let range=cacheCurrentCellPoints(cell);' : 'let base=cacheBase(cell);'}
           for(var k=0u;k<count;k++){

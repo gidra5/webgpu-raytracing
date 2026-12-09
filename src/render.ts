@@ -1,4 +1,8 @@
 import { createPointPool } from './pointPool';
+import {
+  canReuseRotationVisibility,
+  type RotationVisibilityFrame,
+} from './visibilityReuse';
 import { awaitAbortable } from './utils';
 import {
   createGeometryMaps,
@@ -53,6 +57,7 @@ import {
   SkyboxType,
   BlitView,
   ShadingModel,
+  ProjectionType,
   SampleRetention,
   usesTransportHistory,
   usesLegacyGI,
@@ -700,6 +705,7 @@ function createFramePipeline(
   const [prevView, setPrevView] = createSignal<mat4>(mat4.create(), {
     equals: (a, b) => a && mat4.exactEquals(a, b),
   });
+  let previousVisibilityFrame: RotationVisibilityFrame | undefined;
   const viewInvBuffer = reactiveUniformBuffer(
     16,
     viewInvMatrix,
@@ -1334,7 +1340,7 @@ function createFramePipeline(
                   'retainedOnly',
                   'sampleOffset',
                   'renderProbability',
-                  'padding',
+                  'rotationVisibilityReuse',
                 ].map((name, i) => ({
                   name,
                   type: i === 7 ? 'f32' : 'u32',
@@ -2489,6 +2495,20 @@ function createFramePipeline(
     const canReproject =
       store.reprojection.enabled && store.shadingModel === ShadingModel.Diffuse;
     if (motion && !canReproject && runtime.counter > 0) state.resetCounter();
+    const visibilityFrame: RotationVisibilityFrame = {
+      view: new Float32Array(view),
+      counter: runtime.counter,
+      historyRevision: runtime.historyRevision,
+      near: store.camera.near,
+      far: store.camera.far,
+      perspective: store.camera.projectionType === ProjectionType.Perspective,
+      lensRadius: store.camera.circleOfConfusion,
+      primaryGeometry: scheduled && primaryGeometryActive(store),
+    };
+    const rotationVisibilityReuse = canReuseRotationVisibility(
+      previousVisibilityFrame,
+      visibilityFrame
+    );
     const transportHistory = runtime.counter > 0;
     const resetBloom = bloomInvalid || (runtime.counter === 0 && !motion);
     sampling.update();
@@ -2510,6 +2530,9 @@ function createFramePipeline(
         ? 1
         : 0;
       tiles.data[(tile * tiles.stride) / 4 + 5] = store.reprojection.debug
+        ? 1
+        : 0;
+      tiles.data[(tile * tiles.stride) / 4 + 8] = rotationVisibilityReuse
         ? 1
         : 0;
     }
@@ -2825,6 +2848,7 @@ function createFramePipeline(
       setRuntime('rays', 'allowance', allowance);
       if (rayEpoch !== runtime.historyRevision) {
         p.reset(encoder);
+        secondaryCache.rayResetLayerPairs(encoder);
         rayEpoch = runtime.historyRevision;
       }
       encoder.clearBuffer(p.buffer, p.layout.outputWord * 4, pixels * 40);
@@ -3121,6 +3145,7 @@ function createFramePipeline(
     if (secondaryEnabled()) secondaryCache.finish();
     setRenderJSTime(performance.now() - now);
     setPrevView(view);
+    previousVisibilityFrame = visibilityFrame;
     lastHistory = submittedHistory;
     bloomInvalid = false;
     sampling.clock.advance(scheduled ? 1 : store.gi.samplesPerBounce);

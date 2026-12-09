@@ -1542,5 +1542,289 @@ probes, left-first stackless traversal, per-job-type dispatch splitting and
 workgroup-resident traversal stacks did not establish a useful complete-workload
 gain. A stochastic direct/indirect split nearly halved refinement time, but its
 equal-time per-point variance was about 2.2 times higher, so it was not adopted.
-Compact BVH4 traversal is the next controlled experiment; no wide hierarchy is
-currently used by production rendering.
+The BVH4 experiment is parked; no wide hierarchy is used by production
+rendering. Further work is judged by image error and convergence at equal wall
+time, including camera movement. Dispatch budgets, cache assignment and useful
+sample fields may change when that comparison supports them. A faster frame
+alone does not establish an improvement if it leaves a noisier or less complete
+image after the same elapsed time.
+
+### Cache lookup filtering and equal-time quality
+
+A conservative eight-bit triangle/object signature now occupies the spare upper
+byte of each existing cell-count word. Coverage classification builds it while
+already visiting that cell's references. Reference writes invalidate it; zero
+means unknown and cannot reject a candidate. GI matching and nearest-point
+queries use it before reading unrelated payloads. This adds no buffer or pass.
+GPU tests cover mixed/immature records, sparse directories, hash collisions,
+same-count replacement and incremental admission. Frozen Bistro query/RGB
+results matched, with lookup time 8.66 to 4.55 ms and the complete frozen job
+kernel 130.22 to 115.52 ms. These are frozen-kernel measurements, not total
+frame savings.
+
+Complete rendering was also compared with all affected pipelines switched
+together. Restarting cache, sampling clock and dispatch serial for each paired
+seed produced valid captures without allocation overflow or GPU errors. Across
+three alternating seed rounds, stationary wall-time medians were 140.50 versus
+116.69 ms, and moving medians 193.73 versus 184.70 ms. Individual runs varied
+substantially, so these medians are evidence of a useful filter, not a guaranteed
+percentage speedup.
+
+A separate equal-time experiment used two independent trial seeds, 15 seconds
+stationary followed by 15 seconds of a smooth closed camera trajectory. Each
+budget followed the same continuous trajectory in wall time. Two independent
+60-second 1-job/pixel runs formed the common noisy reference. Endpoint alignment
+used no lighting jobs. Capture, compression and setup were excluded from the
+rendering budget; final GPU drains were included. The Bistro scene preset uses
+Area-only mesh lighting and coherent GI sampling.
+
+| Jobs/pixel | Stationary FPS | Moving FPS | Stationary RGB RMSE | RMSE change stationary / moving |
+| ---------: | -------------: | ---------: | ------------------: | ------------------------------: |
+|          1 |           9.03 |       5.05 |             0.19898 |                         0% / 0% |
+|        0.5 |          15.79 |       7.12 |             0.20128 |                   +1.2% / +3.6% |
+|       0.25 |          25.40 |      10.06 |             0.20661 |                   +3.8% / +9.1% |
+|      0.125 |          37.72 |      12.23 |             0.21138 |                  +6.2% / +11.1% |
+
+These are means over the two seeds. Lower budgets alone did not establish equal
+quality and were not adopted as defaults. Moving quality is measured after the
+closed trajectory, not throughout it. The reference is the renderer's own
+longer-running cache result, not independent path-traced ground truth; its two
+foreground captures disagreed by 0.20277 RGB RMSE. The foreground mask excludes
+finite raster pixels uncovered in either reference, including intentional
+single-sided backfaces and potentially unresolved reference holes. Logical
+allocation remained 2,451,087,880 bytes across trials because reservations were
+shared and did not shrink between budgets.
+
+Actual fixed-root jobs separately measured 26.72 ms for direct lighting and
+71.24 ms for continuation, versus 97.43 ms together at 518,400 jobs. Continuation
+includes BSDF environment misses under the current MIS partition. Replaying
+32 independent observations at 65,536 immutable roots gave only about 10–12%
+held-out MSE improvement from separate direct/continuation means, before extra
+record and commit costs. That pilot does not justify a persistent component
+layout change yet. Category-grouped ray replay is a throughput diagnostic;
+its timings must not be summed as a full-frame profile.
+
+Layer-zero visibility can also reuse the previous frame's proven point segment
+during a pure camera rotation. The host requires the same f32 camera origin,
+history revision and clipping settings, with adjacent submitted frames. The
+shader requires a previous visible layer-zero result, a nondecreasing effective
+near bound, and the complete point/tolerance band inside current clipping.
+Translation, hidden/deeper results, stale proofs and incompatible projections
+fall back to ordinary visibility. No new buffer or pass is used. Real-BVH GPU
+fixtures cover cutouts, clipping exposure, transformed geometry, sides and
+frame-stamp wrap. In two Bistro zero-lighting-budget panning comparisons, total
+wall time changed from 37.91/38.40 to 32.09/31.76 ms. The translating control
+retained its roughly 24 ms visibility-classification cost. These isolate cache
+work and do not establish 30 FPS with lighting enabled.
+
+Two additional continuation/direct-light proposals were not adopted:
+
+- A flat owner-view XY SSRT walk accepted only 15–18% of bounce rays within
+  64/128 cells; most exhausted the walk budget and used BVH fallback. About a
+  quarter of accepted endpoints missed nearer geometry. The 64-cell hybrid
+  continuation cost 65.62 ms versus 55.53 ms exact at 518,400 jobs, before
+  stochastic error correction. Hierarchical skipping is needed before another
+  practical SSRT comparison; exactness cannot be inferred from a valid triangle
+  intersection in these incomplete geometry maps.
+- Fresh mesh-light RIS with two/four unoccluded area proposals changed total
+  root-direct variance by only −0.14%/−0.18%. Whole-job variance × time was
+  1.064/1.283 relative to Area-only. K=1 reproduced the Area estimator, and
+  continuation/emission/identity checks passed. The explicit Area+BRDF mixture
+  also lost at equal cost in this Bistro experiment. This does not prove which
+  lighting component dominates the remaining variance.
+
+Stronger averaging with a lower budget is promising but remains diagnostic.
+Two additional 15-second seeds at 0.125 jobs/pixel and exponent 1 reached
+35–36 FPS stationary, with about 12.5% lower endpoint RGB RMSE than 1 job/pixel
+and exponent 0.51. However, one-second error was worse, brightness recovered
+more slowly, and moving RGB RMSE was about 2.8% higher despite slightly lower
+log-RGB error. Moving speed was still about 12 FPS. No default was changed from
+this tradeoff. Diagnostic PNG export now explicitly flips bottom-up history
+rows into top-down display rows; stored linear data and error comparisons are
+unchanged.
+
+### Raster visibility confidence pilot
+
+A frozen comparison forced fresh visibility queries for the same 2,034,208
+allocated Bistro points. Of these, 1,179,552 were visible under the BVH reference.
+Accepting a sample when its projected pixel's raster triangle/instance matched
+reduced warm standalone time from roughly 31 to 22 ms, but falsely accepted
+5,505 hidden points. Requiring matching identities at four surrounding raster
+centers reduced false accepts to 592; a full 3×3 neighborhood reduced them to 188. Both neighborhood variants cost roughly 27–30 ms, limiting the saving.
+These use no new buffers and do not write GI visibility flags. Cold compilation
+spikes are excluded from those approximate timings. No raster approximation was
+adopted: even unanimous center samples can miss thin subpixel occluders, and
+identical-point color/coverage error still needs measurement.
+
+The subsequent identical-point classifier/presenter replay included the actual
+coverage pass and original scan/scatter/compose passes, with GI flag writes
+disabled. Warm combined GPU medians were 20.86 ms exact, 17.77 ms center,
+24.25 ms four-center, and 26.18 ms 3×3. Relative to exact presentation, center
+changed 3,645 pixels (linear RGB RMSE 0.02053, maximum channel error 6.31);
+four-center changed 332 pixels (RMSE 0.00838); 3×3 changed 117 pixels (RMSE
+0.00519, maximum error 1.93). Repeating exact classification changed no pixels
+above 1e-5. All false accepts in this capture belonged to double-sided target
+surfaces. These observations do not establish safety elsewhere; none of these
+raster variants was adopted. This integrated result supersedes the larger
+standalone timing saving when estimating practical frame benefit.
+
+A separate known-triangle query confirmed the sample intersection directly,
+then used any-hit traversal excluding that exact triangle/instance. Invalid
+triangle matches and endpoint-band ambiguity fell back to the original query;
+earlier blockers only rejected immediately in the one-peel configuration.
+On the same 2,034,208-point snapshot it matched every original visibility result,
+but cost about 33.8 ms against 27–31 ms for warmed original queries. No production
+change was made: direct confirmation plus blocker traversal did not save work.
+
+An exact-sample raster visibility prototype now compiles against the existing
+scene buffers. It projects retained points into the existing count/scan/scatter
+worklist, scatters physical point indices, and tests triangles against those
+points rather than raster-center substitutes. Cutouts and endpoint ambiguity
+are reserved for BVH fallback. The first unrestricted geometry run exceeded
+the driver execution limit and lost the isolated profiling device; it is not
+production code. After recovery, preflight validated 1,693,761 projected
+references, at most 23 per pixel, zero invalid point indices, and 1,916,502
+potentially visible triangles. Near-plane bounds were tightened and subsequent
+draw testing is gated behind bounded batches. No timing or visibility parity
+claim is established for this prototype yet.
+
+The bounded draw follow-up isolated a severe dynamic-loop cost in the diagnostic
+fragment shader. Repeating the same 16-triangle draw still took 116–121 ms;
+removing its sample loop reduced it to approximately 0.016 ms. Bounding that
+loop to 32 entries reduced the same draw to 0.013–0.015 ms while producing the
+same 21 ambiguous flags. This snapshot's validated maximum was 23 entries per
+pixel, so the bound did not truncate its work. The underlying compiler/helper
+invocation behavior has not been established; this is not evidence that an
+arbitrary fixed cap is safe for production populations.
+
+With the bounded loop, all 1,916,502 triangles completed in 31.01 ms, submitted
+in groups of 32 instance draws. The 2,223,945 allocated-point snapshot yielded
+269,165 blocked-only, 47,892 ambiguous-only and 29,423 combined flags; unprojected
+points are included among clear flags. No visibility parity claim follows from
+these flags. Projection/scan/scatter and final known-triangle confirmation plus
+ambiguity fallback are additional costs. Since raster work alone exceeds the
+existing roughly 20–25 ms integrated visibility path, this implementation is
+rejected as a performance replacement; it remains diagnostic only. No renderer
+settings, budget or lighting estimator were changed by this experiment.
+
+### Re-evaluating saved bounce connections
+
+A diagnostic replay selected the same immutable receivers and BRDF directions,
+then replaced closest-hit traversal with the saved original intersection. It
+still re-evaluated current cached radiance at the endpoint, and retained fresh
+local lighting. All 518,400 root outputs matched the traced version exactly on
+the frozen field. Median job time decreased from 93.82 to 62.95 ms. Of the jobs,
+369,477 (71.3%) found cached endpoint lighting, 67,191 hit uncached surfaces, and
+81,732 missed geometry. These are diagnostic GI-only receivers, not a normal
+frame's mixture of camera, discovery and refinement jobs.
+
+A subsequent live prototype stored one last bounce connection per physical
+point. One invocation could use/update each point's connection per frame;
+others used ordinary fresh rays. It refreshed the connection with probability
+0.25 and otherwise reused its direction/intersection while looking up the
+current radiance field. Point generation and shading-normal changes invalidated
+reuse. The deliberately simple diagnostic used 64 bytes per reserved physical
+point (256 MiB at the current pool reservation); it was never integrated into
+production or counted in the renderer's tracked-memory UI.
+
+An eight-second-per-phase, single-seed paired pilot at 1 job/pixel produced:
+
+| Variant                      | Stationary FPS | Moving FPS | Stationary RGB RMSE | Moving RGB RMSE |
+| ---------------------------- | -------------: | ---------: | ------------------: | --------------: |
+| Fresh bounce rays            |           7.48 |       4.23 |             0.21929 |         0.29923 |
+| Last connection, 25% refresh |           9.03 |       4.35 |             0.29509 |         0.30306 |
+
+Both cases used the same two previously captured noisy cache references, cold
+starts, and closed wall-time motion. Stationary one-second RMSE also worsened,
+from 0.33697 to 0.38540. The reuse variant dispatched its replacement kernel
+111 times, so this was not an inactive-hook comparison. It caused no new GPU
+validation errors. The stationary endpoint's relative luminance bias increased
+from approximately +0.12% to +4.21%. A single pilot is insufficient to establish
+bias generally, but the large error increase already rejects this naive reuse
+rule against the equal-time quality requirement. Repeated directions introduce
+temporal correlation and interact with the changing cached field; frozen replay
+parity does not establish live estimator quality. The hook and 256 MiB temporary
+buffer were disposed after the comparison. No production defaults changed.
+
+### Layer-column connections for GI propagation
+
+A geometry audit tested neighboring peels and opposing auxiliary half-planes.
+At 480×270 with four Forward peels, 583 Forward XY anchor pairs passed the
+facing and triangle-containment checks. Snapping reconstructed endpoints to
+their triangle planes reduced endpoint self-hits from 242 to two; there were
+no remaining interior blockers. This supports the consecutive-center-ray
+construction, not arbitrary points sharing a storage pixel.
+
+With the default 960×540, one-peel setup, opposing auxiliary layer-zero anchors
+provided 1,914 eligible pairs across the six views. Of these, 1,794 were clear,
+117 had interior blockers and three had endpoint blockers. First retained
+records from those columns were visible in 2,377 of 2,892 facing pairs. These
+are uniform cell pilots, not importance-weighted lighting statistics. Requiring
+3×3 identical triangle IDs retained only 18 eligible pairs; allowing coplanar
+triangles retained 73 and still had one blocked pair. Raster adjacency alone
+therefore cannot certify the exact retained endpoints currently stored here.
+
+The experimental **GI accumulation → Layer-pair propagation** option selects
+facing same-column neighboring peels or opposing auxiliary layer-zero cells.
+It uses the existing finite-fragment diffuse connection factor, shared with
+`transportGI`, to transfer a root's already computed signed GI correction to a
+neighbor. It does not add another radiance observation or substitute axis rays
+for the BRDF integral. A zero residual emits no transfer, preserving the same
+lighting fixed point. Each source can emit at most one transfer per job batch,
+with each channel bounded to half its correction.
+
+Selected exact point pairs receive one cutout-aware BVH visibility check at
+base texture level. Validated connections and their bounded factors survive
+camera movement while the exact source/target point generations survive.
+Rejected searches back off eight frames; ordinary BRDF refinement continues.
+Geometry/material/lighting history resets clear connections, and recycled point
+IDs fail their birth-stamp checks. Factors are an approximate preconditioner;
+they are not added as stationary light transport estimates.
+
+The optional link table uses six u32 words per reserved physical point: target
+handle, target birth, source birth and three factor channels. At 4,194,304 pool
+slots this is 96 MiB, allocated only while enabled. There is no path queue or
+new per-frame maintenance pass. The existing GI workset uses two spare count
+bits for source ownership and pending transfers. Transfers do not increase the
+independent observation count or its GI step clock; receiver-only transfers
+still commit without inventing observations.
+
+GPU tests cover primary/auxiliary-only and six-view renderer paths, verified
+link persistence through camera motion, reset invalidation, transfer-only and
+combined correction commits, overflow handling, and settings/history behavior.
+Type checking and production build pass. The option remains off by default;
+complete Bistro timing and equal-time convergence are separate acceptance
+checks, not implied by the functional tests.
+
+Bistro's cached connections also passed a full endpoint audit: 52,929 live
+connections were clear in the stationary snapshot. After a 0.05-unit translation
+and three frames, all 56,425 live generation-matching connections were still
+clear. The latter snapshot contained 219 stale-source and 648 recycled-target
+rows; the generation guards rejected those rows rather than trusting their old
+proofs. Both audits used the production BVH and base-level cutout masks.
+
+A two-seed, alternating-order confirmation at 960×540 used ten seconds per
+stationary/moving phase, 1 job/pixel and the same two noisy cache references:
+
+| Variant                | Mean stationary FPS | Mean moving FPS | Stationary RGB RMSE | Moving RGB RMSE |
+| ---------------------- | ------------------: | --------------: | ------------------: | --------------: |
+| Ordinary GI            |                9.54 |            5.17 |             0.20668 |         0.28942 |
+| Layer-pair propagation |                8.66 |            4.67 |             0.21027 |         0.29222 |
+
+The earlier single-seed pilot had appeared faster, but did not reproduce under
+alternating order. No performance or convergence improvement is established;
+the feature remains explicitly experimental and off. A separate warmed-table
+sample found 51,755 connections with median maximum-channel transfer factor
+9.89e-6, p90 2.39e-4 and p99 0.00953. Only 34 reached the 0.5 bound. Most
+finite-cell connections subtend tiny solid angles, explaining why merely
+building correct links need not produce a useful convergence improvement.
+These measurements motivate improving selection/conditioning before spending
+more dispatch budget on this path.
+
+The shared-factor regression check uncovered a pre-existing compatibility test
+failure: `transportRenderer`'s explicit matrix-entry case differs by 0.7395765.
+Re-running it with the original inline transfer-factor expression produced the
+identical failure. The shared helper was restored after that controlled test;
+this legacy failure is not claimed fixed. The new layer-connection, coupled
+commit and settings tests passed (28 checks across three files), as did type
+checking and the production build.

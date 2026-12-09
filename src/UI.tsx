@@ -1325,6 +1325,16 @@ export default function UI(props: { actions: UIActions }) {
                         </p>
                       </Show>
                       {check('Coherent GI rays', 'gi.coherentSampling')}
+                      <Show when={raySchedulerActive(store)}>
+                        {check(
+                          'Layer-pair propagation (experimental)',
+                          'gi.layerPairPropagation'
+                        )}
+                        <p class="hint">
+                          Transfers GI corrections to facing layer neighbors.
+                          Exact connections are checked once and reused.
+                        </p>
+                      </Show>
                       <p class="hint">
                         Correlates nearby directions to speed traversal. Disable
                         to compare independent ray noise.
@@ -1378,6 +1388,7 @@ export default function UI(props: { actions: UIActions }) {
                 'gi.enabled',
                 'gi.warmStart',
                 'gi.coherentSampling',
+                'gi.layerPairPropagation',
                 'gi.paused',
                 'gi.gain',
                 'gi.offset',

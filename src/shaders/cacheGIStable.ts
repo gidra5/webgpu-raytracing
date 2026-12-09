@@ -90,27 +90,28 @@ export function stableCacheGISeeds(words: number, freshCreators = false) {
 }
 
 /** Corrections never change a point's geometry, identity or visibility flags. */
-export function stableCacheGIUpdate(words: number) {
+export function stableCacheGIUpdate(words: number, layerPairs = false) {
   const fields = sparseRecordFields(words);
   return /*wgsl*/ `
   @compute @workgroup_size(64) fn cacheGIUpdate(@builtin(global_invocation_id) id:vec3u){
     let point=rescueInvocation(id);if point>=pointPool.capacity{return;}
     // The dense correction count is enough to skip unchanged points. In the
     // common zero-correction case, do not even touch the point record or marks.
-    let count=atomicLoad(&cacheGI.values[giAccumWord(point,3u)]);
-    if count==0u||atomicLoad(&cacheGI.values[giAccumWord(point,7u)])!=0u{return;}
+    let pending=atomicLoad(&cacheGI.values[giAccumWord(point,3u)]);
+    if pending==0u||atomicLoad(&cacheGI.values[giAccumWord(point,7u)])!=0u{return;}
+    let count=${layerPairs ? 'pending&0x3fffffffu' : 'pending'};
     if !pointPoolReferenced(point){return;}let base=point*${words}u;
     if pointPool.values[base+${fields.state + 1}u]==0u{return;}
     let initial=bitcast<vec3f>(vec3u(pointPool.values[base+4u],pointPool.values[base+5u],pointPool.values[base+6u]));
-    let delta=vec3f(bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(point,0u)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(point,1u)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(point,2u)])))/f32(count);
+    let delta=vec3f(bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(point,0u)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(point,1u)])),bitcast<f32>(atomicLoad(&cacheGI.values[giAccumWord(point,2u)])))/f32(${layerPairs ? 'max(count,1u)' : 'count'});
     let value=initial+delta;if !all(abs(value)<vec3f(3.402823e38)){return;}
     let updates=pointPool.values[base+${fields.state}u];
     let alpha=giAlpha(updates,giParameters.gain,giParameters.offset,giParameters.exponent);
     let error=giResidualError(initial,delta/max(alpha,1e-8));
     let previousError=bitcast<f32>(pointPool.values[base+${fields.error}u]);
-    pointPool.values[base+${fields.error}u]=bitcast<u32>(mix(previousError,error,giParameters.errorRate));
+    ${layerPairs ? 'if count>0u{' : ''}pointPool.values[base+${fields.error}u]=bitcast<u32>(mix(previousError,error,giParameters.errorRate));${layerPairs ? '}' : ''}
     for(var c=0u;c<3u;c++){pointPool.values[base+4u+c]=bitcast<u32>(value[c]);}
-    pointPool.values[base+${fields.state}u]=updates+1u;
+    pointPool.values[base+${fields.state}u]=updates+${layerPairs ? 'u32(count>0u)' : '1u'};
     pointPool.values[base+${fields.state + 1}u]=frame.counter+1u;
   }
   `;

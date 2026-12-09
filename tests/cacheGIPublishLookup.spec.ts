@@ -14,6 +14,7 @@ import {
 } from '../src/shaders/cacheGI';
 import { rayCacheWGSL } from '../src/rays/cache';
 import { cacheLookupPlaneWGSL } from '../src/shaders/cacheViewProjection';
+import { cacheCellSignatureWGSL } from '../src/shaders/cacheCellSignature';
 
 function declaration(source: string, name: string) {
   const first = source.indexOf(`fn ${name}(`);
@@ -274,6 +275,8 @@ it.each([13, 14])(
         fn cacheGIPlaneSize(plane:u32)->vec2u{return vec2u(1);}fn cacheGIPlaneLayers(plane:u32)->u32{return 2u;}
         fn cacheCell(plane:u32,xy:vec2u,layer:u32)->u32{return plane*2u+layer;}
         fn cacheBase(cell:u32)->u32{return cell*${capacity}u;}fn cacheCount(cell:u32)->u32{return cellCounts[cell];}
+        fn cachePackedCounts(cell:u32)->u32{return cellCounts[cell];}
+        ${cacheCellSignatureWGSL}
         fn cacheCurrentCellPoints(cell:u32)->vec2u{return vec2u(cacheBase(cell),0);}
         fn cacheCurrentCellPoint(range:vec2u,k:u32)->u32{return handles[range.x+k];}
         fn cacheCurrentPointHandle(slot:u32)->u32{return handles[slot];}

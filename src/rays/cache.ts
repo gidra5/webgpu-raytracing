@@ -7,6 +7,7 @@ import {
 import { SampleDimension, SamplingPass } from '../sampling/types';
 import { GISampleFlags } from '../shaders/sampleHistory';
 import { rayTargetOrderedCDFEnabled } from './targets';
+import { layerPairPropagationShader } from './layerPairs';
 
 export function rayCacheWGSL(
   s: RendererSettings,
@@ -17,7 +18,9 @@ export function rayCacheWGSL(
   classifiedPresentation = false
 ) {
   const gi = usesLegacyGI(s);
+  const layerPairs = gi && s.gi.layerPairPropagation;
   return /*wgsl*/ `
+  ${layerPairs ? layerPairPropagationShader(native).replaceAll('POINT_RECORD_WORDS', `${cacheRecordWords(s)}u`) : ''}
   fn rayCoverageWeight(index:u32)->f32{
     // Analytic background display needs no retained directional history.
     // Camera exploration still covers subpixel geometry absent from this map.
@@ -156,7 +159,8 @@ export function rayCacheWGSL(
       if vertex==0u&&kind==1u{found=receiver;}
       else if giParameters.warmStart!=0u{let lookup=giFindPublish(sample);found=lookup.slot;prior=GIPrior(lookup.prior,lookup.priorFound);priorReady=true;}
       else{found=giFind(sample);}
-      if found!=CACHE_NONE{let previous=giLoad(found);giPublish(found,giAlpha(previous.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-previous.contribution));return;}
+      if found!=CACHE_NONE{let previous=giLoad(found);let correction=giAlpha(previous.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-previous.contribution);giPublish(found,correction);
+      ${layerPairs ? 'if vertex==0u&&kind==1u{rayPropagateLayerPair(found,previous,correction,serial);}' : ''}return;}
       if giParameters.warmStart!=0u{if !priorReady{prior=giRetainedPrior(sample,false);}if prior.found{let initial=max(prior.radiance,giEmission(sample));sample.contribution=initial+giAlpha(1u,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-initial);}}
       `
           : ''

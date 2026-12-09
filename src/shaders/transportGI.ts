@@ -1,6 +1,8 @@
 import type { RendererSettings } from '../store';
+import { diffuseConnectionWGSL } from './diffuseConnection';
 /** Connections read only the frozen previous frame. Geometric layers are not bounce orders. */
 export default (settings: RendererSettings) => /* wgsl */ `
+  ${diffuseConnectionWGSL}
   struct TransportConnection {slot:u32,pdf:f32}
   fn transportConnection(pixel:vec2u,choice:f32)->TransportConnection {
     let low=vec2u(max(vec2i(pixel)-vec2i(2),vec2i(0)));
@@ -30,7 +32,7 @@ export default (settings: RendererSettings) => /* wgsl */ `
     if cosine<=0.0{return vec3f(0);}
     if visibility {let origin=offsetRay(position,geometric);let toSource=source.position-origin;let extent=length(toSource);if sceneAnyHit(Ray(origin,toSource/extent),max(min_dist,extent-0.0001)){return vec3f(0);}}
     let area=source.transport.area/field.count;
-    return base*INV_PI*cosine*area/(distanceSquared*c.pdf);
+    return diffuseConnectionFactor(base,normal,source.transport.geometric,delta,area,c.pdf);
   }
   fn transportCachedIndirect(info:TransportHit,u:Primary,pixel:vec2u,visibility:bool)->vec4f {
     if frame.counter==0u || !info.hit.hit{return vec4f(0);}

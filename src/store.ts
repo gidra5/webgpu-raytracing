@@ -437,6 +437,7 @@ export const defaultSettings = {
     enabled: true,
     warmStart: true,
     coherentSampling: true,
+    layerPairPropagation: false,
     gain: 1,
     offset: 1,
     exponent: 0.51,
@@ -761,6 +762,8 @@ export function normalizeSettings(
     }
   }
   validateMultiview(next.multiview);
+  if (typeof next.gi.layerPairPropagation !== 'boolean')
+    throw new Error('Invalid GI layer-pair propagation setting');
   if (
     typeof next.rayBudget.enabled !== 'boolean' ||
     !['queries', 'samples'].includes(next.rayBudget.unit) ||
@@ -927,6 +930,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
       'gi.paused',
       'gi.warmStart',
       'gi.coherentSampling',
+      'gi.layerPairPropagation',
       'gi.gain',
       'gi.offset',
       'gi.exponent',

@@ -13,6 +13,8 @@ import {
 } from '../src/sparseHistory';
 import secondaryCacheShader from '../src/shaders/secondaryCache';
 import { cacheGIShader } from '../src/shaders/cacheGI';
+import { cacheCellSignatureWGSL } from '../src/shaders/cacheCellSignature';
+import { samplingHash } from '../src/sampling/types';
 import {
   cachePresentationLayout,
   cachePresentationShader,
@@ -76,7 +78,8 @@ it.each([false, true])(
     const inverseWord = 4,
       destinationWord = inverseWord + destinations * 2,
       ownerWord = destinationWord + metadata;
-    const inputWords = Math.ceil((ownerWord + metadata + slots + 16) / 4) * 4;
+    const cellCountsWord = ownerWord + metadata + slots + 16;
+    const inputWords = Math.ceil((cellCountsWord + destinations * 2) / 4) * 4;
     const presentation = cachePresentationLayout(destinations);
     const layout = sparseHistoryLayout(
       [{ width: pixels, height: 1, layers: outputs }],
@@ -143,8 +146,7 @@ it.each([false, true])(
       .map((name) => declaration(giSource, name))
       .join('\n');
     const pool = storage(gpu, 16 + poolCapacity * (words + 2) * 4);
-    const cells = storage(gpu, destinations * 4),
-      handles = storage(gpu, slots * 4);
+    const handles = storage(gpu, slots * 4);
     const parameters = gpu.createUniformBuffer(
       16,
       'Classification fixture camera'
@@ -159,6 +161,11 @@ it.each([false, true])(
       scratch: storage(gpu, Math.max(4, presentation.words * 4)),
       savedCounts: storage(gpu, destinations * 4),
     }));
+    const packedCellCounts = banks.map(() => new Uint32Array(destinations));
+    let indexedCells: number[][] = Array.from(
+      { length: destinations },
+      () => []
+    );
     type Point = {
       x: number;
       z: number;
@@ -221,13 +228,38 @@ it.each([false, true])(
       );
     };
     const indexCells = (lists: number[][]) => {
-      const counts = new Uint32Array(destinations),
-        ids = new Uint32Array(slots);
+      const ids = new Uint32Array(slots);
       lists.forEach((list, cell) => {
-        counts[cell] = list.length;
         list.forEach((point, k) => (ids[cell * 3 + k] = point + 1));
       });
-      gpu.device.queue.writeBuffer(cells, 0, counts);
+      banks.forEach((bank, bankIndex) => {
+        const packed = packedCellCounts[bankIndex];
+        for (let cell = 0; cell < destinations; cell++) {
+          const list = lists[cell] ?? [],
+            before = indexedCells[cell],
+            changed =
+              list.length !== before.length ||
+              list.some((point, k) => point !== before[k]),
+            own = Math.min(1, list.length),
+            neighbors = Math.min(1, Math.max(0, list.length - 1)),
+            grace = Math.max(0, list.length - 2);
+          // Rewriting a cell's references invalidates its signature even when
+          // its own/neighbor/grace counts have not changed.
+          packed[cell] =
+            (changed ? 0 : packed[cell] & 0xff000000) |
+            own |
+            (neighbors << 8) |
+            (grace << 16);
+        }
+        gpu.device.queue.writeBuffer(
+          bank.input,
+          (cellCountsWord + destinations) * 4,
+          packed
+        );
+      });
+      indexedCells = Array.from({ length: destinations }, (_, cell) => [
+        ...(lists[cell] ?? []),
+      ]);
       gpu.device.queue.writeBuffer(handles, 0, ids);
     };
     const creators = (values: number[]) => {
@@ -243,24 +275,29 @@ it.each([false, true])(
     const build = (bank: (typeof banks)[number]) => (x: PipelineBuilder) => `
     struct GIState{updates:u32,lastUpdate:u32,owner:u32,flags:u32}
     struct HistorySample{position:vec3f,contribution:vec3f,faceIdx:u32,objectIdx:u32,birth:u32,priority:u32,weight:f32,frontFace:u32,gi:GIState,giError:f32}
-    struct Input{metadata:vec4u,inverse:array<atomic<u32>,${destinations}>,offerCounts:array<atomic<u32>,${destinations}>,destinations:array<u32,${metadata}>,ownerStates:array<u32,${metadata}>,transient:array<atomic<u32>,${slots}>,stats:array<atomic<u32>,16>}
+    struct Input{metadata:vec4u,inverse:array<atomic<u32>,${destinations}>,offerCounts:array<atomic<u32>,${destinations}>,destinations:array<u32,${metadata}>,ownerStates:array<u32,${metadata}>,transient:array<atomic<u32>,${slots}>,stats:array<atomic<u32>,16>,cellCounts:array<u32,${destinations * 2}>}
     struct Frame{counter:u32,motion:u32}struct Camera{shift:f32,flip:u32,counter:u32,motion:u32}
+    struct RescueConfig{pad:vec4u}
     const CACHE_NONE=0xffffffffu;const MISS_OBJECT=0xffffffffu;const GI_SECONDARY=1u;const CACHE_PRIMARY_CELLS=${destinations}u;const CACHE_AUX_CELLS=0u;const CACHE_SOURCE_COUNT=${slots}u;const CACHE_INPUT_COUNT=${slots + freshSlots}u;
     const viewport=vec2u(${pixels},1);const viewportf=vec2f(viewport);
-    var<private> frame:Frame;var<private> counter:u32;var<private> cacheBoundPoint:u32;
+    var<private> frame:Frame;var<private> counter:u32;var<private> cacheBoundPoint:u32;var<private> rescueConfig:RescueConfig;
     var<private> cacheDisplay:bool;var<private> cacheBackgroundReady:bool;var<private> cacheDisplayPixel:vec2u;var<private> cacheDisplayLayer:u32;
     var<private> cacheSum:vec3f;var<private> cacheWeight:f32;var<private> cacheRepresentative:u32;var<private> cacheExpected:u32;
-    ${pointPoolWGSL(words)}${sparseSampleCodec('fixture', words)}
+    ${pointPoolWGSL(words)}${sparseSampleCodec('fixture', words)}${cacheCellSignatureWGSL}
     ${x.bindVarBuffer('storage', 'pointPool:PointPool', pool)}
     ${x.bindVarBuffer('storage', 'rescueInput:Input', bank.input)}
-    ${x.bindVarBuffer('read-only-storage', 'counts:array<u32>', cells)}
     ${x.bindVarBuffer('read-only-storage', 'handles:array<u32>', handles)}
     ${x.bindVarBuffer('storage', 'presented:array<vec4f>', bank.output)}
     ${x.bindVarBuffer('storage', 'presentationScratch:array<u32>', bank.scratch)}
     ${x.bindVarBuffer('uniform', 'camera:Camera', parameters)}
     fn init(){frame=Frame(camera.counter,camera.motion);}
+    // This synthetic camera shifts projected coordinates, not a real pinhole
+    // pose. The separate real-BVH rotation fixture tests segment-proof reuse.
+    fn reuseRotationLayerZero(sample:HistorySample)->bool{return false;}
     fn rescueInvocation(id:vec3u)->u32{return id.x;}
-    fn cacheBase(cell:u32)->u32{return cell*3u;}fn cacheCount(cell:u32)->u32{return counts[cell];}
+    fn cacheBase(cell:u32)->u32{return cell*3u;}
+    fn cachePackedCounts(cell:u32)->u32{return rescueInput.cellCounts[${destinations}u+cell];}
+    fn cacheCount(cell:u32)->u32{return cacheCountFromPacked(cachePackedCounts(cell));}
     fn cacheMetadata(source:u32,current:bool)->u32{if source<CACHE_SOURCE_COUNT{return handles[source];}return 1u+${poolCapacity}u+source-CACHE_SOURCE_COUNT;}
     fn cacheBindPoint(source:u32,current:bool){cacheBoundPoint=cacheMetadata(source,current);}
     fn cacheBoundSample()->HistorySample{var record:array<u32,${words}>;let base=(cacheBoundPoint-1u)*${words}u;for(var k=0u;k<${words}u;k++){record[k]=pointPool.values[base+k];}return fixtureDecode(record);}
@@ -345,6 +382,33 @@ it.each([false, true])(
         const stride = inputWords + destinations * 4;
         const integers = new Uint32Array(mapped),
           sums = new Float32Array(mapped);
+        for (let cell = 0; cell < destinations; cell++) {
+          const first = integers[cellCountsWord + destinations + cell],
+            second = integers[stride + cellCountsWord + destinations + cell];
+          packedCellCounts[0][cell] = first;
+          packedCellCounts[1][cell] = second;
+          expect(first & 0xffffff, `${name}, cell ${cell} counts`).toBe(
+            second & 0xffffff
+          );
+          for (const packed of [first, second]) {
+            const signature = packed >>> 24;
+            // A full pass knows the complete set. Incremental display updates
+            // may leave changed cells unknown; neither may reject a member.
+            if (!signature) continue;
+            for (const point of indexedCells[cell]) {
+              const bit =
+                1 <<
+                (samplingHash(
+                  points[point].face ^ samplingHash(1 ^ 0x68bc21eb)
+                ) &
+                  7);
+              expect(
+                signature & bit,
+                `${name}, cell ${cell}, referenced point ${point}`
+              ).not.toBe(0);
+            }
+          }
+        }
         expect(
           Array.from(integers.slice(inverseWord, inverseWord + destinations)),
           name
@@ -461,7 +525,7 @@ it.each([false, true])(
     } finally {
       for (const bank of banks)
         for (const resource of Object.values(bank)) resource.destroy();
-      for (const resource of [pool, cells, handles, parameters, readback])
+      for (const resource of [pool, handles, parameters, readback])
         resource.destroy();
       gpu.dispose();
     }
