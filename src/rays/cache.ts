@@ -8,6 +8,7 @@ import { SampleDimension, SamplingPass } from '../sampling/types';
 import { GISampleFlags } from '../shaders/sampleHistory';
 import { rayTargetOrderedCDFEnabled } from './targets';
 import { layerPairPropagationShader } from './layerPairs';
+import { sparseRecordFields } from '../sparseHistory';
 
 export function rayCacheWGSL(
   s: RendererSettings,
@@ -19,8 +20,20 @@ export function rayCacheWGSL(
 ) {
   const gi = usesLegacyGI(s);
   const layerPairs = gi && s.gi.layerPairPropagation;
+  const words = cacheRecordWords(s);
+  const fields = sparseRecordFields(words);
   return /*wgsl*/ `
   ${layerPairs ? layerPairPropagationShader(native).replaceAll('POINT_RECORD_WORDS', `${cacheRecordWords(s)}u`) : ''}
+  ${
+    !gi
+      ? `fn rayUninitializedPoint(cell:u32)->u32{
+    let n=cacheCount(cell);
+    let range=cacheCurrentCellPoints(cell);
+    for(var k=0u;k<n;k++){let handle=cacheCurrentCellPoint(range,k);if handle!=0u&&pointPoolReferenced(handle-1u)&&pointPoolReconstructed(handle-1u){return handle-1u;}}
+    return CACHE_NONE;
+  }`
+      : ''
+  }
   fn rayCoverageWeight(index:u32)->f32{
     // Analytic background display needs no retained directional history.
     // Camera exploration still covers subpixel geometry absent from this map.
@@ -42,6 +55,7 @@ export function rayCacheWGSL(
     }
   }
   fn rayDiscoveryWeight(cell:u32)->f32 {
+    ${!gi ? 'if rayUninitializedPoint(cell)!=CACHE_NONE{return 1.;}' : ''}
     if cacheCoreCount(cell)>0u{return 0.;}
     return select(0.,1.,cacheAnchorFor(cell).point.w==1u);
   }
@@ -100,7 +114,17 @@ export function rayCacheWGSL(
     else{let info=cacheInfo(selection.index);pixel=info.yz%viewport;beginSampling(pixel,info.w^(info.x<<8u),${SamplingPass.GIObservation}u,serial);}
     rng_state=seed^serial;
     if selection.kind==2u{
-      sample=rayPointOnFragment(selection.index,sample2D(${SampleDimension.Film}u));if sample.objectIdx==MISS_OBJECT{return result;}
+      ${
+        !gi
+          ? `let physical=rayUninitializedPoint(selection.index);
+      if physical!=CACHE_NONE{
+        receiver=physical|0x80000000u;var words:array<u32,${words}>;
+        for(var k=0u;k<${words}u;k++){words[k]=pointPool.values[physical*${words}u+k];}
+        sample=auxSparseDecode(words);
+      }else{sample=rayPointOnFragment(selection.index,sample2D(${SampleDimension.Film}u));}`
+          : `sample=rayPointOnFragment(selection.index,sample2D(${SampleDimension.Film}u));`
+      }
+      if sample.objectIdx==MISS_OBJECT{return result;}
     }
     if selection.kind==1u||selection.kind==2u{
       result.point=vec4f(sample.position,1);result.identity=vec4u(sample.faceIdx,sample.objectIdx,sample.frontFace,${gi ? 'sample.gi.flags&6u' : '0u'});
@@ -139,7 +163,15 @@ export function rayCacheWGSL(
       gi
         ? `giNodesReady=true;let lookup=giLookupResult(hit,ray);if lookup.slot!=CACHE_NONE{
       ${emitterCount > 0 ? 'var query:HistorySample;query.position=ray.pos+ray.dir*hit.barycentric.x;query.faceIdx=hit.faceIdx;query.objectIdx=hit.objectIdx;query.frontFace=lookup.frontFace;' : ''}
-      return RayCachedRadiance(true,lookup.radiance${emitterCount > 0 ? '-giEmission(query)' : ''});}`
+      let indirect=lookup.radiance${emitterCount > 0 ? '-giEmission(query)' : ''};
+      // Taylor operates on total outgoing radiance. Subtracting the exact
+      // query emission must not turn a valid nonnegative source into negative
+      // incoming lighting. Preserve genuinely signed source estimates (RR).
+      if any(indirect<vec3f(0)){
+        let source=giLoad(lookup.slot);let baseline=source.contribution${emitterCount > 0 ? '-giEmission(source)' : ''};
+        if all(baseline>=vec3f(0))&&all(abs(baseline)<vec3f(f32max)){return RayCachedRadiance(true,baseline);}
+      }
+      return RayCachedRadiance(true,indirect);}`
         : ''
     }
     return RayCachedRadiance(false,vec3f(0));
@@ -159,11 +191,19 @@ export function rayCacheWGSL(
       if vertex==0u&&kind==1u{found=receiver;}
       else if giParameters.warmStart!=0u{let lookup=giFindPublish(sample);found=lookup.slot;prior=GIPrior(lookup.prior,lookup.priorFound);priorReady=true;}
       else{found=giFind(sample);}
-      if found!=CACHE_NONE{let previous=giLoad(found);let correction=giAlpha(previous.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-previous.contribution);giPublish(found,correction);
-      ${layerPairs ? 'if vertex==0u&&kind==1u{rayPropagateLayerPair(found,previous,correction,serial);}' : ''}return;}
+      if found!=CACHE_NONE{let previous=giLoad(found);let correction=giObservationDelta(previous,value);giPublish(found,correction);
+      ${layerPairs ? 'if vertex==0u&&kind==1u&&previous.gi.updates>0u{rayPropagateLayerPair(found,previous,correction,serial);}' : ''}return;}
       if giParameters.warmStart!=0u{if !priorReady{prior=giRetainedPrior(sample,false);}if prior.found{let initial=max(prior.radiance,giEmission(sample));sample.contribution=initial+giAlpha(1u,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-initial);}}
       `
-          : ''
+          : `if vertex==0u&&receiver!=CACHE_NONE{
+        let physical=receiver&0x7fffffffu;
+        if pointPoolReferenced(physical){
+          for(var c=0u;c<3u;c++){pointPool.values[physical*${words}u+4u+c]=bitcast<u32>(value[c]);}
+          ${fields.derivatives ? `for(var k=${fields.gradient}u;k<${words}u;k++){pointPool.values[physical*${words}u+k]=0u;}` : ''}
+          pointPoolSetReconstructed(physical,false);
+        }
+        return;
+      }`
       }
       let destination=select(${capacity}u+slot*${Math.max(1, vertices - 1)}u+vertex-1u,slot,vertex==0u);
       rescueWriteFresh(destination,sample);

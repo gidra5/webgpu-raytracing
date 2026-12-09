@@ -5,9 +5,11 @@ import { sparseRecordFields } from '../sparseHistory';
 export function cacheGIPublishLookup(
   words: number,
   native: boolean,
-  cellSignatures = false
+  cellSignatures = false,
+  bounded = false
 ) {
   const fields = sparseRecordFields(words);
+  const bound = fields.derivatives && bounded;
   return /* wgsl */ `
   struct GIPublishLookup{slot:u32,prior:vec3f,priorFound:bool}
   fn giFindPublish(point:HistorySample)->GIPublishLookup{
@@ -16,7 +18,8 @@ export function cacheGIPublishLookup(
     ${cellSignatures ? 'let triangleBit=cacheTriangleBit(point.faceIdx,point.objectIdx);' : ''}
     let radius=max(1e-5,4.*max(rescueConfig.bounds.x/f32(viewport.x),rescueConfig.bounds.y/f32(viewport.y))*distance(point.position,viewMatrix[3].xyz));
     var best=radius*radius;var priorStopped=false;
-    ${fields.gradients ? 'var priorSlot=CACHE_NONE;var priorPosition=vec3f(0);' : ''}
+    ${fields.derivatives ? 'var priorSlot=CACHE_NONE;var priorPosition=vec3f(0);' : ''}
+    ${bound ? 'var support=CacheReconstructionSupport(vec3f(3.402823e38),vec3f(0),vec3f(1),vec3f(0),0u);' : ''}
     ${native ? 'let camera=rescueLocal(point.position);let ownerView=cacheViewOwner(camera,rescueConfig.bounds.xy);' : ''}
     let packedIdentity=point.objectIdx|(point.frontFace<<31u);
     for(var plane=0u;plane<rescueConfig.pad.w;plane++){
@@ -42,13 +45,14 @@ export function cacheGIPublishLookup(
             let position=bitcast<vec3f>(vec3u(pointPool.values[base],pointPool.values[base+1u],pointPool.values[base+2u]));
             // Exact matching intentionally has no maturity/reference-mark test.
             if exactPlane&&all(position==point.position){result.slot=physical|0x80000000u;return result;}
-            if !priorCell||identity==MISS_OBJECT||!pointPoolReferenced(physical){continue;}
+            if !priorCell||identity==MISS_OBJECT||!pointPoolReferenced(physical)||(pointPool.values[pointPool.capacity*${words}u+physical]&2u)!=0u{continue;}
             let delta=position-point.position;let metric=dot(delta,delta);if !(metric<=best){continue;}
             let birth=pointPool.values[base+8u];let updated=pointPool.values[base+${fields.state + 1}u];
             if birth==0u||birth>frame.counter||updated==0u||pointPool.values[base+${fields.state}u]<4u{continue;}
             let radiance=bitcast<vec3f>(vec3u(pointPool.values[base+4u],pointPool.values[base+5u],pointPool.values[base+6u]));
             if !all(abs(radiance)<vec3f(3.402823e38)){continue;}
-            best=metric;result.prior=radiance;result.priorFound=true;${fields.gradients ? 'priorSlot=physical|0x80000000u;priorPosition=position;' : ''}
+            ${bound ? 'cacheReconstructionSupportAdd(&support,radiance);' : ''}
+            best=metric;result.prior=radiance;result.priorFound=true;${fields.derivatives ? 'priorSlot=physical|0x80000000u;priorPosition=position;' : ''}
           }
         }
       }}
@@ -56,7 +60,7 @@ export function cacheGIPublishLookup(
       // an exact owner. A closer prior in another plane must not replace it.
       if result.priorFound{priorStopped=true;}
     }
-    ${fields.gradients ? 'if result.priorFound{result.prior=radianceGradientPointAt(priorSlot,result.prior,priorPosition,point.position,point.faceIdx,point.objectIdx);}' : ''}
+    ${fields.derivatives ? `if result.priorFound{${bound ? 'let baseline=result.prior;' : ''}result.prior=radianceGradientPointAt(priorSlot,result.prior,priorPosition,point.position,point.faceIdx,point.objectIdx);${bound ? 'if all(baseline>=vec3f(0)){result.prior=cacheReconstructionBound(support,baseline,result.prior).xyz;}' : ''}}` : ''}
     return result;
   }
 `;

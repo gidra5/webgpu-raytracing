@@ -8,6 +8,7 @@ import {
 import { ratioVisibilityActive } from './visibilityCache';
 import { cacheGIShader } from './shaders/cacheGI';
 import { radianceGradientShader } from './shaders/radianceGradient';
+import { cacheReconstructionShader } from './shaders/cacheReconstruction';
 import { cachePresentationLayout } from './shaders/cachePresentation';
 import { type SparseHistoryLayout } from './sparseHistory';
 import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
@@ -26,10 +27,12 @@ import {
 import secondaryShader from './shaders/secondaryCache';
 import { cacheLayerResolutionScale, rescueViewLayout } from './cacheViews';
 import { emptyMultiviewMetrics } from './multiview/types';
-import type {
-  CacheSnapshot,
-  CacheRecord,
-  Fragment,
+import {
+  type CacheSnapshot,
+  type CacheRecord,
+  type Fragment,
+  type RadianceDerivatives,
+  readRadianceDerivatives,
 } from './multiview/inspection';
 import { trianglePlane, type SurfaceLookup } from './multiview/surfaces';
 import {
@@ -260,6 +263,9 @@ export function createSecondaryCache(
       : undefined
   );
   let committed = false;
+  // Once predictions exist, real observations may replace them under Keep first.
+  // Keep full classification until this history is reset, including after the
+  // fill toggle is turned off; the append-only shortcut is no longer valid.
   let retainedHistories: GPUBuffer[] | undefined;
   let retainedGrid: number[] = [];
   let previousConfig: Uint32Array | undefined;
@@ -740,22 +746,11 @@ export function createSecondaryCache(
               position: [fl[at], fl[at + 1], fl[at + 2]],
               normal: normal(object, face),
               radiance: [fl[at + 4], fl[at + 5], fl[at + 6]],
-              ...(sparseRecordFields(r.recordWords).gradients
-                ? {
-                    radianceGradient: {
-                      u: [
-                        fl[at + sparseRecordFields(r.recordWords).gradient],
-                        fl[at + sparseRecordFields(r.recordWords).gradient + 1],
-                        fl[at + sparseRecordFields(r.recordWords).gradient + 2],
-                      ] as const,
-                      v: [
-                        fl[at + sparseRecordFields(r.recordWords).gradient + 3],
-                        fl[at + sparseRecordFields(r.recordWords).gradient + 4],
-                        fl[at + sparseRecordFields(r.recordWords).gradient + 5],
-                      ] as const,
-                    },
-                  }
-                : {}),
+              ...readRadianceDerivatives(
+                fl,
+                at,
+                sparseRecordFields(r.recordWords)
+              ),
               face,
               object,
               side: packed >>> 31,
@@ -1113,9 +1108,10 @@ export function createSecondaryCache(
 
         ${x.bindVarBuffer('uniform', 'rescueConfig:RescueConfig', r.parameters)}
         ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
-        ${secondaryShader(state.store, r, Math.min(256, device.limits.maxComputeWorkgroupsPerDimension), presentationOnly)}
+        ${secondaryShader(state.store, r, Math.min(256, device.limits.maxComputeWorkgroupsPerDimension), presentationOnly, 'frame.presentationStopProbability')}
         ${gi ? `struct CacheGIWork{${pointPool?.() ? '' : `queueCount:atomic<u32>,queuePadding:array<u32,3>,payloads:vec4u,dimensions:vec4u,capacities:vec4u,planes:array<vec4u,${r.grids.length}>,`}values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'cacheGI:CacheGIWork', gi.buffer)} ${gi.pairLinks ? x.bindVarBuffer('storage', 'giLayerPairLinks:array<u32>', gi.pairLinks) : ''} ${cacheGIShader(state.store, gi, plainMetadata)}` : ''}
-        ${sparseRecordFields(r.recordWords).gradients ? radianceGradientShader(r.recordWords, true, !!r.nativeLayout) : ''}
+        ${raySchedulerActive(state.store) ? radianceGradientShader(r.recordWords, true, !!r.nativeLayout) : ''}
+        ${raySchedulerActive(state.store) && state.store.reconstructionOptions.cacheFill ? cacheReconstructionShader(r.recordWords, !!r.nativeLayout, !(usesLegacyGI(state.store) && sparseRecordFields(r.recordWords).derivatives)) : ''}
       `;
     },
     begin(encoder: GPUCommandEncoder, dispatch: Dispatch, changed: boolean) {
@@ -1232,15 +1228,32 @@ export function createSecondaryCache(
         );
       }
       if (
-        sparseRecordFields(r.recordWords).gradients &&
+        sparseRecordFields(r.recordWords).derivatives &&
         state.runtime.counter > 1
       )
         dispatch(
           'cacheFitRadianceGradients',
           encoder,
           Math.ceil(r.countCells / 64),
-          'UV radiance gradient fit'
+          'UV radiance derivative fit'
         );
+      if (
+        raySchedulerActive(state.store) &&
+        state.store.reconstructionOptions.cacheFill
+      ) {
+        dispatch(
+          'cacheReconstructStage',
+          encoder,
+          Math.ceil(r.countCells / 64),
+          'Reconstruct empty cache cells'
+        );
+        dispatch(
+          'cacheReconstructCommit',
+          encoder,
+          Math.ceil(r.countCells / 64),
+          'Publish reconstructed cache cells'
+        );
+      }
     },
     entryPoints() {
       const r = resources();
@@ -1250,13 +1263,17 @@ export function createSecondaryCache(
         !r.independentOwners &&
         !r.backwardOnly;
       return [
-        ...(sparseRecordFields(r.recordWords).gradients
-          ? [
-              'cacheFitRadianceGradients',
-              ...(state.store.reconstructionOptions.uvGradientFill
-                ? ['cacheFillGradientGaps']
-                : []),
-            ]
+        ...(sparseRecordFields(r.recordWords).derivatives
+          ? ['cacheFitRadianceGradients']
+          : []),
+        ...(raySchedulerActive(state.store) &&
+        state.store.reconstructionOptions.cacheFill
+          ? ['cacheReconstructStage', 'cacheReconstructCommit']
+          : []),
+        ...(raySchedulerActive(state.store) &&
+        state.store.reconstructionOptions.uvGradientFill &&
+        !state.store.reconstructionOptions.cacheFill
+          ? ['cacheFillGradientGaps']
           : []),
         ...(pointPool?.() && !r.independentOwners && !r.backwardOnly
           ? ['rescuePrepareMigration']
@@ -1575,10 +1592,9 @@ export function createSecondaryCache(
           : undefined;
         const payload = poolBytes ? new Uint32Array(poolBytes, 16) : u,
           f = new Float32Array(payload.buffer, payload.byteOffset);
-        const result: {
+        const result: (RadianceDerivatives & {
           position: number[];
           radiance: number[];
-          radianceGradient?: { u: number[]; v: number[] };
           face: number;
           object: number;
           side: number;
@@ -1595,7 +1611,7 @@ export function createSecondaryCache(
             primary: boolean;
             nodeSlot: number;
           };
-        }[] = [];
+        })[] = [];
         for (let slot = 0; slot < r.slots; slot++) {
           const at = sparseHistoryAddress(r.sparseLayout, u, slot);
           if (at < 0) continue;
@@ -1612,24 +1628,11 @@ export function createSecondaryCache(
           result.push({
             position: Array.from(f.subarray(at, at + 3)),
             radiance: Array.from(f.subarray(at + 4, at + 7)),
-            ...(sparseRecordFields(r.recordWords).gradients
-              ? {
-                  radianceGradient: {
-                    u: Array.from(
-                      f.subarray(
-                        at + sparseRecordFields(r.recordWords).gradient,
-                        at + sparseRecordFields(r.recordWords).gradient + 3
-                      )
-                    ),
-                    v: Array.from(
-                      f.subarray(
-                        at + sparseRecordFields(r.recordWords).gradient + 3,
-                        at + sparseRecordFields(r.recordWords).gradient + 6
-                      )
-                    ),
-                  },
-                }
-              : {}),
+            ...readRadianceDerivatives(
+              f,
+              at,
+              sparseRecordFields(r.recordWords)
+            ),
             face: payload[at + 3],
             object:
               payload[at + 7] === 0xffffffff

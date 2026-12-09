@@ -349,6 +349,9 @@ it('moves references across banks and grids without copying points; grows, recla
     arena = resources.indices()!;
     index = await read(arena.buffers()[1]);
     expect(sparseHistoryAddress(arena.layout, index, 51)).toBe(0);
+    // The renderer clears references in its existing cache-initialization pass.
+    // This standalone allocator fixture performs that point visit explicitly.
+    run('pointPoolClearReference(0u);');
     const clear = gpu.device.createCommandEncoder();
     pool.begin(clear, false);
     pool.reclaim(clear);
@@ -541,6 +544,267 @@ it('reserves concurrent workgroup batches across the free stack and new tail wit
     ).toBe(true);
     for (let point = 0; point < bound; point += 3)
       expect(words[4 + pool.capacity * 13 + point]).toBe(1);
+  } finally {
+    output.destroy();
+    readback.destroy();
+    dispose();
+    gpu.dispose();
+  }
+}, 60000);
+
+it('preserves prediction provenance while clearing references, growing, reclaiming and reusing points', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let dispose = () => {};
+  const pool = createRoot((stop) => {
+    dispose = stop;
+    return createPointPool(gpu, () => 13);
+  })()!;
+  const run = (body: string) => {
+    const pipeline = gpu.computePipeline({
+      shader: (x) =>
+        `${pool.shader(x)}@compute @workgroup_size(1) fn main(){${body}}`,
+    });
+    const encoder = gpu.device.createCommandEncoder();
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(pipeline.pipeline);
+      pipeline.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+      pass.dispatchWorkgroups(1);
+    });
+    gpu.device.queue.submit([encoder.finish()]);
+  };
+  const read = async () => {
+    const staging = gpu.device.createBuffer({
+      size: pool.buffer().size,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    try {
+      const encoder = gpu.device.createCommandEncoder();
+      encoder.copyBufferToBuffer(pool.buffer(), staging);
+      gpu.device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      return new Uint32Array(staging.getMappedRange().slice(0));
+    } finally {
+      staging.destroy();
+    }
+  };
+  try {
+    run(`for(var p=0u;p<3u;p++){let at=pointPoolAllocate();pointPool.values[at*13u+8u]=11u;}
+      pointPoolSetReconstructed(0u,true);pointPoolSetReconstructed(2u,true);pointPoolUnmark(2u);`);
+    let encoder = gpu.device.createCommandEncoder();
+    pool.begin(encoder, false);
+    gpu.device.queue.submit([encoder.finish()]);
+    let data = await read();
+    expect(
+      Array.from(data.slice(4 + pool.capacity * 13, 7 + pool.capacity * 13))
+    ).toEqual([3, 1, 2]);
+
+    run(
+      'for(var p=0u;p<3u;p++){pointPoolClearReference(p);}pointPoolMark(0u);'
+    );
+    encoder = gpu.device.createCommandEncoder();
+    pool.reclaim(encoder);
+    gpu.device.queue.submit([encoder.finish()]);
+    data = await read();
+    expect(data[1]).toBe(2);
+    expect(
+      Array.from(data.slice(4 + pool.capacity * 13, 7 + pool.capacity * 13))
+    ).toEqual([3, 0, 0]);
+    expect([0, 1, 2].map((p) => data[4 + p * 13 + 8])).toEqual([11, 0, 0]);
+
+    await pool.ensure(5000);
+    data = await read();
+    expect(data[4 + pool.capacity * 13]).toBe(3);
+    run(
+      'let first=pointPoolAllocate();let second=pointPoolAllocate();pointPool.values[first*13u+8u]=12u;pointPool.values[second*13u+8u]=12u;pointPoolSetReconstructed(0u,false);'
+    );
+    data = await read();
+    expect(data[0]).toBe(3);
+    expect(data[1]).toBe(0);
+    expect(
+      Array.from(data.slice(4 + pool.capacity * 13, 7 + pool.capacity * 13))
+    ).toEqual([1, 1, 1]);
+    encoder = gpu.device.createCommandEncoder();
+    pool.begin(encoder, true);
+    gpu.device.queue.submit([encoder.finish()]);
+    data = await read();
+    expect(Array.from(data.slice(0, 2))).toEqual([0, 0]);
+    expect(
+      data
+        .slice(4 + pool.capacity * 13, 4 + pool.capacity * 14)
+        .every((word) => word === 0)
+    ).toBe(true);
+  } finally {
+    dispose();
+    gpu.dispose();
+  }
+}, 60000);
+
+it('bounds optional reservations and reports growth without allocating past the pool', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let dispose = () => {};
+  const pool = createRoot((stop) => {
+    dispose = stop;
+    return createPointPool(gpu, () => 13);
+  })()!;
+  const output = gpu.createStorageBuffer(
+    11 * 4,
+    'Optional pool reservations',
+    GPUBufferUsage.COPY_SRC
+  );
+  const readback = gpu.device.createBuffer({
+    size: pool.buffer().size + output.size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  try {
+    const capacity = pool.capacity;
+    const initial = new Uint32Array(pool.buffer().size / 4);
+    initial.set([capacity - 2, 2, capacity, 0]);
+    initial.set([1, 3], 4 + capacity * 14);
+    initial[4 + capacity * 13 + 1] = 2;
+    initial[4 + capacity * 13 + 3] = 2;
+    gpu.device.queue.writeBuffer(pool.buffer(), 0, initial);
+    const pipeline = gpu.computePipeline({
+      shader: (x) => `${pool.shader(x)}
+        ${x.bindVarBuffer('storage', 'result:array<u32>', output)}
+        @compute @workgroup_size(1)fn main(){
+          let first=pointPoolTryReserve(10u);for(var k=0u;k<4u;k++){result[k]=first[k];}
+          for(var k=0u;k<first.w;k++){result[4u+k]=pointPoolReserved(first.xyz,k);}
+          let second=pointPoolTryReserve(7u);result[8u]=second.w;
+          result[9u]=atomicLoad(&pointPool.highWater);result[10u]=atomicLoad(&pointPool.overflow);
+        }`,
+    });
+    let encoder = gpu.device.createCommandEncoder();
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(pipeline.pipeline);
+      pipeline.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+      pass.dispatchWorkgroups(1);
+    });
+    encoder.copyBufferToBuffer(
+      pool.buffer(),
+      0,
+      readback,
+      0,
+      pool.buffer().size
+    );
+    encoder.copyBufferToBuffer(
+      output,
+      0,
+      readback,
+      pool.buffer().size,
+      output.size
+    );
+    gpu.device.queue.submit([encoder.finish()]);
+    await readback.mapAsync(GPUMapMode.READ);
+    const data = new Uint32Array(readback.getMappedRange().slice(0));
+    readback.unmap();
+    const result = data.slice(pool.buffer().size / 4);
+    expect(Array.from(result.slice(0, 4))).toEqual([0, 2, capacity - 2, 4]);
+    expect(Array.from(result.slice(4, 8)).sort((a, b) => a - b)).toEqual([
+      1,
+      3,
+      capacity - 2,
+      capacity - 1,
+    ]);
+    expect(Array.from(result.slice(8))).toEqual([
+      0,
+      capacity,
+      (0x80000000 | (capacity + 7)) >>> 0,
+    ]);
+    expect(data[0]).toBe(capacity);
+    expect(data[1]).toBe(0);
+    for (const point of result.slice(4, 8))
+      expect(data[4 + capacity * 13 + point]).toBe(1);
+
+    encoder = gpu.device.createCommandEncoder();
+    pool.begin(encoder, false);
+    encoder.copyBufferToBuffer(pool.buffer(), 0, readback, 0, 16);
+    gpu.device.queue.submit([encoder.finish()]);
+    await readback.mapAsync(GPUMapMode.READ, 0, 16);
+    expect(new Uint32Array(readback.getMappedRange(0, 16))[3]).toBe(0);
+    readback.unmap();
+  } finally {
+    output.destroy();
+    readback.destroy();
+    dispose();
+    gpu.dispose();
+  }
+}, 60000);
+
+it('leaves optional deep cells unpublished on exhaustion with one bounded growth request', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let dispose = () => {};
+  const resources = createRoot((stop) => {
+    dispose = stop;
+    return {
+      pool: createPointPool(gpu, () => 13)()!,
+      indices: createSparseHistory(gpu, () => ({
+        grids: [{ width: 4, height: 4, layers: 2 }],
+        capacity: 1,
+        recordWords: 13,
+        shared: true,
+        label: 'Optional deep-cell fixture',
+      }))()!,
+    };
+  });
+  const { pool, indices } = resources;
+  const source = indices.buffers()[0];
+  const output = gpu.createStorageBuffer(
+    16 * 4,
+    'Optional deep-cell results',
+    GPUBufferUsage.COPY_SRC
+  );
+  const readback = gpu.device.createBuffer({
+    size: source.size + output.size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  try {
+    const pipeline = gpu.computePipeline({
+      shader: (x) => `${pool.shader(x)}struct Words{values:array<atomic<u32>>}
+        ${x.bindVarBuffer('storage', 'current:Words', source)}
+        ${x.bindVarBuffer('storage', 'result:array<u32>', output)}
+        ${sparseHistoryWGSL('s', indices.layout, 'current', 'current')}
+        @compute @workgroup_size(16)fn main(@builtin(global_invocation_id) id:vec3u){result[id.x]=sTryEnsureCell(16u+id.x);}`,
+    });
+    const run = async (reset: boolean) => {
+      const encoder = gpu.device.createCommandEncoder();
+      if (reset) indices.begin(encoder, 0, false);
+      gpu.computePass(encoder, {}, (pass) => {
+        pass.setPipeline(pipeline.pipeline);
+        pipeline.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+        pass.dispatchWorkgroups(1);
+      });
+      encoder.copyBufferToBuffer(source, 0, readback, 0, source.size);
+      encoder.copyBufferToBuffer(output, 0, readback, source.size, output.size);
+      gpu.device.queue.submit([encoder.finish()]);
+      await readback.mapAsync(GPUMapMode.READ);
+      const data = new Uint32Array(readback.getMappedRange().slice(0));
+      readback.unmap();
+      return data;
+    };
+    expect(indices.reservation).toBe(8);
+    const first = await run(true);
+    const second = await run(false);
+    for (const data of [first, second]) {
+      expect(data[0]).toBe(9);
+      expect(data[1]).toBe(0x80000000);
+      const directory = data.slice(
+        indices.layout.directory,
+        indices.layout.directory + 16
+      );
+      const occupied = Array.from(directory).filter((handle) => handle !== 0);
+      expect(occupied.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(
+        Array.from(
+          data.slice(indices.layout.lookup, indices.layout.lookup + 16)
+        )
+      ).toEqual(Array.from(directory));
+      const result = data.slice(source.size / 4);
+      for (let i = 0; i < 16; i++)
+        expect(result[i]).toBe(
+          directory[i] === 0 ? 0xffffffff : 16 + directory[i] - 1
+        );
+    }
+    expect(Array.from(first)).toEqual(Array.from(second));
   } finally {
     output.destroy();
     readback.destroy();

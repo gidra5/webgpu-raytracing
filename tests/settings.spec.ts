@@ -69,6 +69,54 @@ import {
   usesRadianceGradients,
 } from '../src/store';
 describe('settings changes', () => {
+  it('validates presentation stop probability and preserves cache history', () => {
+    expect(defaultSettings.reconstructionOptions.stochasticGather).toBe(false);
+    expect(defaultSettings.reconstructionOptions.gatherStopProbability).toBe(
+      0.5
+    );
+    const state = createAppState();
+    const revision = state.runtime.historyRevision;
+    try {
+      state.setSettings({
+        reconstructionOptions: {
+          stochasticGather: true,
+          gatherStopProbability: 0.25,
+        },
+      });
+      expect(state.store.reconstructionOptions.stochasticGather).toBe(true);
+      expect(state.store.reconstructionOptions.gatherStopProbability).toBe(
+        0.25
+      );
+      expect(state.runtime.historyRevision).toBe(revision);
+      expect(
+        normalizeSettings(defaultSettings, {
+          reconstructionOptions: { gatherStopProbability: -1 },
+        }).reconstructionOptions.gatherStopProbability
+      ).toBe(0);
+      expect(
+        normalizeSettings(defaultSettings, {
+          reconstructionOptions: { gatherStopProbability: 2 },
+        }).reconstructionOptions.gatherStopProbability
+      ).toBe(1);
+      expect(() =>
+        normalizeSettings(defaultSettings, {
+          reconstructionOptions: { gatherStopProbability: NaN },
+        })
+      ).toThrow('finite');
+      expect(() =>
+        normalizeSettings(defaultSettings, {
+          reconstructionOptions: { stochasticGather: 1 as never },
+        })
+      ).toThrow('Invalid reconstruction option: stochasticGather');
+      expect(() =>
+        normalizeSettings(defaultSettings, {
+          reconstructionOptions: { gatherStopProbability: '0.5' as never },
+        })
+      ).toThrow('Invalid reconstruction option: gatherStopProbability');
+    } finally {
+      state.disposeState();
+    }
+  });
   it('discards retired GI options from old settings without mutating the input', () => {
     const old = {
       gi: {
@@ -94,6 +142,7 @@ describe('settings changes', () => {
       state.setSettings({
         gi: { enabled: true },
         gBuffer: { samples: 2, neighborSamples: 3, graceSamples: 4 },
+        reconstructionOptions: { storeJacobian: true, storeHessian: false },
         reprojection: {
           enabled: true,
           secondaryPlanes: true,

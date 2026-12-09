@@ -131,11 +131,11 @@ it.each([13, 14])(
         record.marked ?? true
       );
     });
-    const queries = new Uint32Array(cases * 8);
+    const queries = new Uint32Array(cases * 12);
     const queryFloats = new Float32Array(queries.buffer);
     for (let i = 0; i < cases; i++) {
-      queryFloats.set([i >= 11 ? 0 : 0.1, 0.1, 4], i * 8);
-      queries.set([i, 7, 1], i * 8 + 3);
+      queryFloats.set([i >= 11 ? 0 : 0.1, 0.1, 4], i * 12);
+      queries.set([i, 7, 1], i * 12 + 3);
     }
     const buffer = (data: Uint32Array) => {
       const result = gpu.createStorageBuffer(
@@ -247,12 +247,12 @@ it.each([13, 14])(
     try {
       const pipeline = gpu.computePipeline({
         shader: (x) => `
-        struct HistorySample{position:vec3f,faceIdx:u32,objectIdx:u32,frontFace:u32}
+        struct HistorySample{position:vec3f,faceIdx:u32,objectIdx:u32,frontFace:u32,contribution:vec3f}
         struct Ray{pos:vec3f,dir:vec3f}struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}
         struct Geometry{position:vec3f,depth:f32,faceIdx:u32,objectIdx:u32}struct RayCachedRadiance{found:bool,radiance:vec3f}
         struct Parameters{warmStart:u32}struct Frame{counter:u32}struct Config{bounds:vec4f,pad:vec4u}struct PlaneConfig{plane:u32}
         struct Result{metadata:vec4u,combined:vec4f,separate:vec4f,nearest:vec4u,radiance:vec4f,position:vec4f,incoming:vec4f,equivalent:vec4u}
-        const CACHE_NONE=0xffffffffu;const MISS_OBJECT=0xffffffffu;const viewport=vec2u(16);
+        const CACHE_NONE=0xffffffffu;const MISS_OBJECT=0xffffffffu;const viewport=vec2u(16);const f32max=3.402823e38;
         const viewMatrix=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
         const cachePlaneKinds=array<vec4u,4>(vec4u(0),vec4u(0),vec4u(1,0,0,0),vec4u(1,0,0,0));
         const cacheViewPlaneRanges=array<vec2u,6>(vec2u(0,2),vec2u(2,2),vec2u(0),vec2u(0),vec2u(0),vec2u(0));
@@ -290,6 +290,7 @@ it.each([13, 14])(
         // Cached radiance is reconstructed at the query. A location-dependent
         // emitter verifies subtraction at that query, with matching identity.
         fn giEmission(point:HistorySample)->vec3f{return vec3f(point.position.xy+vec2f(f32(point.faceIdx),f32(point.objectIdx))*.01,f32(point.frontFace)*.01);}
+        fn auxSparseDecode(words:array<u32,${recordWords}>)->HistorySample{return HistorySample(bitcast<vec3f>(vec3u(words[0],words[1],words[2])),words[3],words[7]&0x7fffffffu,words[7]>>31u,bitcast<vec3f>(vec3u(words[4],words[5],words[6])));}
         ${exactLookup}${stableCacheGIAddress(recordWords)}${giPriorShader(true, true)}${cacheGIPublishLookup(recordWords, true)}
         ${lookupStruct}${nearestLookup}${originalLookup!}${cachedRadiance}
         @compute @workgroup_size(1)fn main(@builtin(global_invocation_id) id:vec3u){
@@ -339,7 +340,7 @@ it.each([13, 14])(
             )
               return;
             const distance = Math.abs(
-              Math.fround(floats[4 + index * recordWords] - queryFloats[i * 8])
+              Math.fround(floats[4 + index * recordWords] - queryFloats[i * 12])
             );
             if (distance < separation) {
               separation = distance;

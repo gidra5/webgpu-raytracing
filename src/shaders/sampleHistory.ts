@@ -263,6 +263,7 @@ export function sampleHistoryTypes(
     ${gi ? 'gi:GIState,' : ''}
     ${gi && sparse ? 'giError:f32,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).gradients ? 'radianceGradientU:vec3f,radianceGradientV:vec3f,' : ''}
+    ${sparse && sparseRecordFields(sparse.recordWords).hessians ? 'radianceHessianUU:vec3f,radianceHessianUV:vec3f,radianceHessianVU:vec3f,radianceHessianVV:vec3f,' : ''}
     ${lens ? 'lens:vec2f,' : ''}
   }
   ${

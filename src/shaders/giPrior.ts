@@ -3,8 +3,10 @@ export function giPriorShader(
   stable = false,
   native = false,
   cellSignatures = false,
-  gradients = false
+  gradients = false,
+  bounded = false
 ) {
+  const bound = stable && gradients && bounded;
   return /*wgsl*/ `
   struct GIPrior{radiance:vec3f,found:bool}
   // Read only established points. During the prior pass, migration is complete
@@ -17,6 +19,7 @@ export function giPriorShader(
     let radius=max(1e-5,4.*max(rescueConfig.bounds.x/f32(viewport.x),rescueConfig.bounds.y/f32(viewport.y))*distance(point.position,viewMatrix[3].xyz));
     var best=radius*radius;
     ${gradients ? 'var winner=CACHE_NONE;var origin=vec3f(0);' : ''}
+    ${bound ? 'var support=CacheReconstructionSupport(vec3f(3.402823e38),vec3f(0),vec3f(1),vec3f(0),0u);' : ''}
     ${native ? 'let camera=rescueLocal(point.position);' : ''}
     for(var plane=0u;plane<rescueConfig.pad.w;plane++){
       ${
@@ -37,7 +40,7 @@ export function giPriorShader(
             ${
               stable
                 ? `let candidate=giProbeHandle(cacheCurrentCellPoint(range,k),point,best,true,frame.counter,4u,select(0xffffffffu,frame.counter,frozenPrevious));
-            if candidate.slot!=CACHE_NONE{best=candidate.metric;result=GIPrior(candidate.radiance,true);${gradients ? 'winner=candidate.slot;origin=candidate.position;' : ''}}`
+            if candidate.slot!=CACHE_NONE{${bound ? 'cacheReconstructionSupportAdd(&support,candidate.radiance);' : ''}best=candidate.metric;result=GIPrior(candidate.radiance,true);${gradients ? 'winner=candidate.slot;origin=candidate.position;' : ''}}`
                 : `let candidate=giLoad(base+k);
             if candidate.birth==0u||candidate.birth>frame.counter||candidate.objectIdx!=point.objectIdx||candidate.faceIdx!=point.faceIdx||candidate.frontFace!=point.frontFace{continue;}
             if candidate.gi.updates<4u||candidate.gi.lastUpdate==0u||(frozenPrevious&&candidate.gi.lastUpdate>frame.counter)||!all(abs(candidate.contribution)<vec3f(3.402823e38)){continue;}
@@ -48,7 +51,7 @@ export function giPriorShader(
         }
       }}
       // Primary lookup normally succeeds. Auxiliary grids are rescue searches.
-      if result.found{${gradients ? `result.radiance=${stable ? 'radianceGradientPointAt(winner,result.radiance,origin,point.position,point.faceIdx,point.objectIdx)' : 'radianceGradientSampleAt(giLoad(winner),point.position)'};` : ''}return result;}
+      if result.found{${gradients ? `${bound ? 'let baseline=result.radiance;' : ''}result.radiance=${stable ? 'radianceGradientPointAt(winner,result.radiance,origin,point.position,point.faceIdx,point.objectIdx)' : 'radianceGradientSampleAt(giLoad(winner),point.position)'};${bound ? 'if all(baseline>=vec3f(0)){result.radiance=cacheReconstructionBound(support,baseline,result.radiance).xyz;}' : ''}` : ''}return result;}
     }return result;
   }
 `;

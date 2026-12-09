@@ -4,7 +4,7 @@ import {
   usesLegacyGI,
   cacheRecordWords,
   usesTransportHistory,
-  usesRadianceGradients,
+  usesAdaptiveCache,
   type RendererSettings,
 } from '../store';
 import { rayObservationLayout } from './integrator';
@@ -20,7 +20,7 @@ export const rayCacheAdmissionFrozen = () =>
   import.meta.env.DEV && freezeAdmission;
 
 export function raySchedulerActive(s: RendererSettings) {
-  return usesRadianceGradients(s);
+  return usesAdaptiveCache(s);
 }
 export const rayBatchSizes = [
   4096, 16384, 65536, 262144, 524288, 1048576, 2097152,

@@ -15,6 +15,7 @@ import { giSurfaceModule } from './giSurface';
 import { cacheCellSignaturesEnabled } from './cacheCellSignature';
 import { rotationVisibilityWGSL } from '../visibilityReuse';
 import { sparseRecordFields } from '../sparseHistory';
+import { cacheReconstructionMathWGSL } from './cacheReconstruction';
 
 // Diagnostic A/B selection is read while generating a renderer's pipelines.
 // Both visit orders select the same nearest point, including exact ties.
@@ -41,9 +42,11 @@ export function cacheGIShader(
   const native = usesSixViewRescue(s);
   const ownerFirst = native && cacheGILookupOwnerFirstEnabled();
   const cellSignatures = stable && cacheCellSignaturesEnabled();
-  const gradients = sparseRecordFields(r.recordWords).gradients;
+  const gradients = sparseRecordFields(r.recordWords).derivatives;
+  const bounded = stable && gradients;
   return /*wgsl*/ `
   ${math}
+  ${bounded ? cacheReconstructionMathWGSL : ''}
   ${giSurfaceModule(s)}
   var<private> giNodesReady:bool;
   var<private> giInitializing:bool;
@@ -118,15 +121,15 @@ export function cacheGIShader(
   fn giQueue(s0:HistorySample,radiance:vec3f){
     if giDiscardCandidates{return;}
     if s0.objectIdx==MISS_OBJECT||!all(abs(radiance)<vec3f(3.402823e38)){return;}
-    if giNodesReady&&!giInitializing{let found=giFind(s0);if found!=CACHE_NONE{if giParameters.paused==0u{let old=giLoad(found);giPublish(found,giAlpha(old.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(radiance-old.contribution));}return;}}
+    if giNodesReady&&!giInitializing{let found=giFind(s0);if found!=CACHE_NONE{if giParameters.paused==0u{let old=giLoad(found);giPublish(found,${stable ? 'giObservationDelta(old,radiance)' : 'giAlpha(old.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(radiance-old.contribution)'});}return;}}
     if giParameters.paused!=0u||frame.retainedOnly!=0u{return;}
     let index=atomicAdd(&cacheGI.queueCount,1u);if index>=${r.queueSlots}u{return;}
     var sample=s0;sample.birth=frame.counter+1u;sample.priority=${s.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'};sample.weight=1.;sample.contribution=radiance;
     sample.giError=1.;sample.gi=GIState(0u,${s.gi.bouncesDepth === 1 ? '0u' : 'frame.counter+1u'},0u,s0.gi.flags|GI_SECONDARY);
     rescueWriteFresh(${r.primaryFresh}u+index,sample);
   }
-  ${giPriorShader(stable, native, cellSignatures, gradients)}
-  ${stable ? cacheGIPublishLookup(r.recordWords, native, cellSignatures) : ''}
+  ${giPriorShader(stable, native, cellSignatures, gradients, bounded)}
+  ${stable ? cacheGIPublishLookup(r.recordWords, native, cellSignatures, bounded) : ''}
   @compute @workgroup_size(64) fn cacheGISeedPriors(@builtin(global_invocation_id) id:vec3u){
     giNodesReady=true;let slot=giWorkSlot(id);if slot==CACHE_NONE||currentNodeSlot(slot)!=slot||giParameters.warmStart==0u||giParameters.paused!=0u||frame.retainedOnly!=0u{return;}
     let sample=giLoad(slot);if sample.birth!=frame.counter+1u||sample.gi.updates!=0u||!giSlotRenders(slot){return;}
@@ -151,6 +154,7 @@ export function cacheGIShader(
     point.frontFace=u32(dot(worldNormalForGeometry(Geometry(point.position,1,hit.faceIdx,hit.objectIdx)),ray.dir)<0.);
     ${cellSignatures ? 'let triangleBit=cacheTriangleBit(point.faceIdx,point.objectIdx);' : ''}
     var best=CACHE_NONE;var separation=3.402823e38;var reason=2u;var radiance=vec3f(0);var position=vec3f(0);
+    ${bounded ? 'var support=CacheReconstructionSupport(vec3f(3.402823e38),vec3f(0),vec3f(1),vec3f(0),0u);' : ''}
     ${native ? `let camera=rescueLocal(point.position);${ownerFirst ? 'let ownerView=cacheViewOwner(camera,rescueConfig.bounds.xy);var bestOrder=0xffffffffu;' : ''}` : ''}
     // Keep this loop uniform-driven. Specializing/unrolling all thirty planes
     // inside each traced bounce causes excessive native shader compilation.
@@ -180,6 +184,7 @@ export function cacheGIShader(
             ${
               stable
                 ? `let candidate=giProbeHandle(cacheCurrentCellPoint(range,k),point,separation,false,0xffffffffu,0u,0xffffffffu);
+            ${bounded ? 'if candidate.slot!=CACHE_NONE{cacheReconstructionSupportAdd(&support,candidate.radiance);}' : ''}
             if candidate.reason==3u{reason=3u;}if candidate.slot!=CACHE_NONE&&(candidate.metric<separation${ownerFirst ? '||(best!=CACHE_NONE&&candidate.metric==separation&&order<bestOrder)' : ''}){separation=candidate.metric;best=candidate.slot;radiance=candidate.radiance;position=candidate.position;${ownerFirst ? 'bestOrder=order;' : ''}}`
                 : `let slot=base+k;if !giValid(slot){continue;}let sample=giLoad(slot);
             if sample.objectIdx!=point.objectIdx||sample.faceIdx!=point.faceIdx{continue;}
@@ -189,7 +194,7 @@ export function cacheGIShader(
           }
         }
       }}
-    }${gradients ? `if best!=CACHE_NONE{radiance=${stable ? 'radianceGradientPointAt(best,radiance,position,point.position,point.faceIdx,point.objectIdx)' : 'radianceGradientSampleAt(giLoad(best),point.position)'};}` : ''}return GILookup(best,select(reason,0u,best!=CACHE_NONE),point.frontFace,radiance,position);
+    }${gradients ? `if best!=CACHE_NONE{${bounded ? 'let baseline=radiance;' : ''}radiance=${stable ? 'radianceGradientPointAt(best,radiance,position,point.position,point.faceIdx,point.objectIdx)' : 'radianceGradientSampleAt(giLoad(best),point.position)'};${bounded ? 'if all(baseline>=vec3f(0)){radiance=cacheReconstructionBound(support,baseline,radiance).xyz;}' : ''}}` : ''}return GILookup(best,select(reason,0u,best!=CACHE_NONE),point.frontFace,radiance,position);
   }
 
 
@@ -289,7 +294,7 @@ export function cacheGIShader(
     let observation=traceGIFromSurface(&hit,info,pixel,root);
 
     if all(abs(observation)<vec3f(3.402823e38)){
-      giPublish(root,giAlpha(sample.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(observation-sample.contribution));
+      giPublish(root,${stable ? 'giObservationDelta(sample,observation)' : 'giAlpha(sample.gi.updates,giParameters.gain,giParameters.offset,giParameters.exponent)*(observation-sample.contribution)'});
     }else{}
 
   }

@@ -100,6 +100,9 @@ export const layerPairPropagationWGSL = /* wgsl */ `
     rayPublishLayerTransfer(best,bounded*correction);
   }
   fn rayPublishLayerTransfer(best:u32,delta:vec3f){
+    // A zero-count receiver first needs an absolute lighting observation;
+    // off-diagonal residuals cannot initialize it or mix with that observation.
+    if giLoad(best).gi.updates==0u{return;}
     if !all(abs(delta)<vec3f(f32max))||all(delta==vec3f(0)){return;}
     giAtomicAdd(best,0u,delta.x);giAtomicAdd(best,1u,delta.y);giAtomicAdd(best,2u,delta.z);
     // A transfer is not a fresh observation: do not dilute the receiver's own

@@ -12,6 +12,7 @@ import {
   emaNeedsGeometry,
   BloomEstimator,
   reconstructionParameters,
+  defaultReconstructionOptions,
   SkyboxType,
   MeshLightSampling,
   VisibilityMode,
@@ -22,7 +23,7 @@ import {
   TransportCorrectness,
   usesTransportHistory,
   usesLegacyGI,
-  usesRadianceGradients,
+  usesAdaptiveCache,
   viewportSampleCapacity,
   type SettingsPatch,
   type RendererSettings,
@@ -150,12 +151,13 @@ export default function UI(props: { actions: UIActions }) {
     const samples = 2 / store.reconstructionOptions.emaRate - 1;
     return Number.isFinite(samples) ? samples : '';
   };
-  const check = (label: string, path: string) =>
+  const check = (label: string, path: string, disabled?: () => boolean) =>
     field(
       label,
       <input
         type="checkbox"
         checked={get(path)}
+        disabled={disabled?.() ?? false}
         onChange={(e) => {
           if (!set(path, e.currentTarget.checked))
             e.currentTarget.checked = Boolean(get(path));
@@ -795,9 +797,33 @@ export default function UI(props: { actions: UIActions }) {
               <>
                 {number('Resolution scale', 'resolutionScale', 0.1, 2, 0.05)}
                 {number('Pixel jitter', 'camera.jitterStrength', 0, 1, 0.1)}
+                {check(
+                  'Stochastic presentation gather',
+                  'reconstructionOptions.stochasticGather'
+                )}
+                <Show when={store.reconstructionOptions.stochasticGather}>
+                  {number(
+                    'Gather stop probability',
+                    'reconstructionOptions.gatherStopProbability',
+                    0,
+                    1,
+                    'any'
+                  )}
+                  <p class="hint">
+                    For ray-budget cache presentation. Always collects at least
+                    one available sample. Stop probability 0 collects all; 1
+                    collects one. Randomly collecting fewer samples can add
+                    noise.
+                  </p>
+                </Show>
               </>,
               false,
-              ['resolutionScale', 'camera.jitterStrength']
+              [
+                'resolutionScale',
+                'camera.jitterStrength',
+                'reconstructionOptions.stochasticGather',
+                'reconstructionOptions.gatherStopProbability',
+              ]
             )}
             {group(
               'Sampling',
@@ -1092,21 +1118,60 @@ export default function UI(props: { actions: UIActions }) {
                   </p>
                 </Show>
                 {check(
-                  'UV-gradient gap reconstruction',
-                  'reconstructionOptions.uvGradientFill'
+                  'Store UV Jacobian',
+                  'reconstructionOptions.storeJacobian'
                 )}
-                <Show when={store.reconstructionOptions.uvGradientFill}>
+                {check(
+                  'Store UV Hessian',
+                  'reconstructionOptions.storeHessian'
+                )}
+                <p class="hint">
+                  The Jacobian adds 24 bytes per sample; the Hessian adds 48.
+                  Enabled terms are used for GI reuse, warm starts and gap
+                  reconstruction. With both off, reuse uses constant radiance.
+                </p>
+                {check(
+                  'Fill empty cache cells after reprojection',
+                  'reconstructionOptions.cacheFill'
+                )}
+                <Show when={store.reconstructionOptions.cacheFill}>
+                  <p class="hint">
+                    Fill empty cache cells from compatible neighboring estimates
+                    after reprojection. Generated samples start with an
+                    accumulation count of zero; the first real update
+                    initializes them in place. Normal retention applies.
+                    Display-time gap reconstruction is suspended while this mode
+                    is on.
+                  </p>
+                </Show>
+                {check(
+                  'UV-gradient gap reconstruction',
+                  'reconstructionOptions.uvGradientFill',
+                  () => store.reconstructionOptions.cacheFill
+                )}
+                <Show
+                  when={
+                    store.reconstructionOptions.uvGradientFill &&
+                    !store.reconstructionOptions.cacheFill
+                  }
+                >
                   <p class="hint">
                     Reconstruct empty pixels from nearby cached samples on the
                     same surface. Real observations keep their original color;
                     reconstructed pixels do not add samples or lighting work.
                   </p>
-                  <Show when={!usesRadianceGradients(store)}>
-                    <p class="hint">
-                      Requires adaptive ray sampling with a diffuse perspective
-                      camera and secondary cache planes or views.
-                    </p>
-                  </Show>
+                </Show>
+                <Show
+                  when={
+                    (store.reconstructionOptions.uvGradientFill ||
+                      store.reconstructionOptions.cacheFill) &&
+                    !usesAdaptiveCache(store)
+                  }
+                >
+                  <p class="hint">
+                    Requires adaptive ray sampling with a diffuse perspective
+                    camera and secondary cache planes or views.
+                  </p>
                 </Show>
                 {check(
                   'Fill unsampled pixels',
@@ -1210,7 +1275,17 @@ export default function UI(props: { actions: UIActions }) {
                 </Show>
               </>,
               false,
-              ['reconstruction', 'reconstructionOptions']
+              [
+                'reconstruction',
+                ...Object.keys(defaultReconstructionOptions)
+                  .filter(
+                    (key) =>
+                      !['stochasticGather', 'gatherStopProbability'].includes(
+                        key
+                      )
+                  )
+                  .map((key) => 'reconstructionOptions.' + key),
+              ]
             )}
             {group(
               'Display',

@@ -409,7 +409,72 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.store.reconstructionOptions).toEqual(
       defaultSettings.reconstructionOptions
     );
-    expect(reconstructionSection.querySelectorAll('input')).toHaveLength(3);
+    expect(reconstructionSection.querySelectorAll('input')).toHaveLength(6);
+    appState.setSettings({
+      reconstructionOptions: { stochasticGather: false },
+    });
+    expect(input('Stochastic presentation gather').checked).toBe(false);
+    expect(input('Stochastic presentation gather').closest('details')).toBe(
+      disclosure('Quality')
+    );
+    expect(
+      host.querySelector('input[aria-label="Gather stop probability"]')
+    ).toBeNull();
+    const gatherRevision = appState.runtime.historyRevision;
+    input('Stochastic presentation gather').click();
+    expect(appState.store.reconstructionOptions.stochasticGather).toBe(true);
+    expect(input('Gather stop probability').closest('details')).toBe(
+      disclosure('Quality')
+    );
+    edit('Gather stop probability', '0.75');
+    expect(appState.store.reconstructionOptions.gatherStopProbability).toBe(
+      0.75
+    );
+    expect(appState.runtime.historyRevision).toBe(gatherRevision);
+    reconstructionSection
+      .querySelector<HTMLButtonElement>('button.reset')!
+      .click();
+    expect(appState.store.reconstructionOptions.stochasticGather).toBe(true);
+    expect(appState.store.reconstructionOptions.gatherStopProbability).toBe(
+      0.75
+    );
+    input('Stochastic presentation gather').click();
+    expect(
+      host.querySelector('input[aria-label="Gather stop probability"]')
+    ).toBeNull();
+    disclosure('Quality')
+      .querySelector<HTMLButtonElement>('button.reset')!
+      .click();
+    expect(appState.store.reconstructionOptions.gatherStopProbability).toBe(
+      defaultSettings.reconstructionOptions.gatherStopProbability
+    );
+    expect(input('Store UV Jacobian').checked).toBe(
+      defaultSettings.reconstructionOptions.storeJacobian
+    );
+    expect(input('Store UV Hessian').checked).toBe(
+      defaultSettings.reconstructionOptions.storeHessian
+    );
+    expect(input('Fill empty cache cells after reprojection').checked).toBe(
+      defaultSettings.reconstructionOptions.cacheFill
+    );
+    if (input('Fill empty cache cells after reprojection').checked)
+      input('Fill empty cache cells after reprojection').click();
+    if (!input('Store UV Jacobian').checked) input('Store UV Jacobian').click();
+    if (input('Store UV Hessian').checked) input('Store UV Hessian').click();
+    expect(input('Store UV Jacobian').closest('details')).toBe(
+      reconstructionSection
+    );
+    expect(input('Store UV Hessian').closest('details')).toBe(
+      reconstructionSection
+    );
+    input('Store UV Jacobian').click();
+    input('Store UV Hessian').click();
+    expect(appState.store.reconstructionOptions.storeJacobian).toBe(false);
+    expect(appState.store.reconstructionOptions.storeHessian).toBe(true);
+    input('Store UV Hessian').click();
+    expect(appState.store.reconstructionOptions.storeHessian).toBe(false);
+    expect(input('UV-gradient gap reconstruction')).toBeTruthy();
+    input('Store UV Jacobian').click();
     input('Pixel color EMA').click();
     expect(input('EMA samples').valueAsNumber).toBe(
       2 / defaultSettings.reconstructionOptions.emaRate - 1
@@ -452,6 +517,8 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     input('Pixel color EMA').click();
     input('Fill unsampled pixels').click();
     expect(appState.store.reconstructionOptions.fillHoles).toBe(true);
+    if (input('UV-gradient gap reconstruction').checked)
+      input('UV-gradient gap reconstruction').click();
     const gradientRevision = appState.runtime.historyRevision;
     input('UV-gradient gap reconstruction').click();
     expect(appState.store.reconstructionOptions.uvGradientFill).toBe(true);
@@ -459,6 +526,27 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(input('UV-gradient gap reconstruction').closest('details')).toBe(
       disclosure('Reconstruction')
     );
+    const cacheFillRevision = appState.runtime.historyRevision;
+    expect(input('Fill empty cache cells after reprojection').checked).toBe(
+      false
+    );
+    input('Fill empty cache cells after reprojection').click();
+    expect(appState.store.reconstructionOptions.cacheFill).toBe(true);
+    expect(appState.store.reconstructionOptions.uvGradientFill).toBe(true);
+    expect(input('UV-gradient gap reconstruction').checked).toBe(true);
+    expect(input('UV-gradient gap reconstruction').disabled).toBe(true);
+    expect(appState.runtime.historyRevision).toBe(cacheFillRevision);
+    expect(
+      input('Fill empty cache cells after reprojection').closest('details')
+    ).toBe(disclosure('Reconstruction'));
+    expect(() =>
+      appState.setSettings({ reconstructionOptions: { cacheFill: 1 as any } })
+    ).toThrow('Invalid reconstruction option');
+    expect(appState.store.reconstructionOptions.cacheFill).toBe(true);
+    input('Fill empty cache cells after reprojection').click();
+    expect(appState.store.reconstructionOptions.cacheFill).toBe(false);
+    expect(input('UV-gradient gap reconstruction').disabled).toBe(false);
+    expect(appState.store.reconstructionOptions.uvGradientFill).toBe(true);
     input('UV-gradient gap reconstruction').click();
     expect(appState.store.reconstructionOptions.uvGradientFill).toBe(false);
     edit('Hole-filling passes', '3');

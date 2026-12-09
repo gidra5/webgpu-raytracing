@@ -64,7 +64,12 @@ export const defaultReconstructionOptions = {
   luminanceFloor: 0.01,
   separateObjects: true,
   fillHoles: false,
+  stochasticGather: true,
+  gatherStopProbability: 0.5,
   uvGradientFill: false,
+  cacheFill: true,
+  storeJacobian: true,
+  storeHessian: true,
   neighborAnchors: false,
   neighborMinimum: 5,
   neighborNormal: 0.95,
@@ -167,7 +172,12 @@ export const reconstructionParameters = [
   ),
   parameter('separateObjects', 'Separate objects', guidedFilters),
   parameter('fillHoles', 'Fill unsampled pixels', []),
+  parameter('stochasticGather', 'Stochastic presentation gather', []),
+  parameter('gatherStopProbability', 'Gather stop probability', [], 0, 1, 0.01),
   parameter('uvGradientFill', 'UV-gradient gap reconstruction', []),
+  parameter('cacheFill', 'Fill empty cache cells after reprojection', []),
+  parameter('storeJacobian', 'Store radiance Jacobian', []),
+  parameter('storeHessian', 'Store radiance Hessian', []),
   parameter('neighborAnchors', 'Infer geometry from immediate neighbors', []),
   parameter('neighborMinimum', 'Minimum agreeing neighbors', [], 3, 8, 1),
   parameter('neighborNormal', 'Neighbor normal agreement', [], 0, 1, 0.01),
@@ -577,7 +587,7 @@ export type SettingsPatch = {
 };
 /** Gradient records belong to the adaptive diffuse cache. Compatibility
  * renderers retain their compact record layouts and camera behavior. */
-export function usesRadianceGradients(s: RendererSettings) {
+export function usesAdaptiveCache(s: RendererSettings) {
   return (
     s.rayBudget.enabled &&
     s.reprojection.enabled &&
@@ -589,14 +599,21 @@ export function usesRadianceGradients(s: RendererSettings) {
     !s.motionBlur.enabled
   );
 }
-/** Geometry and GI-state offsets stay fixed; adaptive records append two RGB
- * derivatives after the existing record rather than adding another point table. */
+export const usesRadianceJacobian = (s: RendererSettings) =>
+  usesAdaptiveCache(s) && s.reconstructionOptions.storeJacobian;
+export const usesRadianceHessian = (s: RendererSettings) =>
+  usesAdaptiveCache(s) && s.reconstructionOptions.storeHessian;
+export const usesRadianceGradients = (s: RendererSettings) =>
+  usesRadianceJacobian(s) || usesRadianceHessian(s);
+/** Geometry and GI-state offsets stay fixed. Optional RGB Jacobian and full
+ * Hessian coefficients extend the canonical record without another point table. */
 export function cacheRecordWords(s: RendererSettings) {
   return (
     9 +
     Number(s.gBuffer.policy === SampleRetention.UniformReservoir) +
     (usesLegacyGI(s) ? 4 : 0) +
-    (usesRadianceGradients(s) ? 6 : 0)
+    (usesRadianceJacobian(s) ? 6 : 0) +
+    (usesRadianceHessian(s) ? 12 : 0)
   );
 }
 /** Accept old capture JSON at the boundary; application state only uses nested settings. */

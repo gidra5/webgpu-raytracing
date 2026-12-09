@@ -82,13 +82,46 @@ lets also consider optimizing execution divergence, maybe try some wavefront ren
 migrate to ray based pipeline, instead of frame based. Currently we trace one ray for each pixel, but as we now have quite comprehensive scene representation, we can instead choose specific points directly and simply create new samples or improve old ones, prioritizing noisy surfaces directly. Potentially as we converge visible surfaces, we can move on to deeper obstructed layers.
 This also allows us to directly express ray budget instead of scaling it with resolution always. Additionally it allows us to avoid depth layers walking, we can simply pick it directly.
 
-stochastically collect all samples - randomly stop collecting before full count, as further samples stop helping
+stochastically collect samples during presentation - randomly stop collecting before full count, as few available ones might already be enough
+
+blue noise sampling broke it seems, at least in a few first frmaes. it currently fills pixels in a vertical like manner.
 
 train predicting masked samples?
 
 besides the whole-scene gbuffer structure being large, the scenes themselves are quite big and with $5*6*4$ passes over the whole scene that would addup to something like 100b triangles per sec. This can be amortized though culling, lod, etc.
 
 [12/8/2026 7:31 AM] Roman Храновський: I want to play around with the code, can you tell me where is the relevant snippets for this?  
-[12/8/2026 3:22 PM] Roman Храновський: perf looks much better. but somehow it prepares caches 3 times before letting it run interactively  
 [12/8/2026 5:53 PM] Roman Храновський: during changes, if we have estimate of derivative, we can try to adjust its weight so that the variance (which is the error in unbiased estimator) is equal to actual approximation error of truncating the taylor series. we can use an upper bound for easier estimation. then from that derive equivalent n and update. If error increased a lot, it will drop significantly, but if estimated error is small compared to variance, we might save most of the effective samples  
 [12/8/2026 6:02 PM] Roman Храновський: multilayer and multiview approach described in a paper offsets them to cover the whole space. but we could instead make use of the gap to construct the maps at different distances and updating them at different rates for example, or making them have different resolutions.
+
+add toggle to enable directional samples. that would also extend jacobian and hessian to 4d input coords
+
+https://chatgpt.com/c/6b1950ba-6488-83eb-8e2e-96e845642e73
+add jacobian and hessian propagation.
+![[Pasted image 20261209155648.png]]
+
+![[Pasted image 20261209155750.png]]
+![[Pasted image 20261209155926.png]]![[Pasted image 20261209155959.png]]![[Pasted image 20261209160008.png]]
+
+[12/8/2026 11:48 PM] Roman Храновський: rendering equation can be decomposed into  
+1. continuous part (diffuse, glossy, rough)  
+2. singular part, like reflection and refraction, sometimes retroreflection  
+Physically, every event either reflection or refraction, and other kinds of scattering are microgeometry induced. But either way there are these 3 terms you could say - continuous, reflection, refraction. The rendering equation is sum of these 3. We can express it as a linear operator and then invert.  
+And light transport matrix is basically a finite, discrete realization of that operator right? Yet it seems to be useful only for diffuse lighting and complete chains of singular parts that connect diffuse surfaces.  
+[12/8/2026 11:50 PM] Roman Храновський: basically L=E+CL+RL+TL => L=(I-(C+R+T))^-1E  
+[12/8/2026 11:51 PM] Roman Храновський in reply to Roman Храновський:  
+> ‎⁨basically L=E+CL+RL+TL => L=(I-(C+R+T))^-1E⁩  
+Can we similarly to LTM represent reflection and refraction transport as matices?  
+[12/9/2026 1:24 AM] Roman Храновський: We can extend samples with specific directions they traced, which could be picked deterministically for reflection or refraction. What is important is to interpret reflections as operators that accumulate through composition rather than addition. Then we can define them by how they transform the input.  
+To fix connectivity issue, we also maintain higher order data, so that we can effectively transport the samples that missed the target to it.  
+Effectively we would do beam tracing?  
+[12/9/2026 1:26 AM] Roman Храновський in reply to Roman Храновський:  
+> ‎⁨We can extend samples with specific directions they traced,...  
+That way we can keep our iterative solver, reprojectability and transport interpretation
+
+
+how does layer resolution scaling work? because depth peeling kind of relies on the fact that pixels align and one fragment at the front is followed by another at the back. but with different resolutions sample points dont align, so it should be harder to properly decide what layer it is and at what distance, right?
+
+add to the scene reflective and refractive objects. Lets say make suzanne a glass model, teapot glossy reflective, and the thing at the top of the cube make fully reflective.
+
+uv gradient fill disabled with cache fill?

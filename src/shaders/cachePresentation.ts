@@ -10,15 +10,49 @@ export function cachePresentationLayout(count: number) {
   return { levels, words };
 }
 
+/** Choose work independently of RGB, then rotate the list uniformly. Conditional
+ * on any selected count, every observation has the same inclusion probability,
+ * so the collected sum / actual count still estimates the full pixel mean. */
+export function cachePresentationSamplingWGSL(
+  probability: string,
+  sequence = 'frame.counter'
+) {
+  return /*wgsl*/ `
+  fn cachePresentationHash(value:u32)->u32{
+    var x=value;x=(x^(x>>16u))*0x7feb352du;x=(x^(x>>15u))*0x846ca68bu;return x^(x>>16u);
+  }
+  fn cachePresentationRandom(cell:u32,stream:u32)->u32{
+    return cachePresentationHash(cell^cachePresentationHash(${sequence})^stream);
+  }
+  fn cachePresentationSampleCount(count:u32,cell:u32)->u32{
+    let p=clamp(${probability},0.,1.);
+    if count<=1u||p<=0.{return count;}if p>=1.{return 1u;}
+    // Invert the geometric CDF once instead of drawing after each sample.
+    // The small-p series avoids rounding 1-p to one in native f32.
+    var logContinue=-p*(1.+p*(.5+p/3.));if p>=.01{logContinue=log(1.-p);}
+    let u=f32((cachePresentationRandom(cell,0xa511e9b3u)>>8u)+1u)/16777216.;
+    return 1u+u32(min(f32(count-1u),floor(log(u)/logContinue)));
+  }
+  fn cachePresentationSampleStart(count:u32,cell:u32)->u32{
+    if count<=1u||${probability}<=0.{return 0u;}
+    let u=f32(cachePresentationRandom(cell,0x63d83595u)>>8u)/16777216.;
+    return min(count-1u,u32(u*f32(count)));
+  }
+  `;
+}
+
 /** The retired admission payload stores one classified source per observation.
  * Counts become cursors only after all lighting/importance work has finished. */
 export function cachePresentationShader(
   levels: CachePresentationLevel[],
   groups: number,
   outputs: string,
-  presentationOnly: boolean
+  presentationOnly: boolean,
+  stopProbability?: string,
+  samplingSequence?: string
 ) {
   return /*wgsl*/ `
+  ${stopProbability ? cachePresentationSamplingWGSL(stopProbability, samplingSequence) : ''}
   var<workgroup> cachePresentationPrefix:array<u32,256>;
   fn cachePresentationScan(value:u32,local:u32)->u32{
     cachePresentationPrefix[local]=value;workgroupBarrier();
@@ -71,8 +105,10 @@ export function cachePresentationShader(
       let cell=pixel+output*viewport.x*viewport.y;cacheDisplayLayer=output;
       cacheSum=vec3f(0);cacheWeight=0.;cacheRepresentative=CACHE_NONE;
       let offset=atomicLoad(&rescueInput.offerCounts[cell]);let count=atomicLoad(&rescueInput.inverse[cell]);cacheExpected=count;
-      for(var k=0u;k<count;k++){
-        let source=atomicLoad(&rescueInput.transient[rescueOfferIndex(offset+k)]);cacheBindPoint(source,true);
+      ${stopProbability ? 'let collected=cachePresentationSampleCount(count,cell);var start=0u;if collected<count{start=cachePresentationSampleStart(count,cell);}' : 'let collected=count;'}
+      for(var k=0u;k<collected;k++){
+        ${stopProbability ? 'var index=start+k;if index>=count{index-=count;}' : 'let index=k;'}
+        let source=atomicLoad(&rescueInput.transient[rescueOfferIndex(offset+index)]);cacheBindPoint(source,true);
         let sample=cacheCurrent(source);cacheSum+=sample.contribution;cacheWeight+=1.;cacheRepresentative=min(cacheRepresentative,source);
       }
       cachePresent(cell);

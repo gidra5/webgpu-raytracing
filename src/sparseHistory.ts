@@ -312,8 +312,9 @@ export function gatherSparseSamples(
 }
 
 export function sparseRecordFields(words: number) {
-  const gradients = [15, 16, 19, 20].includes(words),
-    base = words - (gradients ? 6 : 0),
+  const gradients = [15, 16, 19, 20, 27, 28, 31, 32].includes(words),
+    hessians = [21, 22, 25, 26, 27, 28, 31, 32].includes(words),
+    base = words - (gradients ? 6 : 0) - (hessians ? 12 : 0),
     gi = base === 13 || base === 14,
     priority = base === 10 || base === 14,
     state = 9 + Number(priority);
@@ -327,6 +328,9 @@ export function sparseRecordFields(words: number) {
     error: state + 3,
     gradients,
     gradient: base,
+    hessians,
+    hessian: base + (gradients ? 6 : 0),
+    derivatives: gradients || hessians,
   };
 }
 export const sparseSampleCodec = (prefix: string, words = 10) => {
@@ -337,12 +341,14 @@ export const sparseSampleCodec = (prefix: string, words = 10) => {
     s.contribution=bitcast<vec3f>(vec3u(w[4],w[5],w[6]));s.objectIdx=select(w[7]&0x7fffffffu,0xffffffffu,w[7]==0xffffffffu);
     s.frontFace=select(w[7]>>31u,0u,w[7]==0xffffffffu);s.birth=w[8];s.priority=${f.priority ? 'w[9]' : '0u'};s.weight=1.;
     ${f.gi ? `s.gi=GIState(w[${f.state}],w[${f.state + 1}],0u,w[${f.flags}]);s.giError=bitcast<f32>(w[${f.error}]);` : ''}
-    ${f.gradients ? `s.radianceGradientU=bitcast<vec3f>(vec3u(w[${f.gradient}],w[${f.gradient + 1}],w[${f.gradient + 2}]));s.radianceGradientV=bitcast<vec3f>(vec3u(w[${f.gradient + 3}],w[${f.gradient + 4}],w[${f.gradient + 5}]));` : ''}return s;
+    ${f.gradients ? `s.radianceGradientU=bitcast<vec3f>(vec3u(w[${f.gradient}],w[${f.gradient + 1}],w[${f.gradient + 2}]));s.radianceGradientV=bitcast<vec3f>(vec3u(w[${f.gradient + 3}],w[${f.gradient + 4}],w[${f.gradient + 5}]));` : ''}
+    ${f.hessians ? ['UU', 'UV', 'VU', 'VV'].map((name, i) => `s.radianceHessian${name}=bitcast<vec3f>(vec3u(w[${f.hessian + i * 3}],w[${f.hessian + i * 3 + 1}],w[${f.hessian + i * 3 + 2}]));`).join('') : ''}return s;
   }
   fn ${prefix}Encode(s:HistorySample)->array<u32,${words}>{
     let p=bitcast<vec3u>(s.position);let c=bitcast<vec3u>(s.contribution);
     ${f.gradients ? 'let gu=bitcast<vec3u>(s.radianceGradientU);let gv=bitcast<vec3u>(s.radianceGradientV);' : ''}
-    return array<u32,${words}>(p.x,p.y,p.z,s.faceIdx,c.x,c.y,c.z,select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==0xffffffffu),s.birth${f.priority ? ',s.priority' : ''}${f.gi ? ',s.gi.updates,s.gi.lastUpdate,s.gi.flags,bitcast<u32>(s.giError)' : ''}${f.gradients ? ',gu.x,gu.y,gu.z,gv.x,gv.y,gv.z' : ''});
+    ${f.hessians ? 'let huu=bitcast<vec3u>(s.radianceHessianUU);let huv=bitcast<vec3u>(s.radianceHessianUV);let hvu=bitcast<vec3u>(s.radianceHessianVU);let hvv=bitcast<vec3u>(s.radianceHessianVV);' : ''}
+    return array<u32,${words}>(p.x,p.y,p.z,s.faceIdx,c.x,c.y,c.z,select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==0xffffffffu),s.birth${f.priority ? ',s.priority' : ''}${f.gi ? ',s.gi.updates,s.gi.lastUpdate,s.gi.flags,bitcast<u32>(s.giError)' : ''}${f.gradients ? ',gu.x,gu.y,gu.z,gv.x,gv.y,gv.z' : ''}${f.hessians ? ',huu.x,huu.y,huu.z,huv.x,huv.y,huv.z,hvu.x,hvu.y,hvu.z,hvv.x,hvv.y,hvv.z' : ''});
   }
 `;
 };
@@ -525,6 +531,26 @@ export function sparseHistoryWGSL(
       record=${layout.dense}u+handle-1u;
     }
     return record;
+  }
+  // A reconstruction cell has one commit writer. Optional admission leaves
+  // the directory untouched when full and reports only a recoverable request.
+  fn ${name}TryEnsureCell(cell:u32)->u32 {
+    if cell>=${layout.cells}u{return 0xffffffffu;}
+    let info=${name}Cell(cell);if info.w!=0u{return info.x;}
+    let directory=${layout.directory}u+info.x;
+    let handle=atomicLoad(&${metadata}[directory]);
+    if handle==0xffffffffu{return 0xffffffffu;}
+    if handle!=0u{return ${layout.dense}u+handle-1u;}
+    let capacity=atomicLoad(&${metadata}[2]);var count=atomicLoad(&${metadata}[0]);var candidate=0u;
+    loop{let used=min(count,capacity);
+      if used>=capacity{atomicOr(&${metadata}[1],0x80000000u);atomicMax(&${metadata}[0],capacity+1u);return 0xffffffffu;}
+      let claim=atomicCompareExchangeWeak(&${metadata}[0],count,used+1u);
+      if claim.exchanged{candidate=used+1u;break;}count=claim.old_value;
+    }
+    atomicStore(&${metadata}[directory],candidate);
+    ${split[0] ? `${current}.values[info.x]=candidate;` : `atomicStore(&${current}.values[${layout.lookup}u+info.x],candidate);`}
+    atomicOr(&${metadata}[info.y],info.z);
+    return ${layout.dense}u+candidate-1u;
   }
   fn ${name}SetReference(slot:u32,point:u32){
     let record=${name}EnsureCell(slot/${layout.capacity}u);if record==0xffffffffu{return;}
