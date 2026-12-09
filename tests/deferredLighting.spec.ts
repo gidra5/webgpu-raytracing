@@ -46,7 +46,7 @@ it('suspends only the NEE query, preserving MIS, signed RR and frozen ratio pred
           const PI=3.141592653589793;const INV_PI=1./PI;const f32max=3.402823466e38;
           struct Interval{min:f32,max:f32}
           struct Surface{base:vec3f,normal:vec3f}
-          struct BSDFSample{direction:vec3f,pdf:f32}
+          struct BSDFSample{direction:vec3f,pdf:f32,delta:bool}
           struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}
           struct VisibilityPrediction{slot:u32,key:u32,ratio:vec3f,warm:bool}
           var<private> materials:array<Material,2>;
@@ -62,7 +62,7 @@ it('suspends only the NEE query, preserving MIS, signed RR and frozen ratio pred
           fn brdf(surface:Surface,view:vec3f,direction:vec3f)->vec3f{return surface.base*INV_PI;}
           fn bsdfPDF(surface:Surface,view:vec3f,direction:vec3f)->f32{return max(0.,dot(surface.normal,direction))*INV_PI;}
           fn sampleBSDFWithUV(surface:Surface,view:vec3f,uv:vec2f)->BSDFSample{
-            let d=normalize(vec3f(-.5,-.5,2));return BSDFSample(d,bsdfPDF(surface,view,d));
+            let d=normalize(vec3f(-.5,-.5,2));return BSDFSample(d,bsdfPDF(surface,view,d),false);
           }
           fn facePoint(face:Face,uv:vec2f)->vec3f{return face.p0+face.e1*uv.x+face.e2*uv.y;}
           fn faceTexture(face:Face,uv:vec2f)->vec2f{return uv;}

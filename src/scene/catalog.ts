@@ -1,6 +1,10 @@
 import catalog from '../../assets/catalog.json';
 import type { SceneAsset } from './gltf';
-import { loadReferenceScene, referenceCameras } from './presets';
+import {
+  loadReferenceScene,
+  referenceCameras,
+  referencePreset,
+} from './presets';
 import { instanceBounds } from './acceleration';
 import { mat4, quat, vec3 } from 'gl-matrix';
 import { defaultSettings, type AppState } from '../store';
@@ -213,7 +217,13 @@ export function settingsForScene(
       ) > 100000,
   };
   if (id === 'reference')
-    return { ...structuredClone(defaultSettings), ...resources, gi };
+    return {
+      ...structuredClone(referencePreset.settings),
+      ...resources,
+      directionalSamples: false,
+      gi: { ...gi, enabled: false, bouncesDepth: Math.max(8, gi.bouncesDepth) },
+      transport: { ...referencePreset.settings.transport },
+    };
   const camera = sceneCamera(scene);
   const preset = sceneCatalog.find((s) => s.id === id) as
     | {

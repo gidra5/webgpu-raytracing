@@ -1,5 +1,11 @@
 import type { CacheLayout, V3 } from './projection';
 export type RadianceDerivatives = {
+  direction?: number[];
+  directionPDF?: number;
+  directionDirect?: number[];
+  directionUpdates?: number;
+  radianceJacobian4D?: number[][];
+  radianceHessian4D?: number[][][];
   radianceGradient?: { u: number[]; v: number[] };
   radianceHessian?: {
     uu: number[];
@@ -18,11 +24,41 @@ export function readRadianceDerivatives(
     gradient: number;
     hessians: boolean;
     hessian: number;
+    directional?: boolean;
+    direction?: number;
   }
 ): RadianceDerivatives {
   const rgb = (at: number) =>
     Array.from(values.subarray(offset + at, offset + at + 3));
   return {
+    ...(fields.directional
+      ? {
+          direction: rgb(fields.direction!),
+          directionPDF: values[offset + fields.direction! + 3],
+          directionDirect: rgb(fields.direction! + 4),
+          directionUpdates: new Uint32Array(
+            values.buffer,
+            values.byteOffset,
+            values.length
+          )[offset + fields.direction! + 7],
+          ...(fields.gradients
+            ? {
+                radianceJacobian4D: Array.from({ length: 4 }, (_, i) =>
+                  rgb(fields.gradient + i * 3)
+                ),
+              }
+            : {}),
+          ...(fields.hessians
+            ? {
+                radianceHessian4D: Array.from({ length: 4 }, (_, i) =>
+                  Array.from({ length: 4 }, (_, j) =>
+                    rgb(fields.hessian + (i * 4 + j) * 3)
+                  )
+                ),
+              }
+            : {}),
+        }
+      : {}),
     ...(fields.gradients
       ? {
           radianceGradient: {
@@ -36,8 +72,8 @@ export function readRadianceDerivatives(
           radianceHessian: {
             uu: rgb(fields.hessian),
             uv: rgb(fields.hessian + 3),
-            vu: rgb(fields.hessian + 6),
-            vv: rgb(fields.hessian + 9),
+            vu: rgb(fields.hessian + (fields.directional ? 12 : 6)),
+            vv: rgb(fields.hessian + (fields.directional ? 15 : 9)),
           },
         }
       : {}),

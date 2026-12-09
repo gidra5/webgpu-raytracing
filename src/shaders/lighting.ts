@@ -152,7 +152,7 @@ export default (
       let delta=lightPoint-point;distance=length(delta);direction=delta/max(distance,1e-8);
     } else {
       let sample=sampleBSDFWithUV(surface,view,random.yz);
-      if sample.pdf<=0.0{return vec3f(0);}
+      if sample.pdf<=0.0||sample.delta{return vec3f(0);}
       direction=sample.direction;
       // Opaque backfaces still occlude light; alpha cutouts remain transparent.
       let hit=rayGeometryIntersectBVH(Ray(point,direction),Interval(0.00001,f32max));

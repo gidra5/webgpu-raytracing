@@ -1,6 +1,7 @@
 import {
   SampleRetention,
   usesLegacyGI,
+  usesDirectionalSamples,
   cacheRecordWords,
   type RendererSettings,
 } from '../store';
@@ -19,6 +20,7 @@ export function rayCacheWGSL(
   classifiedPresentation = false
 ) {
   const gi = usesLegacyGI(s);
+  const directed = usesDirectionalSamples(s);
   const layerPairs = gi && s.gi.layerPairPropagation;
   const words = cacheRecordWords(s);
   const fields = sparseRecordFields(words);
@@ -96,6 +98,7 @@ export function rayCacheWGSL(
     rayJob.data.geometric=vec4f(normal,surfaceLod);
     rayJob.data.vertices[0].point=vec4f(sample.position,surfaceLod);
     rayJob.data.vertices[0].identity=vec4u(sample.faceIdx,sample.objectIdx,sample.frontFace,0u);
+    ${directed ? 'rayJob.data.vertices[0].edge.w=sample.directionPDF;let packed=directionalPack(sample.direction);rayJob.data.vertices[0].local.w=packed.x;rayJob.data.vertices[0].emission.w=packed.y;' : ''}
     rayJob.data.hitIds.w=${gi ? 'sample.gi.flags&6u' : '0u'};
     rayJob.data.stage.x=1u;
   }
@@ -133,6 +136,7 @@ export function rayCacheWGSL(
       let film=cameraSampleFilm(pixel,sample2D(${SampleDimension.Film}u),${s.camera.jitterStrength});
       result.ray=cameraRay(film,viewMatrix);
     }
+    ${directed ? 'result.direction=sample.direction;result.pdf=sample.directionPDF;' : ''}
     result.kind=selection.kind;result.receiver=receiver;return result;
   }
   fn raySeedTarget(slot:u32,serial:u32)->bool {
@@ -140,6 +144,7 @@ export function rayCacheWGSL(
     rayJob.selected=initial.receiver;rayJob.data.metadata=vec4u(initial.kind,0u,seed,viewport.y);
     if initial.point.w==1.{
       var sample:HistorySample;sample.position=initial.point.xyz;sample.faceIdx=initial.identity.x;sample.objectIdx=initial.identity.y;sample.frontFace=initial.identity.z;
+      ${directed ? 'sample.direction=initial.direction;sample.directionPDF=initial.pdf;' : ''}
       ${gi ? 'sample.gi.flags=initial.identity.w;' : ''}
       rayUseSurface(slot,sample);
     }else{rayJob.data.ray=initial.ray;}
@@ -177,11 +182,11 @@ export function rayCacheWGSL(
     return RayCachedRadiance(false,vec3f(0));
   }
   fn rayReleaseObservation(kind:u32,serial:u32){let pixel=sampleContext.pixel;rayReleaseTarget(RayTarget(kind,pixel.x+pixel.y*viewport.x,serial+1u));}
-  fn rayPublishVertex(slot:u32,vertex:u32,kind:u32,receiver:u32,serial:u32,point:vec4f,identity:vec4u,value:vec3f){
+  fn rayPublishVertex(slot:u32,vertex:u32,kind:u32,receiver:u32,serial:u32,point:vec4f,identity:vec4u,value:vec3f${directed ? ',direction:vec3f,pdf:f32,direct:vec3f' : ''}){
     counter=frame.counter;${gi ? 'giNodesReady=true;' : ''}
     if !all(abs(value)<vec3f(f32max)){return;}
     var sample:HistorySample;sample.position=point.xyz;sample.faceIdx=identity.x;sample.objectIdx=identity.y;
-    sample.frontFace=identity.z;sample.contribution=value;sample.weight=1.;sample.birth=frame.counter+1u;
+    sample.frontFace=identity.z;${directed ? 'sample.direction=direction;sample.directionPDF=pdf;sample.directionDirect=direct;sample.directionUpdates=1u;' : ''}sample.contribution=value;sample.weight=1.;sample.birth=frame.counter+1u;
     sample.priority=${s.gBuffer.policy === SampleRetention.UniformReservoir ? 'rayTargetHash(serial^vertex)' : '0u'};
       ${
         gi
@@ -200,7 +205,7 @@ export function rayCacheWGSL(
         if pointPoolReferenced(physical){
           for(var c=0u;c<3u;c++){pointPool.values[physical*${words}u+4u+c]=bitcast<u32>(value[c]);}
           ${fields.derivatives ? `for(var k=${fields.gradient}u;k<${words}u;k++){pointPool.values[physical*${words}u+k]=0u;}` : ''}
-          pointPoolSetReconstructed(physical,false);
+          ${directed ? `let at=physical*${words}u;pointPool.values[at+${fields.direction + 7}u]=1u;for(var c=0u;c<3u;c++){pointPool.values[at+${fields.direction + 4}u+c]=bitcast<u32>(direct[c]);}` : ''}pointPoolSetReconstructed(physical,false);
         }
         return;
       }`
@@ -220,7 +225,7 @@ export function rayCacheWGSL(
   fn rayPublishObservation(slot:u32){
     let job=rayJob.data;rayReleaseObservation(job.metadata.x,rayJob.serial);
     for(var vertex=0u;vertex<job.stage.w;vertex++){
-      let v=job.vertices[vertex];rayPublishVertex(slot,vertex,job.metadata.x,rayJob.selected,rayJob.serial,v.point,v.identity,v.local.xyz);
+      let v=job.vertices[vertex];${directed ? 'if !(v.edge.w>0.){continue;}' : ''}rayPublishVertex(slot,vertex,job.metadata.x,rayJob.selected,rayJob.serial,v.point,v.identity,v.local.xyz${directed ? ',directionalUnpack(vec2f(v.local.w,v.emission.w)),v.edge.w,v.emission.xyz' : ''});
     }
   }
   fn rayAtomicOutput(pixel:u32,channel:u32,value:f32){

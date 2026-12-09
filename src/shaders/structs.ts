@@ -64,6 +64,8 @@ const structs = /* wgsl */ `
     alphaCutoff: f32,
     doubleSided: u32,
     normalScale: f32,
+    transmission: f32,
+    ior: f32,
     textureLayers: vec4i,
     textureTransforms: array<vec4f,4>,
     textureRotation: vec4f,

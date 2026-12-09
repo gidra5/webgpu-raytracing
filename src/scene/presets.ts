@@ -1,6 +1,10 @@
 import { loadModels } from './reference';
-import { vec3 } from 'gl-matrix';
-import { defaultSettings, type AppState } from '../store';
+import {
+  defaultSettings,
+  ShadingModel,
+  TransportMethod,
+  type AppState,
+} from '../store';
 
 export const referenceObjects = [
   'Light',
@@ -11,9 +15,10 @@ export const referenceObjects = [
   'back_wall',
   'ceiling',
   'Dodecahedron',
+  'Teapot',
 ];
 export const referenceCameras = [
-  { name: 'Overview', position: [0, 0, 2] },
+  { name: 'Overview', position: [0, 0, 3] },
   { name: 'Original close view', position: [0, 0, 0] },
   {
     name: 'Left view',
@@ -23,17 +28,42 @@ export const referenceCameras = [
 ];
 export const referencePreset = {
   id: 'reference',
-  name: 'August 2025 reference',
+  name: 'Glass and metal reference',
   objects: referenceObjects,
   camera: referenceCameras[0],
-  settings: structuredClone(defaultSettings),
+  settings: {
+    ...structuredClone(defaultSettings),
+    shadingModel: ShadingModel.MetallicRoughness,
+    directionalSamples: false,
+    gi: { ...defaultSettings.gi, enabled: false, bouncesDepth: 8 },
+    gBuffer: { ...defaultSettings.gBuffer, layers: 1 },
+    transport: { ...defaultSettings.transport, method: TransportMethod.Off },
+  },
   ceilingEmission: 3,
-  suzanneColor: [0.90196, 0.494117, 0.05] as [number, number, number],
 };
 export async function loadReferenceScene() {
   const scene = await loadModels();
   const suzanne = scene.materials.find((m) => m.name === 'Suzanne');
-  if (suzanne) vec3.copy(suzanne.color, referencePreset.suzanneColor);
+  if (suzanne) {
+    suzanne.color.fill(1);
+    Object.assign(suzanne, {
+      metallic: 0,
+      roughness: 0,
+      transmission: 1,
+      ior: 1.5,
+      doubleSided: true,
+    });
+  }
+  const teapot = scene.materials.find((m) => m.name === 'Teapot');
+  if (teapot) {
+    teapot.color.fill(0.93);
+    Object.assign(teapot, { metallic: 1, roughness: 0.18 });
+  }
+  const mirror = scene.materials.find((m) => m.name === 'Dodecahedron');
+  if (mirror) {
+    mirror.color.fill(1);
+    Object.assign(mirror, { metallic: 1, roughness: 0 });
+  }
   const light = scene.materials.find((m) => m.name === 'Light');
   if (light) {
     light.color.fill(0);

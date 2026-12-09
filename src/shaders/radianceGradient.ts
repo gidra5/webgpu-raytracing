@@ -1,4 +1,5 @@
 import { sparseRecordFields } from '../sparseHistory';
+import { directionalDerivativeShader } from './directionalDerivatives';
 
 /** A centered, conditioned two-dimensional fit, shared by the GPU regression. */
 export const radianceGradientMathWGSL = /*wgsl*/ `
@@ -100,7 +101,7 @@ export function radianceGradientShader(
     : 'radianceGradientTaylor(sample.contribution,sample.radianceGradientU,sample.radianceGradientV,radianceGradientUV(chart,queryPosition-sample.position))';
   const loadVector = (at: number) =>
     `bitcast<vec3f>(vec3u(pointPool.values[base+${at}u],pointPool.values[base+${at + 1}u],pointPool.values[base+${at + 2}u]))`;
-  return /*wgsl*/ `
+  const source = /*wgsl*/ `
   ${radianceGradientMathWGSL}
   ${f.hessians ? radianceHessianMathWGSL : ''}
   struct RadianceGradientChart{u:vec3f,v:vec3f,valid:bool}
@@ -263,4 +264,5 @@ export function radianceGradientShader(
     return result;
   }
 `;
+  return f.directional ? directionalDerivativeShader(source, words) : source;
 }

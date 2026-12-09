@@ -312,6 +312,28 @@ export function gatherSparseSamples(
 }
 
 export function sparseRecordFields(words: number) {
+  if ([17, 18, 29, 30, 65, 66, 77, 78].includes(words)) {
+    const priority = [18, 30, 66, 78].includes(words),
+      gradients = [29, 30, 77, 78].includes(words),
+      hessians = words >= 65;
+    const direction = 9 + Number(priority),
+      base = direction + 8;
+    return {
+      gi: false,
+      priority,
+      state: direction,
+      flags: direction + 2,
+      error: direction + 3,
+      gradients,
+      gradient: base,
+      hessians,
+      hessian: base + (gradients ? 12 : 0),
+      derivatives: gradients || hessians,
+      directional: true,
+      direction,
+      dimensions: 4,
+    };
+  }
   const gradients = [15, 16, 19, 20, 27, 28, 31, 32].includes(words),
     hessians = [21, 22, 25, 26, 27, 28, 31, 32].includes(words),
     base = words - (gradients ? 6 : 0) - (hessians ? 12 : 0),
@@ -331,10 +353,14 @@ export function sparseRecordFields(words: number) {
     hessians,
     hessian: base + (gradients ? 6 : 0),
     derivatives: gradients || hessians,
+    directional: false,
+    direction: 0,
+    dimensions: 2,
   };
 }
 export const sparseSampleCodec = (prefix: string, words = 10) => {
   const f = sparseRecordFields(words);
+  if (f.directional) return directionalSampleCodec(prefix, words);
   return /*wgsl*/ `
   fn ${prefix}Decode(w:array<u32,${words}>)->HistorySample {
     var s:HistorySample;s.position=bitcast<vec3f>(vec3u(w[0],w[1],w[2]));s.faceIdx=w[3];
@@ -352,6 +378,67 @@ export const sparseSampleCodec = (prefix: string, words = 10) => {
   }
 `;
 };
+
+export const directionalHessianPairs = Array.from({ length: 4 }, (_, i) =>
+  Array.from({ length: 4 }, (_, j) => [i, j])
+).flat();
+export const directionalGradientField = (i: number) =>
+  [
+    'radianceGradientU',
+    'radianceGradientV',
+    'directionGradientU',
+    'directionGradientV',
+  ][i];
+export const directionalHessianField = (i: number, j: number) =>
+  i < 2 && j < 2
+    ? 'radianceHessian' + ['U', 'V'][i] + ['U', 'V'][j]
+    : `directionHessian[${directionalHessianPairs.filter(([a, b]) => a >= 2 || b >= 2).findIndex(([a, b]) => a === i && b === j)}]`;
+function directionalSampleCodec(prefix: string, words: number) {
+  const f = sparseRecordFields(words),
+    d = f.direction;
+  const vectors = [
+    ...(f.gradients
+      ? Array.from({ length: 4 }, (_, i) => ({
+          name: directionalGradientField(i),
+          at: f.gradient + i * 3,
+        }))
+      : []),
+    ...(f.hessians
+      ? directionalHessianPairs.map(([i, j], k) => ({
+          name: directionalHessianField(i, j),
+          at: f.hessian + k * 3,
+        }))
+      : []),
+  ];
+  const values = [
+    'p.x',
+    'p.y',
+    'p.z',
+    's.faceIdx',
+    'c.x',
+    'c.y',
+    'c.z',
+    'select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==0xffffffffu)',
+    's.birth',
+    ...(f.priority ? ['s.priority'] : []),
+    'bitcast<u32>(s.direction.x)',
+    'bitcast<u32>(s.direction.y)',
+    'bitcast<u32>(s.direction.z)',
+    'bitcast<u32>(s.directionPDF)',
+    'bitcast<u32>(s.directionDirect.x)',
+    'bitcast<u32>(s.directionDirect.y)',
+    'bitcast<u32>(s.directionDirect.z)',
+    's.directionUpdates',
+    ...vectors.flatMap((v) =>
+      ['x', 'y', 'z'].map((c) => `bitcast<u32>(s.${v.name}.${c})`)
+    ),
+  ];
+  return `fn ${prefix}Decode(w:array<u32,${words}>)->HistorySample{
+    var s:HistorySample;s.position=bitcast<vec3f>(vec3u(w[0],w[1],w[2]));s.faceIdx=w[3];s.contribution=bitcast<vec3f>(vec3u(w[4],w[5],w[6]));s.objectIdx=select(w[7]&0x7fffffffu,0xffffffffu,w[7]==0xffffffffu);s.frontFace=select(w[7]>>31u,0u,w[7]==0xffffffffu);s.birth=w[8];s.weight=1.;s.priority=${f.priority ? 'w[9]' : '0u'};
+    s.direction=bitcast<vec3f>(vec3u(w[${d}],w[${d + 1}],w[${d + 2}]));s.directionPDF=bitcast<f32>(w[${d + 3}]);s.directionDirect=bitcast<vec3f>(vec3u(w[${d + 4}],w[${d + 5}],w[${d + 6}]));s.directionUpdates=w[${d + 7}];
+    ${vectors.map((v) => `s.${v.name}=bitcast<vec3f>(vec3u(w[${v.at}],w[${v.at + 1}],w[${v.at + 2}]));`).join('')}return s;}
+    fn ${prefix}Encode(s:HistorySample)->array<u32,${words}>{let p=bitcast<vec3u>(s.position);let c=bitcast<vec3u>(s.contribution);return array<u32,${words}>(${values.join(',')});}`;
+}
 
 export function sparseSampleAccessors(
   layout: SparseHistoryLayout,

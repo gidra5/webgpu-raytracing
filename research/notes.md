@@ -94,7 +94,11 @@ besides the whole-scene gbuffer structure being large, the scenes themselves are
 [12/8/2026 5:53 PM] Roman Храновський: during changes, if we have estimate of derivative, we can try to adjust its weight so that the variance (which is the error in unbiased estimator) is equal to actual approximation error of truncating the taylor series. we can use an upper bound for easier estimation. then from that derive equivalent n and update. If error increased a lot, it will drop significantly, but if estimated error is small compared to variance, we might save most of the effective samples  
 [12/8/2026 6:02 PM] Roman Храновський: multilayer and multiview approach described in a paper offsets them to cover the whole space. but we could instead make use of the gap to construct the maps at different distances and updating them at different rates for example, or making them have different resolutions.
 
-add toggle to enable directional samples. that would also extend jacobian and hessian to 4d input coords
+presentation doesnt seem to properly gather samples
+
+add toggle to enable directional samples. that would also extend jacobian and hessian to 4d input coords. Samples with same position but different direction are now distinct, and can be merged only when both are equal. this is not exactly compatible with current GI propagation, so lets implement it gi propagation off
+
+for reflective and refractive samples, add additional transform, that would estimate how directions are transformed into outgoing in the neighborhood.
 
 https://chatgpt.com/c/6b1950ba-6488-83eb-8e2e-96e845642e73
 add jacobian and hessian propagation.
@@ -122,6 +126,5 @@ That way we can keep our iterative solver, reprojectability and transport interp
 
 how does layer resolution scaling work? because depth peeling kind of relies on the fact that pixels align and one fragment at the front is followed by another at the back. but with different resolutions sample points dont align, so it should be harder to properly decide what layer it is and at what distance, right?
 
-add to the scene reflective and refractive objects. Lets say make suzanne a glass model, teapot glossy reflective, and the thing at the top of the cube make fully reflective.
 
 uv gradient fill disabled with cache fill?

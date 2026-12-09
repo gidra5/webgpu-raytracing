@@ -49,6 +49,8 @@ export type Material = {
   emission: vec3;
   metallic?: number;
   roughness?: number;
+  transmission?: number;
+  ior?: number;
   opacity?: number;
   alphaCutoff?: number;
   doubleSided?: boolean;

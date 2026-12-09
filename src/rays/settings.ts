@@ -5,6 +5,7 @@ import {
   cacheRecordWords,
   usesTransportHistory,
   usesAdaptiveCache,
+  rayLightingDepth,
   type RendererSettings,
 } from '../store';
 import { rayObservationLayout } from './integrator';
@@ -70,7 +71,7 @@ export const rayBatchCapacity = (
   // Only completed suffix records and their admission flags occupy batch
   // storage. Materials, sampler state and partial paths remain shader-local.
   const words = settings
-    ? rayObservationLayout(settings.gi.bouncesDepth, usesLegacyGI(settings))
+    ? rayObservationLayout(rayLightingDepth(settings), usesLegacyGI(settings))
         .vertices *
       (cacheRecordWords(settings) + 2)
     : 30;

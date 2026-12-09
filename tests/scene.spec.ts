@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { Document, WebIO } from '@gltf-transform/core';
 import { encodeAcceleration } from '../src/scene/accelerationCache';
 import { hierarchyDepth, MESH_BVH_BUILDER } from '../src/bv';
-import { defaultSettings, SamplingMethod } from '../src/store';
+import { defaultSettings, SamplingMethod, ShadingModel } from '../src/store';
 import { resourcePreferences, settingsForScene } from '../src/scene/catalog';
 import { mat4, vec3 } from 'gl-matrix';
 import { sceneFromDocument, loadGLTF } from '../src/scene/gltf';
@@ -13,7 +13,7 @@ import {
   refitInstances,
 } from '../src/scene/acceleration';
 
-it('selects scene coherence defaults while preserving the other GI preferences', () => {
+it('selects scene coherence defaults and uses PBR for the glass reference scene', () => {
   const scene = sceneFromDocument(document().doc);
   const resources = resourcePreferences({
     ...structuredClone(defaultSettings),
@@ -46,10 +46,12 @@ it('selects scene coherence defaults while preserving the other GI preferences',
     gi: { ...resources.gi, coherentSampling: true },
   });
   expect(reference.gi).toMatchObject({
-    enabled: true,
-    bouncesDepth: 3,
+    enabled: false,
+    bouncesDepth: 8,
     coherentSampling: false,
   });
+  expect(reference.shadingModel).toBe(ShadingModel.MetallicRoughness);
+  expect(reference.directionalSamples).toBe(false);
 });
 
 function document() {

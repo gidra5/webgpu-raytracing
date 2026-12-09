@@ -11,6 +11,7 @@ export type WaveIntegratorOptions = {
   skybox: SkyboxType;
   visibilityMode: VisibilityMode;
   coherent?: boolean;
+  directional?: boolean;
 };
 
 export function rayObservationLayout(bounces: number, progressive: boolean) {
@@ -85,7 +86,7 @@ struct WaveObservation {
   vertices:array<WavePathVertex,${vertices}>,
 }
 struct RayCachedRadiance{found:bool,radiance:vec3f}
-struct RayDirectSeed{ray:Ray,point:vec4f,identity:vec4u,kind:u32,receiver:u32}
+struct RayDirectSeed{ray:Ray,point:vec4f,identity:vec4u,kind:u32,receiver:u32${o.directional ? ',direction:vec3f,pdf:f32' : ''}}
 struct RayDirectSurface{surface:Surface,ray:Ray,point:vec4f,geometric:vec4f}
 struct RayDirectVertex{point:vec4f,identity:vec4u,value:vec3f}
 fn waveSeed(slot:u32,serial:u32)->bool {
@@ -206,23 +207,33 @@ fn waveShadeStep(slot:u32){
   job.local+=vec4f(waveEnvironment(&job),0);
   job.local+=vec4f(waveSun(&job),0);
   {
-    job.vertices[bounce].local=job.local;
-    job.vertices[bounce].emission=vec4f(job.surface.emission,0);
+    job.vertices[bounce].local=vec4f(job.local.xyz,${o.directional ? 'job.vertices[bounce].local.w' : '0.'});
+    job.vertices[bounce].emission=vec4f(job.surface.emission,${o.directional ? 'job.vertices[bounce].emission.w' : '0.'});
     job.vertices[bounce].identity.w=job.hitIds.w;
     job.stage.w=bounce+1u;
     if bounce+1u>=${vertices}u{rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;}
-    ${o.coherent ? `var uv=sample2D(${SampleDimension.BSDF}u);if bounce==0u{uv=giCoherent2(uv,sampleContext.pixel,job.metadata.z,sampleContext.depthLayer,vec2u(viewport.x,job.metadata.w),0x735a2d97u);}let next=sampleBSDFWithUV(job.surface,-job.ray.dir,uv);` : 'let next=sampleBSDF(job.surface,-job.ray.dir);'}
+    ${o.coherent ? `var uv=sample2D(${SampleDimension.BSDF}u);if bounce==0u{uv=giCoherent2(uv,sampleContext.pixel,job.metadata.z,sampleContext.depthLayer,vec2u(viewport.x,job.metadata.w),0x735a2d97u);}var next=sampleBSDFWithUV(job.surface,-job.ray.dir,uv);` : 'var next=sampleBSDF(job.surface,-job.ray.dir);'}
+    ${
+      o.directional
+        ? `if bounce==0u&&rayJob.selected!=0xffffffffu&&job.vertices[0].edge.w>0.{
+      next.direction=directionalUnpack(vec2f(job.vertices[0].local.w,job.vertices[0].emission.w));next.pdf=job.vertices[0].edge.w;
+      next.weight=brdf(job.surface,-job.ray.dir,next.direction)*max(0.,dot(job.surface.normal,next.direction))/next.pdf;
+    }`
+        : ''
+    }
     var edge=next.weight;let throughput=job.throughput.xyz*edge;
-    if !(next.pdf>0.)||!all(abs(throughput)<vec3f(f32max))||max(throughput.x,max(throughput.y,throughput.z))<1e-8{
+    if !(next.pdf>0.)||!all(abs(throughput)<vec3f(f32max))${o.directional ? '' : '||max(throughput.x,max(throughput.y,throughput.z))<1e-8'}{
+      ${o.directional ? 'let packed=directionalPack(job.geometric.xyz);job.vertices[bounce].edge=vec4f(0,0,0,1);job.vertices[bounce].local.w=packed.x;job.vertices[bounce].emission.w=packed.y;' : ''}
       rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;
     }
-    if bounce>=2u{
+    if bounce>=2u${o.directional ? '&&false' : ''}{
       let survive=clamp(max(throughput.x,max(throughput.y,throughput.z)),.05,.95);
       if independent1D(${SampleDimension.Roulette}u)>survive{
         rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;
       }edge/=survive;
     }
-    job.vertices[bounce].edge=vec4f(edge,0);
+    job.vertices[bounce].edge=vec4f(edge,${o.directional ? 'next.pdf' : '0.'});
+    ${o.directional ? 'let packedDirection=directionalPack(next.direction);job.vertices[bounce].local.w=packedDirection.x;job.vertices[bounce].emission.w=packedDirection.y;' : ''}
     job.throughput=vec4f(job.throughput.xyz*edge,next.pdf);
     job.ray=Ray(job.point.xyz,next.direction);job.stage=vec4u(0u,bounce+1u,0u,job.stage.w);
     rayJob.state=WAVE_CLOSEST;
@@ -232,7 +243,19 @@ fn waveShadeStep(slot:u32){
 fn waveShade(slot:u32){
   waveShadeStep(slot);
 }
-fn waveCommit(slot:u32){
+${
+  o.directional
+    ? `fn waveCommit(slot:u32){
+  var job=rayJob.data;var suffix=job.terminal.xyz;
+  for(var n=job.stage.w;n>0u;n--){let vertex=job.vertices[n-1u];let incoming=suffix;
+    suffix=vertex.local.xyz+vertex.edge.xyz*incoming;
+    job.vertices[n-1u].local=vec4f(incoming,vertex.local.w);
+    job.vertices[n-1u].emission=vec4f(vertex.local.xyz,vertex.emission.w);
+  }
+  job.terminal=vec4f(suffix,0);rayJob.data=job;rayPublishObservation(slot);
+}
+`
+    : `fn waveCommit(slot:u32){
   var job=rayJob.data;
   var suffix=job.terminal.xyz;
   for(var n=job.stage.w;n>0u;n--){
@@ -244,6 +267,8 @@ fn waveCommit(slot:u32){
   // Miss observations have no surface suffix, but still carry complete RGB.
   job.terminal=vec4f(suffix,0);rayJob.data=job;
   rayPublishObservation(slot);
+}
+`
 }
 ${o.bounces === 1 && o.progressive ? directOneBounceWGSL(o) : ''}
 `;

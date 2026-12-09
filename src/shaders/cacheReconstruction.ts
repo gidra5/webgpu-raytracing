@@ -1,4 +1,9 @@
-import { sparseRecordFields } from '../sparseHistory';
+import {
+  sparseRecordFields,
+  directionalGradientField,
+  directionalHessianField,
+} from '../sparseHistory';
+import { replaceShaderFunction } from './directionalDerivatives';
 
 /** Clip a Taylor correction to the RGB and hue range supported by real points.
  * The donor is always feasible, so an unsupported correction returns its RGB. */
@@ -48,7 +53,7 @@ export function cacheReconstructionShader(
   includeMath = true
 ) {
   const f = sparseRecordFields(words);
-  return /*wgsl*/ `
+  const source = /*wgsl*/ `
   ${includeMath ? cacheReconstructionMathWGSL : ''}
   // A raster identity is only a hint at a silhouette. Intersect the actual
   // cache-cell center with that triangle and check triangle/cutout coverage.
@@ -228,5 +233,27 @@ export function cacheReconstructionShader(
     while k>0u{cacheReference(cell,k,cachePointHandle(base+k-1u,true));k--;}
     cacheReference(cell,0u,point);n.x=1u;cacheSetCounts(cell,n);
   }
-  `;
+`;
+  if (!f.directional) return source;
+  return replaceShaderFunction(
+    source,
+    'cacheReconstructionEstimate',
+    `fn cacheReconstructionEstimate(cell:u32)->HistorySample{
+    var sample:HistorySample;sample.objectIdx=MISS_OBJECT;if cacheCoreCount(cell)!=0u{return sample;}
+    sample=cacheReconstructionCenter(cell);if sample.objectIdx==MISS_OBJECT{return sample;}
+    if !cacheReconstructionOwnsCenter(sample,cell){sample.objectIdx=MISS_OBJECT;return sample;}
+    let chosen=cacheReconstructionDonor(sample);if chosen.point==0u{sample.objectIdx=MISS_OBJECT;return sample;}
+    var raw:array<u32,${words}>;let base=(chosen.point-1u)*${words}u;for(var k=0u;k<${words}u;k++){raw[k]=pointPool.values[base+k];}let donor=auxSparseDecode(raw);
+    sample.direction=donor.direction;sample.directionPDF=donor.directionPDF;sample.directionDirect=donor.directionDirect;
+    if cacheFindExact(sample)!=CACHE_NONE{sample.objectIdx=MISS_OBJECT;return sample;}
+    let candidate=directionalTaylor(donor,sample);let bounded=cacheReconstructionLimit(sample,donor,chosen.cell,candidate);
+    sample.contribution=bounded.xyz;sample.directionUpdates=0u;sample.birth=frame.counter+1u;sample.weight=1.;sample.priority=0u;
+    if bounded.w>=1.{
+      let chart=radianceGradientChart(sample.faceIdx,sample.objectIdx);let delta=vec4f(radianceGradientUV(chart,sample.position-donor.position),directionalCoordinates(sample)-directionalCoordinates(donor));
+      ${f.gradients ? Array.from({ length: 4 }, (_, i) => `sample.${directionalGradientField(i)}=donor.${directionalGradientField(i)};` + (f.hessians ? Array.from({ length: 4 }, (_, j) => `sample.${directionalGradientField(i)}+=.5*(donor.${directionalHessianField(i, j)}+donor.${directionalHessianField(j, i)})*delta[${j}];`).join('') : '')).join('') : ''}
+      ${f.hessians ? Array.from({ length: 4 }, (_, i) => Array.from({ length: 4 }, (_, j) => `sample.${directionalHessianField(i, j)}=donor.${directionalHessianField(i, j)};`).join('')).join('') : ''}
+    }
+    return sample;
+  }`
+  );
 }

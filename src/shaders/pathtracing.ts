@@ -15,6 +15,7 @@ export default (
   secondary = false
 ) => {
   const gi = usesLegacyGI(store);
+  const pbr = store.shadingModel === ShadingModel.MetallicRoughness;
   const progressive = gi;
   const coherent = progressive && store.gi.coherentSampling;
   const vertices = store.gi.bouncesDepth + Number(progressive);
@@ -44,6 +45,7 @@ export default (
     ${coherent ? ',observationPixel:vec2u' : ''}
   )->vec3f {
     var ray=initialRay;var throughput=vec3f(1);var color=vec3f(0);var previousBSDFPDF=0.0;
+    ${pbr ? 'var previousDelta=false;' : ''}
     ${gi ? 'giTraceSunFlags=0u;' : ''}
     ${recordSuffix ? `var giVertices:array<GITraceVertex,${vertices}>;var giStored=0u;var giTerminal=vec3f(0);` : ''}
     for(var bounce=0u;bounce<${vertexCount};bounce++) {
@@ -84,7 +86,7 @@ export default (
         if bounce>0u {
           ${
             environment
-              ? `let lightPDF=environmentPDF(ray.dir);let weight=previousBSDFPDF/max(1e-10,previousBSDFPDF+lightPDF);${add('sampleSkybox(ray.dir)*weight')}`
+              ? `let lightPDF=environmentPDF(ray.dir);let weight=${pbr ? 'select(previousBSDFPDF/max(1e-10,previousBSDFPDF+lightPDF),1.,previousDelta)' : 'previousBSDFPDF/max(1e-10,previousBSDFPDF+lightPDF)'};${add('sampleSkybox(ray.dir)*weight')}`
               : add('sampleSkybox(ray.dir)')
           }
         }
@@ -100,7 +102,7 @@ export default (
       // Opaque backs block transport. Geometric primary peels still evaluate
       // a single-sided surface’s outward diffuse field without flipping it.
       if material.doubleSided==0u&&bounce>0u&&dot(geometric,ray.dir)>0.0{break;}
-      if material.doubleSided!=0u&&dot(geometric,ray.dir)>0.0{geometric=-geometric;}
+      if (material.doubleSided!=0u${pbr ? '||material.transmission>0.' : ''})&&dot(geometric,ray.dir)>0.0{geometric=-geometric;}
       ${gi ? '}' : ''}
       ${store.shadingModel === ShadingModel.Diffuse ? 'surface.metallic=-1.0;' : ''}
       let normal=surface.normal;
@@ -109,7 +111,7 @@ export default (
       let point=offsetRay(position,geometric);
       // Mesh-light NEE below owns direct emission after the first vertex.
       // Suppress competing BSDF emitter hits so they are not counted twice.
-      if bounce==0u||${emitterCount}u==0u{${add('surface.emission')}}
+      if bounce==0u||${emitterCount}u==0u${pbr ? '||previousDelta' : ''}{${add('surface.emission')}}
       ${add('directRadiance(surface,point,-ray.dir)')}
       ${
         environment
@@ -174,7 +176,8 @@ export default (
       ${recordSuffix ? 'giVertices[bounce].edge=next.weight;' : ''}
       throughput*=next.weight;
       if !(next.pdf>0.0)||!all(abs(throughput)<vec3f(f32max))||max(throughput.x,max(throughput.y,throughput.z))<1e-8{break;}
-      previousBSDFPDF=next.pdf;ray=Ray(point,next.direction);
+      previousBSDFPDF=next.pdf;
+      ${pbr ? 'previousDelta=next.delta;ray=Ray(offsetRay(position,select(-geometric,geometric,dot(next.direction,geometric)>=0.)),next.direction);' : 'ray=Ray(point,next.direction);'}
       if bounce>=2u {
         let survive=clamp(max(throughput.x,max(throughput.y,throughput.z)),0.05,0.95);
         if independent1D(${SampleDimension.Roulette}u)>survive{${recordSuffix ? 'giVertices[bounce].edge=vec3f(0);' : ''}break;}

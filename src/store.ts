@@ -64,10 +64,10 @@ export const defaultReconstructionOptions = {
   luminanceFloor: 0.01,
   separateObjects: true,
   fillHoles: false,
-  stochasticGather: true,
+  stochasticGather: false,
   gatherStopProbability: 0.5,
   uvGradientFill: false,
-  cacheFill: true,
+  cacheFill: false,
   storeJacobian: true,
   storeHessian: true,
   neighborAnchors: false,
@@ -405,6 +405,7 @@ export const defaultSettings = {
     visibilityWarmup: 4,
   },
   shadingModel: ShadingModel.Diffuse,
+  directionalSamples: false,
   meshLightSampling: MeshLightSampling.Area,
   randomSeed: 0,
   exposure: 1,
@@ -430,7 +431,7 @@ export const defaultSettings = {
   },
   gBuffer: {
     layers: 7,
-    samples: 2,
+    samples: 1,
     neighborSamples: 1,
     graceSamples: 1,
     policy: SampleRetention.KeepFirst,
@@ -447,7 +448,7 @@ export const defaultSettings = {
     fixed: 65536,
   },
   gi: {
-    enabled: true,
+    enabled: false,
     warmStart: true,
     coherentSampling: true,
     layerPairPropagation: false,
@@ -542,7 +543,11 @@ export function usesTransportHistory(settings: RendererSettings) {
   return settings.transport.method !== TransportMethod.Off;
 }
 export function usesLegacyGI(settings: RendererSettings) {
-  return settings.gi.enabled && !usesTransportHistory(settings);
+  return (
+    settings.gi.enabled &&
+    !settings.directionalSamples &&
+    !usesTransportHistory(settings)
+  );
 }
 /** Ordinary viewport history separates inherited capacity from fresh N.
  * Sparse caches use three quotas, including GI; legacy GI keeps its workset.
@@ -605,6 +610,10 @@ export const usesRadianceHessian = (s: RendererSettings) =>
   usesAdaptiveCache(s) && s.reconstructionOptions.storeHessian;
 export const usesRadianceGradients = (s: RendererSettings) =>
   usesRadianceJacobian(s) || usesRadianceHessian(s);
+export const usesDirectionalSamples = (s: RendererSettings) =>
+  s.directionalSamples && usesAdaptiveCache(s);
+export const rayLightingDepth = (s: RendererSettings) =>
+  Math.max(usesDirectionalSamples(s) ? 2 : 1, s.gi.bouncesDepth);
 /** Geometry and GI-state offsets stay fixed. Optional RGB Jacobian and full
  * Hessian coefficients extend the canonical record without another point table. */
 export function cacheRecordWords(s: RendererSettings) {
@@ -612,8 +621,9 @@ export function cacheRecordWords(s: RendererSettings) {
     9 +
     Number(s.gBuffer.policy === SampleRetention.UniformReservoir) +
     (usesLegacyGI(s) ? 4 : 0) +
-    (usesRadianceJacobian(s) ? 6 : 0) +
-    (usesRadianceHessian(s) ? 12 : 0)
+    (usesDirectionalSamples(s) ? 8 : 0) +
+    (usesRadianceJacobian(s) ? (usesDirectionalSamples(s) ? 12 : 6) : 0) +
+    (usesRadianceHessian(s) ? (usesDirectionalSamples(s) ? 48 : 12) : 0)
   );
 }
 /** Accept old capture JSON at the boundary; application state only uses nested settings. */
@@ -884,6 +894,15 @@ export function normalizeSettings(
   }))
     if (!Object.values(enumeration).includes(next.transport[key]))
       throw new Error('Invalid transport ' + key);
+  if (typeof next.directionalSamples !== 'boolean')
+    throw new Error('Invalid directional samples toggle');
+  if (next.directionalSamples) {
+    next.gi.enabled = false;
+    if (!usesAdaptiveCache(next))
+      throw new Error(
+        'Directional samples require adaptive ray scheduling and the diffuse reprojection cache.'
+      );
+  }
   if (usesSampleField(next)) {
     if (next.shadingModel !== ShadingModel.Diffuse)
       throw new Error(

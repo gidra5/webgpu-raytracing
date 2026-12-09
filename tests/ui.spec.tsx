@@ -409,7 +409,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.store.reconstructionOptions).toEqual(
       defaultSettings.reconstructionOptions
     );
-    expect(reconstructionSection.querySelectorAll('input')).toHaveLength(6);
+    expect(reconstructionSection.querySelectorAll('input')).toHaveLength(4);
     appState.setSettings({
       reconstructionOptions: { stochasticGather: false },
     });
@@ -462,10 +462,10 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     if (!input('Store UV Jacobian').checked) input('Store UV Jacobian').click();
     if (input('Store UV Hessian').checked) input('Store UV Hessian').click();
     expect(input('Store UV Jacobian').closest('details')).toBe(
-      reconstructionSection
+      disclosure('Sampling')
     );
     expect(input('Store UV Hessian').closest('details')).toBe(
-      reconstructionSection
+      disclosure('Sampling')
     );
     input('Store UV Jacobian').click();
     input('Store UV Hessian').click();

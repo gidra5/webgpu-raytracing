@@ -5,6 +5,7 @@ import {
   type RendererSettings,
 } from '../store';
 import diagnostics from './rescueDiagnostics';
+import { directionalSamplesWGSL, cacheExactShader } from './directionalSamples';
 import type { RescueViewLayout } from '../cacheViews';
 import { cacheViewProjection, cacheViewBounds } from './cacheViewProjection';
 import { cacheFootprintWGSL } from './cacheFootprint';
@@ -96,6 +97,7 @@ export default (
     )
   );
   return /*wgsl*/ `
+  ${recordFields.directional ? directionalSamplesWGSL : ''}
   const CACHE_PLANE_COUNT=${r.nativeLayout ? r.nativeLayout.planes.length + 1 : 5}u;
   const CACHE_AUX_CELLS=${r.cells}u;
   const CACHE_PRIMARY_CELLS=${primaryCells}u;
@@ -155,7 +157,7 @@ export default (
     for(var k=0u;k<ownCount;k++){(*selected)[k]=own[k];}
     n.x=ownCount;cacheSetCounts(cell,n);
   }
-  fn rescueSame(a:HistorySample,b:HistorySample)->bool{return a.birth==b.birth&&a.priority==b.priority&&a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position);}
+  fn rescueSame(a:HistorySample,b:HistorySample)->bool{return a.birth==b.birth&&a.priority==b.priority&&a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position)${recordFields.directional ? '&&all(a.direction==b.direction)' : ''};}
   fn rescueObservationValid(sample:HistorySample)->bool{return sample.birth!=0u&&all(abs(sample.position)<vec3f(3.402823e38))&&all(abs(sample.contribution)<vec3f(3.402823e38));}
   fn rescueValid(sample:HistorySample)->bool{return sample.objectIdx!=MISS_OBJECT&&rescueObservationValid(sample);}
   ${
@@ -247,7 +249,7 @@ export default (
     let counts=(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+cell;rescueInput.cellCounts[counts]&=0xffffffu;`
       : ''
   }}
-  fn cacheExact(a:HistorySample,b:HistorySample)->bool{return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position);}
+  ${cacheExactShader(recordFields.directional)}
   // Existing cache indices are the spatial lookup; no second point hash table.
   fn cacheFindExact(point:HistorySample)->u32{
     ${cellSignatures ? 'let triangleBit=cacheTriangleBit(point.faceIdx,point.objectIdx);' : ''}
@@ -262,7 +264,7 @@ export default (
           ${cellSignatures ? 'let packed=cachePackedCounts(cell);let count=cacheCountFromPacked(packed);if count==0u||!cacheSignatureAllows(packed,triangleBit){continue;}' : 'let count=cacheCount(cell);if count==0u{continue;}'}let points=cacheCurrentCellPoints(cell);
           for(var k=0u;k<count;k++){let handle=cacheCurrentCellPoint(points,k);if handle==0u{continue;}let at=(handle-1u)*${r.recordWords}u;
             let packed=pointPool.values[at+7u];if packed!=(point.objectIdx|(point.frontFace<<31u))||pointPool.values[at+3u]!=point.faceIdx{continue;}
-            if all(point.position==bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u]))){return base+k;}}
+            if all(point.position==bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u])))${recordFields.directional ? `&&all(point.direction==bitcast<vec3f>(vec3u(pointPool.values[at+${recordFields.direction}u],pointPool.values[at+${recordFields.direction + 1}u],pointPool.values[at+${recordFields.direction + 2}u])))` : ''}{return base+k;}}
         }
       }}
     }return CACHE_NONE;
@@ -320,6 +322,19 @@ export default (
   fn cacheAdmitPrepared(source:u32,cell:u32,sample:HistorySample,admission:CacheAdmission,providedPoint:u32)->bool{
     var n=cacheCounts(cell);let count=n.x+n.y+n.z;
     if admission.existingSlot!=CACHE_NONE{
+      ${
+        recordFields.directional
+          ? `if source>=CACHE_SOURCE_COUNT{
+        let handle=cachePointHandle(cacheBase(cell)+admission.existingSlot,true);if handle==0u{return false;}
+        var previous=cacheCurrent(cacheBase(cell)+admission.existingSlot);let count=previous.directionUpdates;
+        if count==0u{previous.contribution=sample.contribution;previous.directionDirect=sample.directionDirect;}
+        else{let alpha=1./f32(count+1u);previous.contribution=mix(previous.contribution,sample.contribution,alpha);previous.directionDirect=mix(previous.directionDirect,sample.directionDirect,alpha);}
+        previous.directionUpdates=count+1u;pointPoolWrite(handle-1u,auxSparseEncode(previous));
+        ${recordFields.derivatives ? `if count==0u{for(var k=${recordFields.gradient}u;k<${r.recordWords}u;k++){pointPool.values[(handle-1u)*${r.recordWords}u+k]=0u;}}` : ''}
+        pointPoolSetReconstructed(handle-1u,false);return true;
+      }`
+          : ''
+      }
       ${
         r.primaryLayout.shared
           ? `if source>=CACHE_SOURCE_COUNT{let point=cachePointHandle(cacheBase(cell)+admission.existingSlot,true);if point!=0u&&pointPoolReconstructed(point-1u){
@@ -899,7 +914,7 @@ export default (
     }
     if cacheRepresentative==CACHE_NONE{cacheRepresentative=source;}
     ${usesLegacyGI(s) ? 'if (sample.gi.flags&GI_SECONDARY)!=0u&&sample.gi.lastUpdate==0u{return;}' : ''}
-    cacheSum+=sample.contribution;cacheWeight+=1.;if !cacheHasSupport&&sample.objectIdx!=MISS_OBJECT{cacheSupport=sample;cacheHasSupport=true;cacheRepresentative=source;}
+    cacheSum+=${recordFields.directional ? 'directionalPresented(sample)' : 'sample.contribution'};cacheWeight+=1.;if !cacheHasSupport&&sample.objectIdx!=MISS_OBJECT{cacheSupport=sample;cacheHasSupport=true;cacheRepresentative=source;}
   }
   fn cacheQueryFresh(kind:u32){
     ${raySchedulerActive(s) ? 'return;' : ''}
@@ -1160,7 +1175,7 @@ export default (
       cacheComposeCell(pixel+output*viewport.x*viewport.y);
     }
   }
-  ${r.presentation ? cachePresentationShader(r.presentation.levels, groups, import.meta.env.DEV ? `min(${L}u,cachePresentationOutputs)` : `${L}u`, presentationOnly, presentationStopProbability, 'sampling.sequence.x^(sampling.sequence.y*0x27780373u)') : ''}
+  ${r.presentation ? cachePresentationShader(r.presentation.levels, groups, import.meta.env.DEV ? `min(${L}u,cachePresentationOutputs)` : `${L}u`, presentationOnly, presentationStopProbability, 'sampling.sequence.x^(sampling.sequence.y*0x27780373u)', recordFields.directional ? 'directionalPresented(sample)' : 'sample.contribution') : ''}
   ${diagnostics(s, r)}
 `;
 };

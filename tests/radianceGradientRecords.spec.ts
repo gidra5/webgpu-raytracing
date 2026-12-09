@@ -57,6 +57,9 @@ it('keeps geometry and GI offsets stable in legacy and gradient records', () => 
       hessians,
       hessian: base + (gradients ? 6 : 0),
       derivatives: gradients || hessians,
+      directional: false,
+      direction: 0,
+      dimensions: 2,
     });
   }
 });

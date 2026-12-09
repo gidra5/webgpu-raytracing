@@ -477,6 +477,8 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
         alphaCutoff: m.alphaCutoff ?? -1,
         doubleSided: m.doubleSided ? 1 : 0,
         normalScale: m.normalScale ?? 1,
+        transmission: Math.min(1, Math.max(0, m.transmission ?? 0)),
+        ior: Math.max(1.0001, m.ior ?? 1.5),
         textureLayers: refs.map((r) =>
           r ? (textureAddresses?.[r.index] ?? r.index) : -1
         ),

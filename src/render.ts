@@ -62,6 +62,8 @@ import {
   SampleRetention,
   usesTransportHistory,
   usesLegacyGI,
+  usesDirectionalSamples,
+  rayLightingDepth,
   cacheRecordWords,
   viewportSampleCapacity,
   usesSampleField,
@@ -1561,7 +1563,7 @@ function createFramePipeline(
     }
     const r = secondaryCache.rayLayout()!;
     const vertices = rayObservationLayout(
-      store.gi.bouncesDepth,
+      rayLightingDepth(store),
       usesLegacyGI(store)
     ).vertices;
     const bound = arenas.map((_, i) =>
@@ -1654,12 +1656,12 @@ function createFramePipeline(
   const rayProgram = (x: PipelineBuilder) => {
     const r = secondaryCache.rayLayout()!;
     const vertices = rayObservationLayout(
-      store.gi.bouncesDepth,
+      rayLightingDepth(store),
       usesLegacyGI(store)
     ).vertices;
     const options = visibilityOptions(store, true);
     return `${computeShader(x, false, true)}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
-      ${completeJobIntegratorWGSL({ bounces: store.gi.bouncesDepth, progressive: usesLegacyGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesLegacyGI(store) && store.gi.coherentSampling })}
+      ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesLegacyGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesLegacyGI(store) && store.gi.coherentSampling, directional: usesDirectionalSamples(store) })}
       ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation)}
       @compute @workgroup_size(1) fn waveCheckAllocation(){
         let growth=min(${r.capacity}u,rayDispatch.remaining)*${vertices}u;
@@ -1695,7 +1697,7 @@ function createFramePipeline(
     const r = secondaryCache.rayLayout()!;
     const pixels = runtime.view[0] * runtime.view[1];
     const layout = rayObservationLayout(
-      store.gi.bouncesDepth,
+      rayLightingDepth(store),
       usesLegacyGI(store)
     );
     const key = JSON.stringify([
@@ -1734,7 +1736,7 @@ function createFramePipeline(
       setRayResourceVersion((v) => v + 1);
     }
     const jobOptions = {
-      bounces: store.gi.bouncesDepth,
+      bounces: rayLightingDepth(store),
       progressive: usesLegacyGI(store),
       lightCount: sceneGPU.lightCount,
       emitterCount: sceneGPU.emitterCount,
@@ -2402,7 +2404,7 @@ function createFramePipeline(
         ? ''
         : !store.gi.enabled
           ? 'Full-scene direct lighting'
-          : `Full scene · reference depth ${store.gi.bouncesDepth}`
+          : `Full scene · reference depth ${rayLightingDepth(store)}`
     )
   );
   const { canTimestamp, querySet, submit } = getTimestampHandler((times) => {
@@ -2723,7 +2725,7 @@ function createFramePipeline(
       const segmentsPerTile = (paths: number) =>
         (tileGroups() * COMPUTE_WORKGROUP_SIZE_X) ** 2 *
         store.gBuffer.layers *
-        store.gi.bouncesDepth *
+        rayLightingDepth(store) *
         paths;
       const budgetRayBatch = async (tiles: number, paths: number) => {
         if (!usesLegacyGI(store) || boundedSubmissions) return;

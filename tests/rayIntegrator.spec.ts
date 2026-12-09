@@ -96,7 +96,7 @@ it.each([
     const common = /* wgsl */ `
     ${structs}${rng}
     struct Surface{base:vec3f,emission:vec3f,normal:vec3f,metallic:f32,roughness:f32}
-    struct BSDFSample{direction:vec3f,weight:vec3f,pdf:f32}
+    struct BSDFSample{direction:vec3f,weight:vec3f,pdf:f32,delta:bool}
     struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}
     struct Interval{min:f32,max:f32}
     var<private> sampling:SamplingParameters;var<private> viewport:vec2u;
@@ -138,7 +138,7 @@ it.each([
     fn sampleBSDF(surface:Surface,view:vec3f)->BSDFSample {
       let uv=sample2D(16u);
       let direction=normalize(select(vec3f(-1,0,-1),vec3f(1,0,1),surface.normal.z>.5));
-      return BSDFSample(direction,surface.base*(.5+.5*uv.x),1.);
+      return BSDFSample(direction,surface.base*(.5+.5*uv.x),1.,false);
     }
     fn sampleSkybox(direction:vec3f)->vec3f{return vec3f(.3,.6,.9);}
     fn sampleSkyboxBackground(direction:vec3f)->vec3f{return sampleSkybox(direction);}

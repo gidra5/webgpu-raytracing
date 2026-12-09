@@ -828,6 +828,34 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Sampling',
               <>
+                {check('Directional samples', 'directionalSamples')}
+                <Show when={store.directionalSamples}>
+                  <p class="hint">
+                    Stores incoming lighting by position and direction. GI
+                    propagation is disabled. UV derivatives also include two
+                    direction coordinates.
+                  </p>
+                </Show>
+                {check(
+                  'Store UV Jacobian',
+                  'reconstructionOptions.storeJacobian'
+                )}
+                {check(
+                  'Store UV Hessian',
+                  'reconstructionOptions.storeHessian'
+                )}
+                <p class="hint">
+                  The Jacobian adds {store.directionalSamples ? 48 : 24} bytes
+                  per sample; the Hessian adds{' '}
+                  {store.directionalSamples ? 192 : 48}.
+                  <Show when={store.directionalSamples}>
+                    {' '}
+                    Directional records use object UV plus two hemisphere
+                    coordinates, including spatial/angular cross derivatives.
+                  </Show>
+                  Enabled terms are used for GI reuse, warm starts and gap
+                  reconstruction. With both off, reuse uses constant radiance.
+                </p>
                 {check('Adaptive ray scheduling', 'rayBudget.enabled')}
                 <Show
                   when={raySchedulerActive(store)}
@@ -1032,6 +1060,9 @@ export default function UI(props: { actions: UIActions }) {
               false,
               [
                 'pixelRenderProbability',
+                'directionalSamples',
+                'reconstructionOptions.storeJacobian',
+                'reconstructionOptions.storeHessian',
                 'rayBudget.unit',
                 'rayBudget.enabled',
                 'rayBudget.scaling',
@@ -1117,19 +1148,6 @@ export default function UI(props: { actions: UIActions }) {
                     probability-scaled base rate.
                   </p>
                 </Show>
-                {check(
-                  'Store UV Jacobian',
-                  'reconstructionOptions.storeJacobian'
-                )}
-                {check(
-                  'Store UV Hessian',
-                  'reconstructionOptions.storeHessian'
-                )}
-                <p class="hint">
-                  The Jacobian adds 24 bytes per sample; the Hessian adds 48.
-                  Enabled terms are used for GI reuse, warm starts and gap
-                  reconstruction. With both off, reuse uses constant radiance.
-                </p>
                 {check(
                   'Fill empty cache cells after reprojection',
                   'reconstructionOptions.cacheFill'
@@ -1280,9 +1298,12 @@ export default function UI(props: { actions: UIActions }) {
                 ...Object.keys(defaultReconstructionOptions)
                   .filter(
                     (key) =>
-                      !['stochasticGather', 'gatherStopProbability'].includes(
-                        key
-                      )
+                      ![
+                        'stochasticGather',
+                        'gatherStopProbability',
+                        'storeJacobian',
+                        'storeHessian',
+                      ].includes(key)
                   )
                   .map((key) => 'reconstructionOptions.' + key),
               ]
@@ -1396,7 +1417,11 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'GI accumulation',
               <>
-                {check('Shared indirect lighting', 'gi.enabled')}
+                {check(
+                  'Shared indirect lighting',
+                  'gi.enabled',
+                  () => store.directionalSamples
+                )}
                 {number('Bounces', 'gi.bouncesDepth', 1, 16, 1)}
                 <Show when={!raySchedulerActive(store)}>
                   {number('Samples per frame', 'gi.samplesPerBounce', 1, 16, 1)}
