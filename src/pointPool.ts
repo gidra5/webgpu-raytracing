@@ -232,6 +232,16 @@ export function createPointPool(
         );
         if (count === capacity && freshReservation === metadataFreshReservation)
           return;
+        const largeReplacement =
+          Math.max(buffer().size, allocationSize(count, freshReservation)) >=
+          64 * 1048576;
+        // Growth is rare. Retire submitted readers before creating another
+        // multi-GiB allocation, rather than overlapping several frame epochs.
+        if (largeReplacement) {
+          await gpu.device.queue.onSubmittedWorkDone();
+          if (disposed)
+            throw new DOMException('Point pool was disposed.', 'AbortError');
+        }
         gpu.device.pushErrorScope('out-of-memory');
         gpu.device.pushErrorScope('validation');
         let next: GPUBuffer | undefined, failure: unknown;
@@ -285,10 +295,24 @@ export function createPointPool(
           capacity * 4
         );
         gpu.device.queue.submit([encoder.finish()]);
+        if (largeReplacement) {
+          try {
+            await gpu.device.queue.onSubmittedWorkDone();
+          } catch (error) {
+            candidate.destroy();
+            throw error;
+          }
+          if (disposed) {
+            candidate.destroy();
+            throw new DOMException('Point pool was disposed.', 'AbortError');
+          }
+        }
         capacity = count;
         metadataFreshReservation = freshReservation;
-        setBuffer(candidate);
+        // Release the completed source before the signal rebinds dependent
+        // resources. Otherwise their replacements can overlap both pool copies.
         old.destroy();
+        setBuffer(candidate);
       },
       begin(encoder: GPUCommandEncoder, reset: boolean) {
         encoder.clearBuffer(buffer(), 12, 4);

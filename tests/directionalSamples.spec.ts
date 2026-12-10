@@ -39,7 +39,7 @@ it('switches the record layout and disables GI propagation while retaining all o
     }
 });
 
-it.each([17, 18, 29, 30, 47, 48, 59, 60, 23, 24, 35, 36, 53, 54, 65, 66])(
+it.each([17, 18, 29, 30, 47, 48, 59, 60, 40, 41, 52, 53, 70, 71, 82, 83])(
   'round trips all directed record words without merging directions (%i)',
   async (words) => {
     const gpu = await createGPU(
@@ -94,7 +94,7 @@ it.each([17, 18, 29, 30, 47, 48, 59, 60, 23, 24, 35, 36, 53, 54, 65, 66])(
 );
 
 it('packs the symmetric Hessian without changing the Taylor quadratic and exposes the full tensor to inspection', async () => {
-  const words = 65,
+  const words = 82,
     fields = sparseRecordFields(words),
     layout = sparseHistoryLayout(
       [{ width: 1, height: 1, layers: 1 }],
@@ -207,41 +207,53 @@ it('fits full four-dimensional quadratics, angular terms and all mixed derivativ
   }
 });
 
-it('distinguishes directions at the same point while merging equal position/direction keys', async () => {
-  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
-  const output = gpu.createStorageBuffer(
-      16,
-      'Directional exact keys',
-      GPUBufferUsage.COPY_SRC
-    ),
-    read = gpu.device.createBuffer({
-      size: 16,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-    });
-  try {
-    const p = gpu.computePipeline({
-      shader: (
-        x
-      ) => `struct HistorySample{position:vec3f,faceIdx:u32,direction:vec3f,objectIdx:u32,frontFace:u32}
-      ${cacheExactShader(true)}${x.bindVarBuffer('storage', 'output:array<u32>', output)}
-      @compute @workgroup_size(1)fn main(){let a=HistorySample(vec3f(1,2,3),4u,vec3f(0,0,1),5u,1u);var b=a;output[0]=u32(cacheExact(a,b));b.direction=normalize(vec3f(.1,0,1));output[1]=u32(cacheExact(a,b));b=a;b.position.x+=.1;output[2]=u32(cacheExact(a,b));b=a;b.frontFace=0u;output[3]=u32(cacheExact(a,b));}`,
-    });
-    const encoder = gpu.device.createCommandEncoder();
-    gpu.computePass(encoder, {}, (pass) => {
-      pass.setPipeline(p.pipeline);
-      p.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
-      pass.dispatchWorkgroups(1);
-    });
-    encoder.copyBufferToBuffer(output, read);
-    gpu.device.queue.submit([encoder.finish()]);
-    await read.mapAsync(GPUMapMode.READ);
-    expect(Array.from(new Uint32Array(read.getMappedRange()))).toEqual([
-      1, 0, 0, 0,
-    ]);
-  } finally {
-    read.unmap();
-    read.destroy();
-    output.destroy();
-    gpu.dispose();
+it.each([false, true])(
+  'distinguishes directed exact keys, including the generating view for PBR (%s)',
+  async (physical) => {
+    const gpu = await createGPU(
+      new OffscreenCanvas(1, 1).getContext('webgpu')!
+    );
+    const output = gpu.createStorageBuffer(
+        32,
+        'Directional exact keys',
+        GPUBufferUsage.COPY_SRC
+      ),
+      read = gpu.device.createBuffer({
+        size: 32,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+    try {
+      const p = gpu.computePipeline({
+        shader: (
+          x
+        ) => `struct HistorySample{position:vec3f,faceIdx:u32,direction:vec3f,objectIdx:u32,frontFace:u32,directionOutgoing:vec3f}
+      ${cacheExactShader(true, physical)}${x.bindVarBuffer('storage', 'output:array<u32>', output)}
+      @compute @workgroup_size(1)fn main(){let a=HistorySample(vec3f(1,2,3),4u,vec3f(0,0,1),5u,1u,vec3f(0,1,0));var b=a;output[0]=u32(cacheExact(a,b));b.direction=normalize(vec3f(.1,0,1));output[1]=u32(cacheExact(a,b));b=a;b.position.x+=.1;output[2]=u32(cacheExact(a,b));b=a;b.frontFace=0u;output[3]=u32(cacheExact(a,b));b=a;b.directionOutgoing=vec3f(1,0,0);output[4]=u32(cacheExact(a,b));b=a;output[5]=u32(cacheExact(a,b));}`,
+      });
+      const encoder = gpu.device.createCommandEncoder();
+      gpu.computePass(encoder, {}, (pass) => {
+        pass.setPipeline(p.pipeline);
+        p.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
+        pass.dispatchWorkgroups(1);
+      });
+      encoder.copyBufferToBuffer(output, read);
+      gpu.device.queue.submit([encoder.finish()]);
+      await read.mapAsync(GPUMapMode.READ);
+      expect(Array.from(new Uint32Array(read.getMappedRange()))).toEqual([
+        1,
+        0,
+        0,
+        0,
+        physical ? 0 : 1,
+        1,
+        0,
+        0,
+      ]);
+    } finally {
+      read.unmap();
+      read.destroy();
+      output.destroy();
+      gpu.dispose();
+    }
   }
-});
+);

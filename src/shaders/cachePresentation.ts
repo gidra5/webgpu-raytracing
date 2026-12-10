@@ -52,7 +52,8 @@ export function cachePresentationShader(
   samplingSequence?: string,
   sampleValue = 'sample.contribution',
   sampleAccumulate?: string,
-  viewSpecificDirect = false
+  viewSpecificDirect = false,
+  multiplicity?: { recordWords: number; word: number }
 ) {
   return /*wgsl*/ `
   ${stopProbability ? cachePresentationSamplingWGSL(stopProbability, samplingSequence) : ''}
@@ -96,6 +97,13 @@ export function cachePresentationShader(
     for(var k=0u;k<count;k++){
       let source=base+k;cacheBindPoint(source,true);if cacheBoundPoint==0u{continue;}
       let destination=rescueValue(4u+cacheMetadata(source,true));if destination>=${levels[0].count}u{continue;}
+      ${
+        multiplicity && stopProbability
+          ? `// Uniform packet stopping cannot preserve unequal proposal multiplicities.
+      // Reuse the existing full-collection tag, after coverage work has finished.
+      if ${stopProbability}>0.&&pointPool.values[(cacheBoundPoint-1u)*${multiplicity.recordWords}u+${multiplicity.word}u]>1u{atomicOr(&rescueInput.offerCounts[destination],0x80000000u);}`
+          : ''
+      }
       let offset=(atomicLoad(&rescueInput.offerCounts[destination])${viewSpecificDirect ? '&0x7fffffffu' : ''})+atomicAdd(&rescueInput.inverse[destination],1u);
       atomicStore(&rescueInput.transient[rescueOfferIndex(offset)],source);
     }

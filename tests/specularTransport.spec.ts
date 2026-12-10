@@ -128,10 +128,35 @@ it.each([false, true])(
         }
         mean /= image.length / 4;
         if (glossyFrames) mean = glossyMean / glossyFrames;
-        console.info('Specular cache energy', { cache, kind, mean });
+        console.info('Specular cache energy', {
+          cache,
+          kind,
+          mean,
+          histogram: Array.from(image)
+            .filter((_, i) => i % 4 === 0)
+            .reduce(
+              (a, x) => {
+                const k =
+                  x < 0.01
+                    ? 'black'
+                    : x < 0.5
+                      ? 'low'
+                      : x < 0.99
+                        ? 'partial'
+                        : x < 1.01
+                          ? 'unit'
+                          : 'bright';
+                a[k] = (a[k] ?? 0) + 1;
+                return a;
+              },
+              {} as Record<string, number>
+            ),
+        });
         if (kind === 'mirror') expect(mean).toBeCloseTo(1, 4);
         else {
-          expect(mean, kind).toBeGreaterThan(0.7);
+          expect(mean, kind).toBeGreaterThan(
+            cache && kind === 'glass' ? 0.8 : 0.7
+          );
           expect(mean).toBeLessThanOrEqual(kind === 'glossy' ? 1.2 : 1.01);
         }
         if (cache) {

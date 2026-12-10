@@ -60,6 +60,7 @@ it('keeps geometry and GI offsets stable in legacy and gradient records', () => 
       directional: false,
       physical: false,
       direction: 0,
+      connection: 0,
       dimensions: 2,
     });
   }

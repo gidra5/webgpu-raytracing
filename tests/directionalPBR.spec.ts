@@ -34,6 +34,10 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
     'waveCommit'
   );
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const errors: string[] = [];
+  gpu.device.addEventListener('uncapturederror', (e) =>
+    errors.push(e.error.message)
+  );
   const output = gpu.createStorageBuffer(
     8 * 16,
     'Directional PBR estimates',
@@ -46,7 +50,8 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
   try {
     const pipeline = gpu.computePipeline({
       shader: (x) => `
-      struct HistorySample{position:vec3f,direction:vec3f,contribution:vec3f,directionDirect:vec3f,directionOutgoing:vec3f,directionTransport:vec3f,directionPDF:f32,faceIdx:u32}
+      struct SpecularConnection{origin:vec3f,direction:vec3f,weight:vec3f,direct:vec3f,face:u32,object:u32,state:u32,frame:u32}
+      struct HistorySample{connection:SpecularConnection,birth:u32,directionUpdates:u32,directionObservations:u32,position:vec3f,direction:vec3f,contribution:vec3f,directionDirect:vec3f,directionOutgoing:vec3f,directionTransport:vec3f,directionPDF:f32,faceIdx:u32,objectIdx:u32,frontFace:u32,priority:u32,weight:f32}
       struct Surface{emission:vec3f,normal:vec3f,metallic:f32}
       struct Face{materialIdx:u32}const faces=array<Face,1>(Face(0u));
       struct Material{metallic:f32,roughness:f32,transmission:f32,textureLayers:vec4i}
@@ -57,12 +62,23 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
       fn directionalSurface(sample:HistorySample)->Surface{return surface;}
       fn brdf(s:Surface,outgoing:vec3f,incoming:vec3f)->vec3f{return vec3f(1);}
       ${['directionalSameView', 'directionalEligible', 'directionalObservation', 'directionalPresented'].map((n) => fn(directional, n)).join('\n')}
-      struct Vertex{local:vec4f,edge:vec4f,emission:vec4f}
-      struct JobData{vertices:array<Vertex,2>,stage:vec4u,terminal:vec4f}
-      struct Job{data:JobData}
+      struct Vertex{point:vec4f,identity:vec4u,local:vec4f,edge:vec4f,emission:vec4f,outgoing:vec4f,transport:vec4f}
+      struct JobData{vertices:array<Vertex,2>,stage:vec4u,terminal:vec4f,hitIds:vec4u,metadata:vec4u}
+      struct Job{data:JobData,selected:u32,serial:u32}
       var<private> rayJob:Job;
       ${x.bindVarBuffer('storage', 'output:array<vec4f>', output)}
       fn rayPublishObservation(slot:u32){output[slot]=vec4f(rayJob.data.vertices[1].emission.xyz,rayJob.data.terminal.x);}
+      const CACHE_NONE=0xffffffffu;const f32max=3.402823e38;
+      const CONNECTION_DEPTH=0x00ffffffu;const CONNECTION_DELTA=0x20000000u;const CONNECTION_CLOSED=0x40000000u;const CONNECTION_RESOLVED=0x80000000u;
+      struct Frame{counter:u32}var<private> frame:Frame;
+      var<private> rayConnectionActive:bool;struct RayConnectionSource{position:vec3f,face:u32,object:u32,side:u32,priority:u32,value:vec3f,direct:vec3f,direction:vec3f,pdf:f32,outgoing:vec3f,transport:vec3f,connection:SpecularConnection}var<private> rayConnectionSource:RayConnectionSource;var<private> rayCachedConnection:SpecularConnection;
+      var<private> childDirect:vec3f;var<private> rootValue:vec3f;
+      fn connectionReflective(face:u32)->bool{return false;}
+      fn directionalUnpack(p:vec2f)->vec3f{return vec3f(0,0,1);}
+      fn independent1D(d:u32)->f32{return 0.;}
+      fn rescueWriteFresh(slot:u32,sample:HistorySample){}
+      fn rayPublishVertex(slot:u32,vertex:u32,kind:u32,receiver:u32,serial:u32,point:vec4f,identity:vec4u,value:vec3f,direction:vec3f,pdf:f32,direct:vec3f,outgoing:vec3f,transport:vec3f,c:SpecularConnection){if vertex==1u{childDirect=direct;}else{rootValue=direct+rayJob.data.vertices[0].edge.xyz*value;}}
+      fn rayReleaseObservation(kind:u32,serial:u32){output[serial]=vec4f(childDirect,rootValue.x);}
       ${commit}
       @compute @workgroup_size(1)fn main(){
         materials[0].roughness=.18;materials[0].textureLayers=vec4i(-1);
@@ -76,10 +92,10 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
         // The parent already estimated this emitter with NEE. The child's
         // cached observation still needs its own self-emission.
         rayJob.data.stage.w=2u;rayJob.data.vertices[0].local=vec4f(1,1,1,0);rayJob.data.vertices[0].edge=vec4f(.25,.25,.25,1);
-        rayJob.data.vertices[1].emission=vec4f(1,1,1,0);waveCommit(4u);
+        rayJob.data.vertices[1].emission=vec4f(1,1,1,0);rayJob.data.vertices[1].edge=vec4f(0,0,0,-1);rayJob.serial=4u;waveCommit(4u);
         // A delta predecessor includes emission directly; do not add it twice.
         rayJob.data.vertices[0].local=vec4f(0);rayJob.data.vertices[0].edge=vec4f(1,1,1,-1);
-        rayJob.data.vertices[1].local=vec4f(1,1,1,0);rayJob.data.vertices[1].emission=vec4f(1,1,1,0);rayJob.data.terminal=vec4f(0);waveCommit(5u);
+        rayJob.data.vertices[1].local=vec4f(1,1,1,0);rayJob.data.vertices[1].emission=vec4f(1,1,1,0);rayJob.data.terminal=vec4f(0);rayJob.serial=5u;waveCommit(5u);
         s.directionPDF=1.;materials[0].metallic=0.;materials[0].transmission=1.;output[6]=vec4f(f32(directionalEligible(s)));
         materials[0].metallic=1.;materials[0].transmission=0.;materials[0].roughness=0.;output[7]=vec4f(f32(directionalEligible(s)));
       }`,
@@ -94,6 +110,7 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
     gpu.device.queue.submit([encoder.finish()]);
     await read.mapAsync(GPUMapMode.READ);
     const data = new Float32Array(read.getMappedRange());
+    expect(errors).toEqual([]);
     expect(Array.from(data.slice(0, 4))).toEqual([0.5, 0.25, 0.125, 1]);
     expect(Array.from(data.slice(4, 8))).toEqual([0, 0, 0, 0]);
     expect(Array.from(data.slice(8, 12))).toEqual([0, 0, 0, 0]);

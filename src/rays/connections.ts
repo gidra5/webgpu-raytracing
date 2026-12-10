@@ -1,0 +1,81 @@
+import { SampleDimension } from '../sampling/types';
+
+/** A transport prefix, not an in-flight path: only its last outgoing ray persists. */
+export const specularConnectionWGSL = /*wgsl*/ `
+const CONNECTION_DEPTH=0x00ffffffu;
+const CONNECTION_DELTA=0x20000000u;
+const CONNECTION_CLOSED=0x40000000u;
+const CONNECTION_RESOLVED=0x80000000u;
+fn connectionReflective(face:u32)->bool{let m=materials[faces[face].materialIdx];return m.metallic>0.||m.transmission>0.;}
+fn connectionPending(c:SpecularConnection)->bool{return c.state!=0u&&(c.state&(CONNECTION_CLOSED|CONNECTION_RESOLVED))==0u;}
+fn connectionRay(c:SpecularConnection)->Ray{
+  let n=worldNormalForGeometry(Geometry(c.origin,1.,c.face,c.object));
+  return Ray(offsetRay(c.origin,select(-n,n,dot(n,c.direction)>=0.)),c.direction);
+}
+fn connectionHash(c:SpecularConnection)->u32{
+  let p=bitcast<vec3u>(c.direction);return (p.x*0x9e3779b9u)^(p.y*0x85ebca6bu)^(p.z*0xc2b2ae35u);
+}
+fn connectionNewer(a:SpecularConnection,b:SpecularConnection)->bool{
+  if a.state==0u{return false;}if b.state==0u{return true;}
+  let ad=a.state&CONNECTION_DEPTH;let bd=b.state&CONNECTION_DEPTH;
+  if ad!=bd{return ad>bd;}
+  if a.frame!=b.frame{return a.frame>b.frame;}
+  let ar=(a.state&(CONNECTION_CLOSED|CONNECTION_RESOLVED))!=0u;let br=(b.state&(CONNECTION_CLOSED|CONNECTION_RESOLVED))!=0u;
+  if ar!=br{return ar;}return connectionHash(a)<connectionHash(b);
+}
+`;
+
+/** Reverse folding compresses every specular suffix without a second path array. */
+export function specularCommitWGSL(vertices: number, emitters: number) {
+  return /*wgsl*/ `
+fn waveCommit(slot:u32){
+  let job=rayJob.data;var suffix=job.terminal.xyz;
+  var nextConnection:SpecularConnection;var nextReflective=false;
+  var nextLocal=vec3f(0);var nextEdge=vec3f(0);
+  var firstLocal=vec3f(0);var firstEdge=vec3f(0);var firstValid=false;
+  for(var n=job.stage.w;n>0u;n--){
+    let index=n-1u;let v=job.vertices[index];let incoming=suffix;
+    suffix=v.local.xyz+v.edge.xyz*incoming;
+    var c:SpecularConnection;let reflective=connectionReflective(v.identity.x);
+    if reflective&&abs(v.edge.w)>0.&&any(v.edge.xyz!=vec3f(0)){
+      c=SpecularConnection(v.point.xyz,directionalUnpack(vec2f(v.local.w,v.emission.w)),vec3f(1),vec3f(0),v.identity.x,v.identity.y,1u|select(0u,CONNECTION_DELTA,v.edge.w<0.),frame.counter+1u);
+      if n<job.stage.w{
+        if nextReflective&&nextConnection.state!=0u{
+          c=nextConnection;c.direct=nextLocal+nextEdge*c.direct;c.weight=nextEdge*c.weight;
+          c.state=(c.state&~CONNECTION_DEPTH)|min(CONNECTION_DEPTH,(c.state&CONNECTION_DEPTH)+1u);
+        }else{c.state|=CONNECTION_RESOLVED;}
+      }else if job.stage.x==0u&&job.hitIds.z==0u{c.state|=CONNECTION_CLOSED;}else if job.stage.z==1u{c=rayCachedConnection;c.state=(c.state&~CONNECTION_DEPTH)|min(CONNECTION_DEPTH,(c.state&CONNECTION_DEPTH)+1u);c.frame=frame.counter+1u;}
+    }else if reflective{
+      c=SpecularConnection(v.point.xyz,vec3f(0),vec3f(0),vec3f(0),v.identity.x,v.identity.y,1u|CONNECTION_CLOSED,frame.counter+1u);
+    }
+    if index==0u{firstLocal=v.local.xyz;firstEdge=v.edge.xyz;firstValid=reflective&&abs(v.edge.w)>0.&&any(v.edge.xyz!=vec3f(0));}
+    if abs(v.edge.w)>0.&&(!rayConnectionActive||index<${vertices - 1}u){
+      var direct=v.local.xyz;
+      ${emitters > 0 ? 'if index>0u&&job.vertices[index-1u].edge.w>=0.{direct+=v.emission.xyz;}' : ''}
+      rayPublishVertex(slot,index+u32(rayConnectionActive),job.metadata.x,select(rayJob.selected,CACHE_NONE,rayConnectionActive),rayJob.serial,v.point,v.identity,incoming,directionalUnpack(vec2f(v.local.w,v.emission.w)),v.edge.w,direct,v.outgoing.xyz,v.transport.xyz,c);
+    }
+    nextConnection=c;nextReflective=reflective;nextLocal=v.local.xyz;nextEdge=v.edge.xyz;
+  }
+  if rayConnectionActive{
+    var sample:HistorySample;sample.position=rayConnectionSource.position;sample.faceIdx=rayConnectionSource.face;sample.objectIdx=rayConnectionSource.object;sample.frontFace=rayConnectionSource.side;sample.priority=rayConnectionSource.priority;sample.contribution=rayConnectionSource.value;sample.directionDirect=rayConnectionSource.direct;sample.direction=rayConnectionSource.direction;sample.directionPDF=rayConnectionSource.pdf;sample.directionOutgoing=rayConnectionSource.outgoing;sample.directionTransport=rayConnectionSource.transport;sample.weight=1.;var c=rayConnectionSource.connection;var observed=true;
+    if job.stage.w>0u&&connectionReflective(job.vertices[0].identity.x){
+      let v=job.vertices[0];c.direct+=c.weight*firstLocal;
+      if firstValid{
+        c.weight*=firstEdge;c.origin=v.point.xyz;c.direction=directionalUnpack(vec2f(v.local.w,v.emission.w));c.face=v.identity.x;c.object=v.identity.y;
+        c.state=min(CONNECTION_DEPTH,(c.state&CONNECTION_DEPTH)+1u)|select(0u,CONNECTION_DELTA,v.edge.w<0.);observed=false;
+        // Roulette bounds cycles without imposing a fixed maximum chain length.
+        if (c.state&CONNECTION_DEPTH)>8u{let survival=clamp(max(c.weight.x,max(c.weight.y,c.weight.z)),.05,.95);
+          if independent1D(${SampleDimension.Roulette}u)>survival{c.state|=CONNECTION_CLOSED;sample.contribution=c.direct;observed=true;}else{c.weight/=survival;}
+        }
+      }else{c.weight=vec3f(0);c.state|=CONNECTION_CLOSED;sample.contribution=c.direct;}
+    }else{
+      sample.contribution=c.direct+c.weight*suffix;
+      c.state|=select(CONNECTION_CLOSED,CONNECTION_RESOLVED,job.stage.w>0u);
+    }
+    c.frame=frame.counter+1u;sample.connection=c;sample.directionUpdates=u32(observed);sample.directionObservations=0u;sample.birth=frame.counter+1u;
+    if all(abs(sample.contribution)<vec3f(f32max))&&all(abs(c.direct)<vec3f(f32max))&&all(abs(c.weight)<vec3f(f32max)){rescueWriteFresh(slot,sample);}
+  }
+  rayReleaseObservation(job.metadata.x,rayJob.serial);
+}
+`;
+}

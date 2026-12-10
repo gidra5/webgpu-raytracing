@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createRoot, createSignal } from 'solid-js';
+import { createComputed, createRoot, createSignal } from 'solid-js';
 import { makeShaderDataDefinitions } from 'webgpu-utils';
 import { createGPU, type GPUContext } from '../src/gpu';
 import {
@@ -33,6 +33,80 @@ it('grows large directional pools without a power-of-two jump past the binding l
   expect(() => pointPoolGrowth(83, current, current, 2 ** 28, limit)).toThrow(
     'frame metadata'
   );
+});
+
+it('drains large replacements and releases their source before publishing new bindings', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let stop = () => {};
+  const pool = createRoot((dispose) => {
+    stop = dispose;
+    return createPointPool(gpu, () => 13);
+  })()!;
+  const old = pool.buffer(),
+    events: string[] = [],
+    errors: string[] = [];
+  gpu.device.addEventListener('uncapturederror', (e) =>
+    errors.push(e.error.message)
+  );
+  gpu.device.queue.writeBuffer(old, 16, new Uint32Array([1234]));
+  const drain = gpu.device.queue.onSubmittedWorkDone.bind(gpu.device.queue);
+  const wait = vi
+    .spyOn(gpu.device.queue, 'onSubmittedWorkDone')
+    .mockImplementation(async () => {
+      await drain();
+      events.push('drained');
+    });
+  const make = gpu.device.createBuffer.bind(gpu.device);
+  const allocation = vi
+    .spyOn(gpu.device, 'createBuffer')
+    .mockImplementation((d) => {
+      if (d.label === 'Stable cache point pool') events.push('allocated');
+      return make(d);
+    });
+  const destroy = old.destroy.bind(old),
+    retire = vi.spyOn(old, 'destroy').mockImplementation(() => {
+      events.push('retired');
+      destroy();
+    });
+  let watch = () => {};
+  createRoot((dispose) => {
+    watch = dispose;
+    createComputed(() => {
+      if (pool.buffer() !== old) events.push('published');
+    });
+  });
+  try {
+    await pool.ensure(1200000, 17);
+    expect(events).toEqual([
+      'drained',
+      'allocated',
+      'drained',
+      'retired',
+      'published',
+    ]);
+    const read = gpu.device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    try {
+      const e = gpu.device.createCommandEncoder();
+      e.copyBufferToBuffer(pool.buffer(), 16, read, 0, 4);
+      gpu.device.queue.submit([e.finish()]);
+      await read.mapAsync(GPUMapMode.READ);
+      expect(new Uint32Array(read.getMappedRange())[0]).toBe(1234);
+      read.unmap();
+    } finally {
+      read.destroy();
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    watch();
+    allocation.mockRestore();
+    wait.mockRestore();
+    retire.mockRestore();
+    stop();
+    gpu.dispose();
+  }
 });
 
 it('uses the capacity below a binding limit even when the next power of two will not fit', async () => {

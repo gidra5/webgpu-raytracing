@@ -1,8 +1,8 @@
 import { replaceShaderFunction } from './directionalDerivatives';
 /** A hemisphere stereographic chart has two coordinates and no azimuth seam.
  * The basis follows the oriented geometric triangle, independently of camera. */
-export function cacheExactShader(directional: boolean) {
-  return `fn cacheExact(a:HistorySample,b:HistorySample)->bool{return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position)${directional ? '&&all(a.direction==b.direction)' : ''};}`;
+export function cacheExactShader(directional: boolean, physical = false) {
+  return `fn cacheExact(a:HistorySample,b:HistorySample)->bool{return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position)${directional ? '&&all(a.direction==b.direction)' : ''}${physical ? '&&all(a.directionOutgoing==b.directionOutgoing)' : ''};}`;
 }
 export const directionalSamplesWGSL = /*wgsl*/ `
   fn directionalPack(n:vec3f)->vec2f{

@@ -27,6 +27,12 @@ export function rayCacheWGSL(
   const words = cacheRecordWords(s);
   const fields = sparseRecordFields(words);
   return /*wgsl*/ `
+  ${
+    physical
+      ? `struct RayConnectionSource{position:vec3f,face:u32,object:u32,side:u32,priority:u32,value:vec3f,direct:vec3f,direction:vec3f,pdf:f32,outgoing:vec3f,transport:vec3f,connection:SpecularConnection}
+  var<private> rayConnectionActive:bool;var<private> rayConnectionSource:RayConnectionSource;var<private> rayCachedConnection:SpecularConnection;var<private> rayCachedBSDFReady:bool;var<private> rayCachedBSDF:BSDFSample;`
+      : ''
+  }
   ${layerPairs ? layerPairPropagationShader(native).replaceAll('POINT_RECORD_WORDS', `${cacheRecordWords(s)}u`) : ''}
   ${
     !gi
@@ -47,7 +53,7 @@ export function rayCacheWGSL(
     return ${physical && s.gBuffer.policy === SampleRetention.ReplaceOldest ? 'max(.05,' : ''}f32(${s.gBuffer.samples}u-min(${s.gBuffer.samples}u,count))${physical && s.gBuffer.policy === SampleRetention.ReplaceOldest ? ')' : ''};
   }
   fn rayRefinementSlot(index:u32)->u32{
-    ${gi ? 'return select(CACHE_NONE,index|0x80000000u,pointPoolReferenced(index));' : 'return CACHE_NONE;'}
+    ${gi || physical ? 'return select(CACHE_NONE,index|0x80000000u,pointPoolReferenced(index));' : 'return CACHE_NONE;'}
   }
   fn rayRefinementWeight(index:u32)->f32{
     ${
@@ -56,7 +62,9 @@ export function rayCacheWGSL(
     let slot=rayRefinementSlot(index);if slot==CACHE_NONE{return 0.;}
     let sample=giRefinementSample(slot);if !giSampleValid(sample){return 0.;}let visible=(((sample.gi.flags>>4u)&31u)-1u)==0u;
     return rayRefinementPriority(sample.gi.updates,sample.giError,frame.counter-min(frame.counter,sample.gi.lastUpdate),visible);`
-        : 'return 0.;'
+        : physical
+          ? `let slot=rayRefinementSlot(index);if slot==CACHE_NONE{return 0.;}let at=index*${words}u;let state=pointPool.values[at+${fields.connection + 14}u];if state==0u||(state&CONNECTION_CLOSED)!=0u{return 0.;}if (state&CONNECTION_RESOLVED)==0u&&pointPool.values[at+${fields.connection + 15}u]>=frame.counter+1u{return 0.;}let updates=pointPool.values[at+${fields.direction + 7}u];return select(1.,.25/sqrt(1.+f32(updates)),(state&CONNECTION_RESOLVED)!=0u);`
+          : 'return 0.;'
     }
   }
   fn rayDiscoveryWeight(cell:u32)->f32 {
@@ -116,7 +124,7 @@ export function rayCacheWGSL(
     var pixel=vec2u(selection.index%viewport.x,(selection.index/viewport.x)%viewport.y);
     var sample:HistorySample;var receiver=CACHE_NONE;
     if selection.kind==1u{
-      receiver=rayRefinementSlot(selection.index);${gi ? 'if receiver==CACHE_NONE{return result;}sample=giLoad(receiver);' : 'return result;'}
+      receiver=rayRefinementSlot(selection.index);${gi ? 'if receiver==CACHE_NONE{return result;}sample=giLoad(receiver);' : physical ? `if receiver==CACHE_NONE{return result;}let index=receiver&0x7fffffffu;var raw:array<u32,${words}>;for(var k=0u;k<${fields.gradient}u;k++){raw[k]=pointPool.values[index*${words}u+k];}sample=auxSparseDecode(raw);if sample.connection.state==0u||(sample.connection.state&CONNECTION_CLOSED)!=0u||(connectionPending(sample.connection)&&sample.connection.frame>=frame.counter+1u){return result;}` : 'return result;'}
     }
     if selection.kind<=1u||selection.kind==3u{beginSampling(pixel,0u,${SamplingPass.Camera}u,serial);}
     else{let info=cacheInfo(selection.index);pixel=info.yz%viewport;beginSampling(pixel,info.w^(info.x<<8u),${SamplingPass.GIObservation}u,serial);}
@@ -148,6 +156,7 @@ export function rayCacheWGSL(
   fn raySeedTarget(slot:u32,serial:u32)->bool {
     let initial=raySeedDirect(slot,serial);if initial.kind==CACHE_NONE{return false;}
     rayJob.selected=initial.receiver;rayJob.data.metadata=vec4u(initial.kind,0u,seed,viewport.y);
+    ${physical ? `if initial.receiver!=CACHE_NONE{let base=(initial.receiver&0x7fffffffu)*${words}u;rayConnectionSource=RayConnectionSource(bitcast<vec3f>(vec3u(pointPool.values[base+0u],pointPool.values[base+0u+1u],pointPool.values[base+0u+2u])),pointPool.values[base+3u],pointPool.values[base+7u]&0x7fffffffu,pointPool.values[base+7u]>>31u,${fields.priority ? 'pointPool.values[base+9u]' : '0u'},bitcast<vec3f>(vec3u(pointPool.values[base+4u],pointPool.values[base+4u+1u],pointPool.values[base+4u+2u])),bitcast<vec3f>(vec3u(pointPool.values[base+${fields.direction}+4u],pointPool.values[base+${fields.direction}+4u+1u],pointPool.values[base+${fields.direction}+4u+2u])),bitcast<vec3f>(vec3u(pointPool.values[base+${fields.direction}u],pointPool.values[base+${fields.direction}u+1u],pointPool.values[base+${fields.direction}u+2u])),bitcast<f32>(pointPool.values[base+${fields.direction}u+3u]),bitcast<vec3f>(vec3u(pointPool.values[base+${fields.direction}+8u],pointPool.values[base+${fields.direction}+8u+1u],pointPool.values[base+${fields.direction}+8u+2u])),bitcast<vec3f>(vec3u(pointPool.values[base+${fields.direction}+11u],pointPool.values[base+${fields.direction}+11u+1u],pointPool.values[base+${fields.direction}+11u+2u])),SpecularConnection(bitcast<vec3f>(vec3u(pointPool.values[base+${fields.connection}u],pointPool.values[base+${fields.connection}u+1u],pointPool.values[base+${fields.connection}u+2u])),bitcast<vec3f>(vec3u(pointPool.values[base+${fields.connection}+3u],pointPool.values[base+${fields.connection}+3u+1u],pointPool.values[base+${fields.connection}+3u+2u])),bitcast<vec3f>(vec3u(pointPool.values[base+${fields.connection}+6u],pointPool.values[base+${fields.connection}+6u+1u],pointPool.values[base+${fields.connection}+6u+2u])),bitcast<vec3f>(vec3u(pointPool.values[base+${fields.connection}+9u],pointPool.values[base+${fields.connection}+9u+1u],pointPool.values[base+${fields.connection}+9u+2u])),pointPool.values[base+${fields.connection}u+12u],pointPool.values[base+${fields.connection}u+13u],pointPool.values[base+${fields.connection}u+14u],pointPool.values[base+${fields.connection}u+15u]));if initial.kind==1u{rayConnectionActive=true;rayJob.data.ray=connectionRay(rayConnectionSource.connection);return true;}}` : ''}
     if initial.point.w==1.{
       var sample:HistorySample;sample.position=initial.point.xyz;sample.faceIdx=initial.identity.x;sample.objectIdx=initial.identity.y;sample.frontFace=initial.identity.z;
       ${directed ? 'sample.direction=initial.direction;sample.directionPDF=initial.pdf;' : ''}
@@ -172,6 +181,48 @@ export function rayCacheWGSL(
   }
   fn rayCachedRadiance(hit:BVHIntersectionResult,ray:Ray)->RayCachedRadiance{
     ${
+      physical
+        ? `
+    // Reuse only a resolved packet for this incoming ray. A different view of
+    // a delta surface is another connection, regardless of spatial proximity.
+    if rayJob.data.throughput.w<0.&&connectionReflective(hit.faceIdx){
+      surfaceLod=textureLOD(hit,ray);let hitSurface=surfaceAt(hit,ray);rayCachedBSDF=sampleBSDF(hitSurface,-ray.dir);rayCachedBSDFReady=true;
+      // Glossy proposals almost never coincide exactly. Resume their stored
+      // prefix in refinement jobs; avoid an exhaustive exact-direction miss.
+      if !rayCachedBSDF.delta{return RayCachedRadiance(false,vec3f(0));}
+      let proposal=directionalUnpack(directionalPack(rayCachedBSDF.direction));
+      var query:HistorySample;query.position=ray.pos+ray.dir*hit.barycentric.x;query.faceIdx=hit.faceIdx;query.objectIdx=hit.objectIdx;
+      let normal=worldNormalForGeometry(Geometry(query.position,1.,hit.faceIdx,hit.objectIdx));query.frontFace=u32(dot(normal,ray.dir)<0.);
+      let identity=query.objectIdx|(query.frontFace<<31u);let outgoing=-ray.dir;
+      let radius=max(1e-5,2.*max(rescueConfig.bounds.x/f32(viewport.x),rescueConfig.bounds.y/f32(viewport.y))*distance(query.position,viewMatrix[3].xyz));
+      for(var plane=0u;plane<rescueConfig.pad.w;plane++){
+        ${native ? 'if cacheKind(plane)!=0u{continue;}' : 'if plane!=0u{continue;}'}
+        let q=cacheCoordinates(query,plane,false);if !(q.z>0.)||!all(abs(q)<vec3f(f32max)){continue;}
+        for(var layer=0u;layer<cacheGIPlaneLayers(plane);layer++){
+          let size=cacheLayerSize(plane,layer);let mid=vec2i(floor(cacheLayerXY(q.xy,plane,layer)));
+          for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+            let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
+            let cell=cacheCell(plane,vec2u(xy),layer);let count=cacheCount(cell);if count==0u{continue;}let range=cacheCurrentCellPoints(cell);
+            for(var k=0u;k<count;k++){
+              let handle=cacheCurrentCellPoint(range,k);if handle==0u||!pointPoolReferenced(handle-1u)||pointPoolReconstructed(handle-1u){continue;}
+              let at=(handle-1u)*${words}u;if pointPool.values[at+3u]!=hit.faceIdx||pointPool.values[at+7u]!=identity||pointPool.values[at+${fields.direction + 7}u]==0u{continue;}
+              let state=pointPool.values[at+${fields.connection + 14}u];if (state&(CONNECTION_RESOLVED|CONNECTION_CLOSED))==0u{continue;}
+              let wi=bitcast<vec3f>(vec3u(pointPool.values[at+${fields.direction}u],pointPool.values[at+${fields.direction + 1}u],pointPool.values[at+${fields.direction + 2}u]));let di=wi-proposal;if dot(di,di)>1e-12{continue;}
+              let wo=bitcast<vec3f>(vec3u(pointPool.values[at+${fields.direction + 8}u],pointPool.values[at+${fields.direction + 9}u],pointPool.values[at+${fields.direction + 10}u]));let dw=wo-outgoing;if dot(dw,dw)>1e-12{continue;}
+              let p=bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u]));let dp=p-query.position;if dot(dp,dp)>radius*radius{continue;}
+              var raw:array<u32,${words}>;for(var j=0u;j<${fields.gradient}u;j++){raw[j]=pointPool.values[at+j];}let sample=auxSparseDecode(raw);
+              rayCachedConnection=sample.connection;rayCachedConnection.direct=sample.directionDirect+rayCachedBSDF.weight*sample.connection.direct;rayCachedConnection.weight*=rayCachedBSDF.weight;var value=sample.directionDirect+rayCachedBSDF.weight*sample.contribution;
+              ${emitterCount > 0 ? 'if rayJob.data.throughput.w>=0.{let emission=directionalSurface(sample).emission;value-=emission;rayCachedConnection.direct-=emission;}' : ''}
+              if all(abs(value)<vec3f(f32max)){return RayCachedRadiance(true,value);}
+            }
+          }}
+        }
+      }
+    }
+    `
+        : ''
+    }
+    ${
       gi
         ? `giNodesReady=true;let lookup=giLookupResult(hit,ray);if lookup.slot!=CACHE_NONE{
       ${emitterCount > 0 ? 'var query:HistorySample;query.position=ray.pos+ray.dir*hit.barycentric.x;query.faceIdx=hit.faceIdx;query.objectIdx=hit.objectIdx;query.frontFace=lookup.frontFace;' : ''}
@@ -189,11 +240,12 @@ export function rayCacheWGSL(
     return RayCachedRadiance(false,vec3f(0));
   }
   fn rayReleaseObservation(kind:u32,serial:u32){let pixel=sampleContext.pixel;rayReleaseTarget(RayTarget(kind,pixel.x+pixel.y*viewport.x,serial+1u));}
-  fn rayPublishVertex(slot:u32,vertex:u32,kind:u32,receiver:u32,serial:u32,point:vec4f,identity:vec4u,value:vec3f${directed ? ',direction:vec3f,pdf:f32,direct:vec3f' : ''}${physical ? ',outgoing:vec3f,transport:vec3f' : ''}){
+  fn rayPublishVertex(slot:u32,vertex:u32,kind:u32,receiver:u32,serial:u32,point:vec4f,identity:vec4u,value:vec3f${directed ? ',direction:vec3f,pdf:f32,direct:vec3f' : ''}${physical ? ',outgoing:vec3f,transport:vec3f,connection:SpecularConnection' : ''}){
     counter=frame.counter;${gi ? 'giNodesReady=true;' : ''}
     if !all(abs(value)<vec3f(f32max)){return;}
     var sample:HistorySample;sample.position=point.xyz;sample.faceIdx=identity.x;sample.objectIdx=identity.y;
-    sample.frontFace=identity.z;${directed ? `sample.direction=direction;sample.directionPDF=pdf;sample.directionDirect=direct;sample.directionUpdates=${physical ? 'select(0u,1u,dot(transport,transport)>0.)' : '1u'};` : ''}${physical ? 'sample.directionOutgoing=outgoing;sample.directionTransport=transport;' : ''}sample.contribution=value;sample.weight=1.;sample.birth=frame.counter+1u;
+    sample.frontFace=identity.z;${directed ? `sample.direction=direction;sample.directionPDF=pdf;sample.directionDirect=direct;sample.directionUpdates=${physical ? 'select(0u,1u,dot(transport,transport)>0.&&!connectionPending(connection))' : '1u'};` : ''}${physical ? 'sample.directionOutgoing=outgoing;sample.directionTransport=transport;sample.connection=connection;sample.directionObservations=1u;' : ''}sample.contribution=value;sample.weight=1.;sample.birth=frame.counter+1u;
+    ${physical ? 'if vertex==0u&&receiver!=CACHE_NONE{sample.direction=rayConnectionSource.direction;sample.directionOutgoing=rayConnectionSource.outgoing;sample.directionPDF=rayConnectionSource.pdf;}' : ''}
     sample.priority=${s.gBuffer.policy === SampleRetention.UniformReservoir ? 'rayTargetHash(serial^vertex)' : '0u'};
       ${
         gi
@@ -207,12 +259,14 @@ export function rayCacheWGSL(
       ${layerPairs ? 'if vertex==0u&&kind==1u&&previous.gi.updates>0u{rayPropagateLayerPair(found,previous,correction,serial);}' : ''}return;}
       if giParameters.warmStart!=0u{if !priorReady{prior=giRetainedPrior(sample,false);}if prior.found{let initial=max(prior.radiance,giEmission(sample));sample.contribution=initial+giAlpha(1u,giParameters.gain,giParameters.offset,giParameters.exponent)*(value-initial);}}
       `
-          : `if vertex==0u&&receiver!=CACHE_NONE{
+          : physical
+            ? ''
+            : `if vertex==0u&&receiver!=CACHE_NONE{
         let physical=receiver&0x7fffffffu;
         if pointPoolReferenced(physical){
           for(var c=0u;c<3u;c++){pointPool.values[physical*${words}u+4u+c]=bitcast<u32>(value[c]);}
           ${fields.derivatives ? `for(var k=${fields.gradient}u;k<${words}u;k++){pointPool.values[physical*${words}u+k]=0u;}` : ''}
-          ${directed ? `let at=physical*${words}u;pointPool.values[at+${fields.direction + 7}u]=${physical ? 'sample.directionUpdates' : '1u'};for(var c=0u;c<3u;c++){pointPool.values[at+${fields.direction + 4}u+c]=bitcast<u32>(direct[c]);}` : ''}pointPoolSetReconstructed(physical,false);
+          ${directed ? `let at=physical*${words}u;pointPool.values[at+${fields.direction + 7}u]=${physical ? 'sample.directionUpdates' : '1u'};for(var c=0u;c<3u;c++){pointPool.values[at+${fields.direction + 4}u+c]=bitcast<u32>(direct[c]);}` : ''}${physical ? `let encoded=auxSparseEncode(sample);for(var k=${fields.connection}u;k<${fields.connection + 16}u;k++){pointPool.values[physical*${words}u+k]=encoded[k];}` : ''}pointPoolSetReconstructed(physical,false);
         }
         return;
       }`
@@ -232,7 +286,7 @@ export function rayCacheWGSL(
   fn rayPublishObservation(slot:u32){
     let job=rayJob.data;rayReleaseObservation(job.metadata.x,rayJob.serial);
     for(var vertex=0u;vertex<job.stage.w;vertex++){
-      let v=job.vertices[vertex];${directed ? 'if !(abs(v.edge.w)>0.){continue;}' : ''}rayPublishVertex(slot,vertex,job.metadata.x,rayJob.selected,rayJob.serial,v.point,v.identity,v.local.xyz${directed ? ',directionalUnpack(vec2f(v.local.w,v.emission.w)),v.edge.w,v.emission.xyz' : ''}${physical ? ',v.outgoing.xyz,v.transport.xyz' : ''});
+      let v=job.vertices[vertex];${directed ? 'if !(abs(v.edge.w)>0.){continue;}' : ''}rayPublishVertex(slot,vertex,job.metadata.x,rayJob.selected,rayJob.serial,v.point,v.identity,v.local.xyz${directed ? ',directionalUnpack(vec2f(v.local.w,v.emission.w)),v.edge.w,v.emission.xyz' : ''}${physical ? ',v.outgoing.xyz,v.transport.xyz,SpecularConnection()' : ''});
     }
   }
   fn rayAtomicOutput(pixel:u32,channel:u32,value:f32){

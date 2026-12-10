@@ -1708,6 +1708,7 @@ function createFramePipeline(
     const key = JSON.stringify([
       pixels,
       r.refinement,
+      usesDirectionalPBR(store),
       r.cells,
       store.gBuffer.samples,
     ]);
@@ -1718,6 +1719,7 @@ function createFramePipeline(
         {
           pixels,
           refinement: r.refinement,
+          pointRefinement: usesDirectionalPBR(store),
           discovery: r.cells,
           samples: store.gBuffer.samples,
         },

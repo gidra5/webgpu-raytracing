@@ -15,6 +15,8 @@ export type RayPriorityCapacities = {
   refinement: number;
   discovery: number;
   samples: number;
+  /** Normalize point jobs by allocated population, rather than reserved slots. */
+  pointRefinement?: boolean;
 };
 
 export function rayPriorityLayout(c: RayPriorityCapacities) {
@@ -130,7 +132,7 @@ fn rayChooseTarget(random:u32,owner:u32)->RayTarget{
   if owner==0u{return RayTarget(0xffffffffu,0xffffffffu,0u);}
   if rayPriorities.control.initialDone==0u{let initial=rayInitialTarget(owner);if initial.kind!=0xffffffffu{return initial;}}
   let coverage=8.*rayCoverageTotal()/${c.pixels * c.samples}.;
-  let refinement=rayRefinementTotal()/f32(rayTreeWord(1u,0u));
+  let refinement=rayRefinementTotal()/${c.pointRefinement ? 'max(1.,f32(rayPriorities.control.reserved[0]))' : 'f32(rayTreeWord(1u,0u))'};
   let discovery=select(0.,.1,rayDiscoveryTotal()>0.);
   let total=coverage+refinement+discovery;
   for(var attempt=0u;attempt<16u;attempt++){
@@ -221,6 +223,7 @@ export function createRayPriorities(
                 let offset=rayTreeWord(${tree}u,${2 + level * 2}u);
                 let index=id.x+id.y*${gpu.device.limits.maxComputeWorkgroupsPerDimension * 64}u;if index>=count{return;}
                 ${tree === 0 && level === 0 ? `if index==0u{rayPriorities.control.initialDone=u32(atomicLoad(&rayPriorities.control.initialCursor)>=${capacities.pixels}u);}` : ''}
+                ${tree === 1 && level === 0 && capacities.pointRefinement ? 'if index==0u{rayPriorities.control.reserved[0]=min(pointPool.capacity,atomicLoad(&pointPool.highWater));}' : ''}
                 ${level === 0 ? `let weight=${name}(index);rayPriorities.weights[offset+index]=select(0.,min(weight,1e20),weight>=0.&&weight<=3.402823466e38);` : `let previousCount=rayTreeWord(${tree}u,${1 + level * 2}u);let previousOffset=rayTreeWord(${tree}u,${level * 2}u);var sum=0.;for(var c=0u;c<4u;c++){let i=index*4u+c;if i<previousCount{sum+=rayPriorities.weights[previousOffset+i];}}rayPriorities.weights[offset+index]=sum;`}
               }`,
             },

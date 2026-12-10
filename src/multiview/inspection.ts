@@ -7,6 +7,19 @@ export type RadianceDerivatives = {
   directionOutgoing?: number[];
   directionTransport?: number[];
   directionUpdates?: number;
+  directionObservations?: number;
+  connection?: {
+    origin: number[];
+    direction: number[];
+    weight: number[];
+    direct: number[];
+    face: number;
+    object: number;
+    depth: number;
+    resolved: boolean;
+    closed: boolean;
+    frame: number;
+  };
   radianceJacobian4D?: number[][];
   radianceHessian4D?: number[][][];
   radianceGradient?: { u: number[]; v: number[] };
@@ -30,6 +43,7 @@ export function readRadianceDerivatives(
     directional?: boolean;
     physical?: boolean;
     direction?: number;
+    connection?: number;
   }
 ): RadianceDerivatives {
   const rgb = (at: number) =>
@@ -41,6 +55,32 @@ export function readRadianceDerivatives(
             ? {
                 directionOutgoing: rgb(fields.direction! + 8),
                 directionTransport: rgb(fields.direction! + 11),
+                directionObservations: new Uint32Array(
+                  values.buffer,
+                  values.byteOffset,
+                  values.length
+                )[offset + fields.connection! + 16],
+                connection: (() => {
+                  const at = fields.connection!;
+                  const u = new Uint32Array(
+                    values.buffer,
+                    values.byteOffset,
+                    values.length
+                  );
+                  const state = u[offset + at + 14];
+                  return {
+                    origin: rgb(at),
+                    direction: rgb(at + 3),
+                    weight: rgb(at + 6),
+                    direct: rgb(at + 9),
+                    face: u[offset + at + 12],
+                    object: u[offset + at + 13],
+                    depth: state & 0x00ffffff,
+                    resolved: (state & 0x80000000) !== 0,
+                    closed: (state & 0x40000000) !== 0,
+                    frame: u[offset + at + 15],
+                  };
+                })(),
               }
             : {}),
           direction: rgb(fields.direction!),

@@ -303,6 +303,17 @@ metadata in one storage binding. Its limit is the smaller of `maxBufferSize` and
 1.3 GiB directional pool requesting a 2.7 GiB power-of-two replacement. Growth
 temporarily retains both buffers; the Memory tab reports current allocations.
 
+Pool-capacity growth reuses shared cell admission/presentation scratch and both
+count banks. Point metadata lives in the pool, so only its runtime header and
+buffer bindings change; capacity alone does not reset cache assignments or
+recreate the unchanged scratch allocation. Replacements of at least 64 MiB drain
+prior GPU readers before allocation, complete the copy, and destroy the old pool
+before publishing the new bindings. The copy still needs both pool buffers, but
+dependent allocations no longer overlap an unfinished copy and previous frames.
+The 2560×1440 reference-default stress check passed 240 stationary frames through
+growth to the device's 2 GiB pool binding limit without validation errors or device
+loss. This addresses allocation churn; the reported driver hang was not reproduced.
+
 Stable-cache dispatches no longer reserve the worst-case number of path
 vertices before tracing. Cold frames reserve one primary point per scheduled
 job, capped by the device limit. Fresh admission uses bounded workgroup reservations
@@ -600,8 +611,8 @@ incident lighting; generated points retain update count zero until traced.
 Directional Hessians store the ten unique RGB coefficients of their symmetric
 4×4 tensor, rather than sixteen triples. Decoding exposes the full tensor;
 encoding averages transposed coefficients, preserving the Taylor quadratic even
-for nonsymmetric inputs. The PBR record with Jacobian and Hessian is 65 words
-(260 bytes), down from 83 words (332 bytes), with no half-float quantization.
+for nonsymmetric inputs. Including the specular connection below, the PBR record
+with Jacobian and Hessian is 82 words (328 bytes), with no half-float quantization.
 Fitting is dispatched and its kernel prepared only while GI propagation, cache
 fill or presentation Taylor fill consumes derivatives. The storage toggles keep
 their layout independently, so enabling a consumer preserves retained points;
@@ -618,3 +629,43 @@ ahead of replacement candidates, then applies the geometric score. Replace
 oldest therefore cannot continually overwrite a coarse auxiliary cell while
 leaving representable primary pixels empty. This prevents logarithmic-depth
 bands on grazing surfaces without changing the ray budget, footprints or quotas.
+
+Directional PBR observations also retain one 16-word (64-byte) specular
+connection: the last metallic/transmissive surface's world-space origin,
+outgoing direction, face/object identity, RGB transport multiplier and local
+lighting sum, plus packed depth/status and the last-work frame. Intermediate
+vertices are folded into this prefix while the job's temporary path is still
+available. One further word counts independent BSDF proposals separately from tail refinements, bringing the added payload to 68 bytes per PBR record. There is no persistent path list or additional continuation queue.
+
+The ordinary point-importance tree considers pending connections every frame.
+A selected job resumes at that outgoing ray, advances at most one new
+metallic/transmissive hit, and stages its update for the existing cell admission
+writer. Multiple jobs cannot race in-place writes or advance a point several
+steps within one frame. Once the ray reaches a diffuse/other surface, later jobs
+evaluate its tail with the normal tracing depth and fold the result through the
+saved prefix. Misses and absorbing events close the connection; roulette after
+eight interfaces bounds cycles. These are jobs in the common ray allowance;
+zero allowance freezes the connection. Importance normalization uses allocated
+points, rather than unused pool capacity, through an existing control word.
+
+Presentation weights merged packets by their independent proposal counts.
+Repeated tail refinements do not increase those counts; rare Fresnel branches
+therefore cannot acquire the same weight as frequently drawn branches merely by
+surviving in storage. With stochastic stopping enabled, pixels containing merged
+proposals collect their full list, reusing the existing presentation tag;
+uniform packet stopping would distort unequal multiplicities.
+
+Unfinished prefixes have accumulation count zero and cannot dilute a completed
+lighting estimate. Primary replacement favors usable completed observations;
+other storage still retains pending paths. Exact PBR identity includes both the
+sampled lighting direction and the generating outgoing/view direction, so
+unrelated mirror/glass paths are not merged. The incoming-ray lookup can reuse a
+resolved compatible packet and its folded endpoint after a discrete event,
+without retracing the intervening interfaces. The BSDF event is chosen first;
+lookup matches both directions, so a cached Fresnel reflection cannot substitute
+for refraction. A miss continues tracing the same proposal. This optional
+intermediate-ray shortcut searches the perspective grids of enabled views,
+with same-surface spatial tolerance and the existing strict directional
+tolerance. Points stored in auxiliary planes still receive continuation jobs.
+Presentation reads all planes' resulting cached radiance; it performs no
+extra path traversal. GI propagation remains disabled for directional samples.

@@ -632,7 +632,7 @@ export function cacheRecordWords(s: RendererSettings) {
     9 +
     Number(s.gBuffer.policy === SampleRetention.UniformReservoir) +
     (usesLegacyGI(s) ? 4 : 0) +
-    (usesDirectionalSamples(s) ? (usesDirectionalPBR(s) ? 14 : 8) : 0) +
+    (usesDirectionalSamples(s) ? (usesDirectionalPBR(s) ? 31 : 8) : 0) +
     (usesRadianceJacobian(s) ? (usesDirectionalSamples(s) ? 12 : 6) : 0) +
     (usesRadianceHessian(s) ? (usesDirectionalSamples(s) ? 30 : 12) : 0)
   );

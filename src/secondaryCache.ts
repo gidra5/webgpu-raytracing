@@ -11,7 +11,13 @@ import { radianceGradientShader } from './shaders/radianceGradient';
 import { cacheReconstructionShader } from './shaders/cacheReconstruction';
 import { cachePresentationLayout } from './shaders/cachePresentation';
 import { type SparseHistoryLayout } from './sparseHistory';
-import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  untrack,
+} from 'solid-js';
 import type { GPUContext, PipelineBuilder } from './gpu';
 import {
   ProjectionType,
@@ -349,8 +355,17 @@ export function createSecondaryCache(
     const recordWords = cacheRecordWords(state.store);
     const freshSlots = primaryFresh + queueSlots;
     const sourceSlots = primarySlots + slots + freshSlots;
-    const metadataPrimary =
-      pointPool?.()?.capacity ?? primaryStorage!().samples;
+    const sharedMetadata =
+      primaryStorage!().layout.shared && !independentOwners && !backwardOnly;
+    // Plain point metadata lives in the pool, not this scratch allocation.
+    // Its capacity changes only the runtime header; retaining this dependency
+    // would rebuild hundreds of MiB of unchanged cell/lighting scratch.
+    const pool = pointPool?.();
+    const metadataPrimary = pool
+      ? sharedMetadata
+        ? untrack(() => pool.capacity)
+        : pool.capacity
+      : primaryStorage!().samples;
     const metadataAuxiliary = pointPool?.() ? 0 : sparse()!.sampleReservation;
     const metadataSlots = 1 + metadataPrimary + metadataAuxiliary + freshSlots;
     const inverseSlots = scheduled ? width * height * layers : primarySlots;
@@ -552,6 +567,26 @@ export function createSecondaryCache(
   let previous: ReturnType<typeof data>;
   const resources = createMemo(() => {
     const next = data();
+    const pool = pointPool?.();
+    if (
+      next?.metadataInPool &&
+      pool &&
+      next.metadataPrimary !== pool.capacity
+    ) {
+      next.metadataPrimary = pool.capacity;
+      next.metadataSlots =
+        1 + pool.capacity + next.metadataAuxiliary + next.freshSlots;
+      device.queue.writeBuffer(
+        next.input,
+        0,
+        new Uint32Array([
+          next.metadataPrimary,
+          next.metadataAuxiliary,
+          next.metadataSlots,
+          next.offerPrimary,
+        ])
+      );
+    }
     if (previous !== next) committed = false;
     if (previous && previous !== next) previous.dispose();
     previous = next;
@@ -870,6 +905,7 @@ export function createSecondaryCache(
             r.input,
             r.parameters,
             r.previousParameters,
+            pointPool?.()?.buffer(),
             giResources()?.buffer,
             giResources()?.pairLinks,
           ]
@@ -885,7 +921,11 @@ export function createSecondaryCache(
       return {
         capacity: r.primaryFresh,
         cells: r.countCells,
-        refinement: giResources()?.physicalSlots ?? 1,
+        refinement:
+          giResources()?.physicalSlots ??
+          (sparseRecordFields(r.recordWords).physical
+            ? (pointPool?.()?.capacity ?? 1)
+            : 1),
         freshSlots: r.freshSlots,
         recordWords: r.recordWords,
         native: !!r.nativeLayout,
