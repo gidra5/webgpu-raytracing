@@ -108,15 +108,17 @@ This path retains finite surface observations only. Primary-ray misses never
 enter a layer bucket or the unassigned fallback pool. A fresh layer-zero miss
 can participate in the current frame's silhouette antialiasing through transient
 observation staging; misses on empty deeper peels create no observations.
-Otherwise presentation queries the EXR background directly for a native raster
+Otherwise presentation queries the selected background directly for a native raster
 miss, sharing one lookup across that pixel's empty peels. Its output alpha is
 zero: direct background color is not a retained sample or a convergence count.
 Reconstruction does not replace confirmed empty sky with neighboring surfaces.
 An unsampled opaque surface still blocks the sky and remains empty at rendering
-probability zero. Plain/disabled backgrounds retain their existing black camera
-background. Environment lighting reached by traced surface paths is unchanged.
-No separate directional-history buffer is allocated. The legacy single-view,
-GI and transport paths keep their existing background behavior.
+probability zero. Plain sky is the same constant gray radiance used by surface
+paths (`0.2 × environmentIntensity`); disabled sky is black. Camera misses use
+the background lookup in adaptive, legacy and transport rendering. Resumed
+specular chains use the secondary-ray environment lookup even when the miss is
+the first segment of that job, preserving the result across job boundaries.
+No separate directional-history buffer is allocated.
 
 Presentation records occupied-layer bits for every grid coordinate, reusing
 finished offer counters during its existing classification pass. All five

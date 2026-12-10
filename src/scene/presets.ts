@@ -1,4 +1,5 @@
 import { loadModels } from './reference';
+import { createReflectiveRoom, reflectiveRoomObjects } from './reflectiveRoom';
 import {
   defaultSettings,
   ShadingModel,
@@ -17,6 +18,7 @@ export const referenceObjects = [
   'ceiling',
   'Dodecahedron',
   'Teapot',
+  ...reflectiveRoomObjects,
 ];
 export const referenceCameras = [
   { name: 'Overview', position: [0, 0, 3] },
@@ -26,6 +28,7 @@ export const referenceCameras = [
     position: [-0.7, 0, 1],
     orientation: [0, -0.12, 0, 0.99277],
   },
+  { name: 'Reflective room', position: [8.408539, 0, -0.9] },
 ];
 export const referencePreset = {
   id: 'reference',
@@ -49,6 +52,9 @@ export const referencePreset = {
 };
 export async function loadReferenceScene() {
   const scene = await loadModels();
+  const room = createReflectiveRoom(scene.materials.length);
+  scene.materials.push(...room.materials);
+  scene.models.push(...room.models);
   const suzanne = scene.materials.find((m) => m.name === 'Suzanne');
   if (suzanne) {
     suzanne.color.fill(1);

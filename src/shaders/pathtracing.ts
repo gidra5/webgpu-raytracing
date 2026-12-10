@@ -82,7 +82,7 @@ export default (
           : ''
       }
       if !hit.hit {
-        if bounce==0u&&${store.skybox === SkyboxType.Exr}{${add('sampleSkyboxBackground(ray.dir)')}}
+        if bounce==0u{${add('sampleSkyboxBackground(ray.dir)')}}
         if bounce>0u {
           ${
             environment

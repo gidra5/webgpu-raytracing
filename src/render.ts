@@ -1484,7 +1484,7 @@ function createFramePipeline(
     var<private> layer:u32;
     ${pixelSampling}
     ${skyboxModule(x)}
-    fn primaryBackgroundRadiance(direction:vec3f)->vec3f{return ${store.skybox === SkyboxType.Exr ? 'sampleSkyboxBackground(direction)' : 'vec3f(0)'};}
+    fn primaryBackgroundRadiance(direction:vec3f)->vec3f{return sampleSkyboxBackground(direction);}
     ${tonemapping}
     ${rng}
     ${intervals}

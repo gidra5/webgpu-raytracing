@@ -122,6 +122,11 @@ it('queries visible sky without retaining misses, filling opaque holes, or alloc
     await frame();
     expect(
       Array.from((await renderer.captureLinear()).pixels.slice(0, 4))
+    ).toEqual([Math.fround(0.2), Math.fround(0.2), Math.fround(0.2), 0]);
+    state.setSettings({ skybox: SkyboxType.None });
+    await frame();
+    expect(
+      Array.from((await renderer.captureLinear()).pixels.slice(0, 4))
     ).toEqual([0, 0, 0, 0]);
     expect(await checkHistory()).toBe(0);
   } finally {

@@ -166,8 +166,10 @@ fn waveShadeStep(slot:u32){
       rayJob.data=job;rayJob.state=WAVE_CLOSEST;return;
     }
     if !hit.hit {
-      if bounce==0u {
-        ${o.skybox === SkyboxType.Exr ? 'job.terminal=vec4f(sampleSkyboxBackground(job.ray.dir),0);' : ''}
+      // A resumed connection starts at job vertex zero, but remains a secondary
+      // ray. Preserve its environment/MIS treatment across the job boundary.
+      if bounce==0u${o.physicalDirectional ? '&&!rayConnectionActive' : ''} {
+        job.terminal=vec4f(sampleSkyboxBackground(job.ray.dir),0);
       }else{
         var incoming=sampleSkybox(job.ray.dir);
         ${o.environment ? `if job.throughput.w>0.{let lightPDF=environmentPDF(job.ray.dir);incoming*=job.throughput.w/max(1e-10,job.throughput.w+lightPDF);}` : ''}

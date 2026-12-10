@@ -59,7 +59,7 @@ export default (
   }
   fn transportEmission(info:TransportHit)->vec3f {
     if info.hit.hit{return info.surface.emission;}
-    ${settings.skybox === SkyboxType.Exr ? 'return sampleSkyboxBackground(info.ray.dir);' : 'return vec3f(0);'}
+    return sampleSkyboxBackground(info.ray.dir);
   }
   fn directSourceIdentity(choice:f32)->u32 {
     let areaProbability=${emitterCount > 0 ? (settings.skybox !== SkyboxType.None ? '0.5' : '1.0') : '0.0'};
