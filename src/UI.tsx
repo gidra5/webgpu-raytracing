@@ -24,6 +24,7 @@ import {
   usesTransportHistory,
   usesLegacyGI,
   usesAdaptiveCache,
+  supportsCacheShading,
   viewportSampleCapacity,
   type SettingsPatch,
   type RendererSettings,
@@ -833,7 +834,9 @@ export default function UI(props: { actions: UIActions }) {
                   <p class="hint">
                     Stores incoming lighting by position and direction. GI
                     propagation is disabled. UV derivatives also include two
-                    direction coordinates.
+                    direction coordinates. Mirror and glass observations are
+                    tied to their outgoing view; Replace oldest refreshes them
+                    as the camera moves.
                   </p>
                 </Show>
                 {check(
@@ -1187,8 +1190,8 @@ export default function UI(props: { actions: UIActions }) {
                   }
                 >
                   <p class="hint">
-                    Requires adaptive ray sampling with a diffuse perspective
-                    camera and secondary cache planes or views.
+                    Requires adaptive ray sampling with a perspective camera and
+                    secondary cache planes or views.
                   </p>
                 </Show>
                 {check(
@@ -1612,7 +1615,7 @@ export default function UI(props: { actions: UIActions }) {
                 <fieldset
                   disabled={
                     !store.reprojection.enabled ||
-                    store.shadingModel !== ShadingModel.Diffuse ||
+                    !supportsCacheShading(store) ||
                     usesTransportHistory(store)
                   }
                 >
@@ -1705,8 +1708,9 @@ export default function UI(props: { actions: UIActions }) {
                     </p>
                     <Show when={!secondaryCacheActive(store)}>
                       <p class="hint">
-                        Inactive with these settings. Use diffuse perspective
-                        rendering without lens blur or sample transport.
+                        Inactive with these settings. Use diffuse or directional
+                        PBR perspective rendering without lens blur or sample
+                        transport.
                       </p>
                     </Show>
                   </Show>

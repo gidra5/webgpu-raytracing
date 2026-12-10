@@ -2,6 +2,7 @@ import {
   SampleRetention,
   usesLegacyGI,
   usesDirectionalSamples,
+  usesDirectionalPBR,
   cacheRecordWords,
   type RendererSettings,
 } from '../store';
@@ -21,6 +22,7 @@ export function rayCacheWGSL(
 ) {
   const gi = usesLegacyGI(s);
   const directed = usesDirectionalSamples(s);
+  const physical = usesDirectionalPBR(s);
   const layerPairs = gi && s.gi.layerPairPropagation;
   const words = cacheRecordWords(s);
   const fields = sparseRecordFields(words);
@@ -40,8 +42,9 @@ export function rayCacheWGSL(
     // Analytic background display needs no retained directional history.
     // Camera exploration still covers subpixel geometry absent from this map.
     if primaryRasterSurface(vec2u(index%viewport.x,index/viewport.x),0u).object==MISS_OBJECT{return 0.;}
-    let count=atomicLoad(&rescueInput.inverse[index])&0x7fffffffu;
-    return f32(${s.gBuffer.samples}u-min(${s.gBuffer.samples}u,count));
+    let classified=atomicLoad(&rescueInput.inverse[index]);
+    let count=${physical ? 'select(classified&0x7fffffffu,0u,(classified&0x80000000u)!=0u)' : 'classified&0x7fffffffu'};
+    return ${physical && s.gBuffer.policy === SampleRetention.ReplaceOldest ? 'max(.05,' : ''}f32(${s.gBuffer.samples}u-min(${s.gBuffer.samples}u,count))${physical && s.gBuffer.policy === SampleRetention.ReplaceOldest ? ')' : ''};
   }
   fn rayRefinementSlot(index:u32)->u32{
     ${gi ? 'return select(CACHE_NONE,index|0x80000000u,pointPoolReferenced(index));' : 'return CACHE_NONE;'}
@@ -89,16 +92,18 @@ export function rayCacheWGSL(
     let face=faces[sample.faceIdx];let local=(models[sample.objectIdx].inverseWorld*vec4f(sample.position,1)).xyz-face.p0;
     let xx=dot(face.e1,face.e1);let xy=dot(face.e1,face.e2);let yy=dot(face.e2,face.e2);let denominator=max(xx*yy-xy*xy,1e-30);
     let bary=vec2f((yy*dot(local,face.e1)-xy*dot(local,face.e2))/denominator,(xx*dot(local,face.e2)-xy*dot(local,face.e1))/denominator);
-    let ray=Ray(sample.position+normal,-normal);let hit=BVHIntersectionResult(true,vec3f(1,bary),sample.faceIdx,sample.objectIdx);
+    var ray=${physical ? 'Ray(sample.position+sample.directionOutgoing,-sample.directionOutgoing)' : 'Ray(sample.position+normal,-normal)'};${physical ? 'if dot(sample.directionOutgoing,sample.directionOutgoing)<.5{ray=Ray(viewMatrix[3].xyz,normalize(sample.position-viewMatrix[3].xyz));}' : ''}let hit=BVHIntersectionResult(true,vec3f(1,bary),sample.faceIdx,sample.objectIdx);
     var lod=hit;lod.barycentric.x=distance(sample.position,viewMatrix[3].xyz);
     surfaceLod=textureLOD(lod,Ray(viewMatrix[3].xyz,normalize(sample.position-viewMatrix[3].xyz)));
-    var surface=surfaceAt(hit,ray);surface.metallic=-1.;
+    ${physical ? 'let rawNormal=worldNormalForGeometry(Geometry(sample.position,1.,sample.faceIdx,sample.objectIdx));let front=u32(dot(rawNormal,ray.dir)<0.);normal=rawNormal;if materials[face.materialIdx].doubleSided!=0u&&front==0u{normal=-normal;}' : ''}
+    var surface=surfaceAt(hit,ray);${physical ? '' : 'surface.metallic=-1.;'}
     rayJob.data.ray=ray;rayJob.data.surface=surface;
     rayJob.data.point=vec4f(offsetRay(sample.position,normal),0);
     rayJob.data.geometric=vec4f(normal,surfaceLod);
     rayJob.data.vertices[0].point=vec4f(sample.position,surfaceLod);
-    rayJob.data.vertices[0].identity=vec4u(sample.faceIdx,sample.objectIdx,sample.frontFace,0u);
+    rayJob.data.vertices[0].identity=vec4u(sample.faceIdx,sample.objectIdx,${physical ? 'front' : 'sample.frontFace'},0u);
     ${directed ? 'rayJob.data.vertices[0].edge.w=sample.directionPDF;let packed=directionalPack(sample.direction);rayJob.data.vertices[0].local.w=packed.x;rayJob.data.vertices[0].emission.w=packed.y;' : ''}
+    ${physical ? 'rayJob.data.vertices[0].outgoing=vec4f(sample.directionOutgoing,0);rayJob.data.vertices[0].transport=vec4f(sample.directionTransport,0);' : ''}
     rayJob.data.hitIds.w=${gi ? 'sample.gi.flags&6u' : '0u'};
     rayJob.data.stage.x=1u;
   }
@@ -137,6 +142,7 @@ export function rayCacheWGSL(
       result.ray=cameraRay(film,viewMatrix);
     }
     ${directed ? 'result.direction=sample.direction;result.pdf=sample.directionPDF;' : ''}
+    ${physical ? 'result.outgoing=sample.directionOutgoing;result.transport=sample.directionTransport;' : ''}
     result.kind=selection.kind;result.receiver=receiver;return result;
   }
   fn raySeedTarget(slot:u32,serial:u32)->bool {
@@ -145,6 +151,7 @@ export function rayCacheWGSL(
     if initial.point.w==1.{
       var sample:HistorySample;sample.position=initial.point.xyz;sample.faceIdx=initial.identity.x;sample.objectIdx=initial.identity.y;sample.frontFace=initial.identity.z;
       ${directed ? 'sample.direction=initial.direction;sample.directionPDF=initial.pdf;' : ''}
+      ${physical ? 'sample.directionOutgoing=initial.outgoing;sample.directionTransport=initial.transport;' : ''}
       ${gi ? 'sample.gi.flags=initial.identity.w;' : ''}
       rayUseSurface(slot,sample);
     }else{rayJob.data.ray=initial.ray;}
@@ -182,11 +189,11 @@ export function rayCacheWGSL(
     return RayCachedRadiance(false,vec3f(0));
   }
   fn rayReleaseObservation(kind:u32,serial:u32){let pixel=sampleContext.pixel;rayReleaseTarget(RayTarget(kind,pixel.x+pixel.y*viewport.x,serial+1u));}
-  fn rayPublishVertex(slot:u32,vertex:u32,kind:u32,receiver:u32,serial:u32,point:vec4f,identity:vec4u,value:vec3f${directed ? ',direction:vec3f,pdf:f32,direct:vec3f' : ''}){
+  fn rayPublishVertex(slot:u32,vertex:u32,kind:u32,receiver:u32,serial:u32,point:vec4f,identity:vec4u,value:vec3f${directed ? ',direction:vec3f,pdf:f32,direct:vec3f' : ''}${physical ? ',outgoing:vec3f,transport:vec3f' : ''}){
     counter=frame.counter;${gi ? 'giNodesReady=true;' : ''}
     if !all(abs(value)<vec3f(f32max)){return;}
     var sample:HistorySample;sample.position=point.xyz;sample.faceIdx=identity.x;sample.objectIdx=identity.y;
-    sample.frontFace=identity.z;${directed ? 'sample.direction=direction;sample.directionPDF=pdf;sample.directionDirect=direct;sample.directionUpdates=1u;' : ''}sample.contribution=value;sample.weight=1.;sample.birth=frame.counter+1u;
+    sample.frontFace=identity.z;${directed ? `sample.direction=direction;sample.directionPDF=pdf;sample.directionDirect=direct;sample.directionUpdates=${physical ? 'select(0u,1u,dot(transport,transport)>0.)' : '1u'};` : ''}${physical ? 'sample.directionOutgoing=outgoing;sample.directionTransport=transport;' : ''}sample.contribution=value;sample.weight=1.;sample.birth=frame.counter+1u;
     sample.priority=${s.gBuffer.policy === SampleRetention.UniformReservoir ? 'rayTargetHash(serial^vertex)' : '0u'};
       ${
         gi
@@ -205,7 +212,7 @@ export function rayCacheWGSL(
         if pointPoolReferenced(physical){
           for(var c=0u;c<3u;c++){pointPool.values[physical*${words}u+4u+c]=bitcast<u32>(value[c]);}
           ${fields.derivatives ? `for(var k=${fields.gradient}u;k<${words}u;k++){pointPool.values[physical*${words}u+k]=0u;}` : ''}
-          ${directed ? `let at=physical*${words}u;pointPool.values[at+${fields.direction + 7}u]=1u;for(var c=0u;c<3u;c++){pointPool.values[at+${fields.direction + 4}u+c]=bitcast<u32>(direct[c]);}` : ''}pointPoolSetReconstructed(physical,false);
+          ${directed ? `let at=physical*${words}u;pointPool.values[at+${fields.direction + 7}u]=${physical ? 'sample.directionUpdates' : '1u'};for(var c=0u;c<3u;c++){pointPool.values[at+${fields.direction + 4}u+c]=bitcast<u32>(direct[c]);}` : ''}pointPoolSetReconstructed(physical,false);
         }
         return;
       }`
@@ -225,7 +232,7 @@ export function rayCacheWGSL(
   fn rayPublishObservation(slot:u32){
     let job=rayJob.data;rayReleaseObservation(job.metadata.x,rayJob.serial);
     for(var vertex=0u;vertex<job.stage.w;vertex++){
-      let v=job.vertices[vertex];${directed ? 'if !(v.edge.w>0.){continue;}' : ''}rayPublishVertex(slot,vertex,job.metadata.x,rayJob.selected,rayJob.serial,v.point,v.identity,v.local.xyz${directed ? ',directionalUnpack(vec2f(v.local.w,v.emission.w)),v.edge.w,v.emission.xyz' : ''});
+      let v=job.vertices[vertex];${directed ? 'if !(abs(v.edge.w)>0.){continue;}' : ''}rayPublishVertex(slot,vertex,job.metadata.x,rayJob.selected,rayJob.serial,v.point,v.identity,v.local.xyz${directed ? ',directionalUnpack(vec2f(v.local.w,v.emission.w)),v.edge.w,v.emission.xyz' : ''}${physical ? ',v.outgoing.xyz,v.transport.xyz' : ''});
     }
   }
   fn rayAtomicOutput(pixel:u32,channel:u32,value:f32){
@@ -241,7 +248,8 @@ export function rayCacheWGSL(
     let xy=vec2u(floor(projected.xy));let pixel=xy.x+xy.y*viewport.x;
     ${classifiedPresentation && s.gBuffer.policy === SampleRetention.KeepFirst ? '// Keep-first coverage cannot shrink later in this frame. These pixels\n    // will present retained points, so their fresh-only fallback is unused.\n    if atomicLoad(&rescueInput.inverse[pixel])>0u{return;}' : ''}
     if visibleSampleLayer(sample,CACHE_NONE)!=0u{return;}
-    for(var channel=0u;channel<3u;channel++){rayAtomicOutput(pixel,channel,sample.contribution[channel]);}
+    let value=${directed ? 'directionalPresented(sample)' : 'sample.contribution'};
+    for(var channel=0u;channel<3u;channel++){rayAtomicOutput(pixel,channel,value[channel]);}
     atomicAdd(&rayPriorities.output[pixel*10u+3u],1u);
     var owns=false;
     loop{let claim=atomicCompareExchangeWeak(&rayPriorities.output[pixel*10u+9u],0u,1u);if claim.exchanged{owns=true;break;}if claim.old_value!=0u{break;}}

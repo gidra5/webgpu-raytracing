@@ -96,9 +96,13 @@ async function read(
   }
 }
 
-it.each([17, 65793])(
-  'computes exact exclusive presentation offsets for %i destinations',
-  async (count) => {
+it.each(
+  [17, 65793].flatMap((count) =>
+    [false, true].map((physical) => ({ count, physical }))
+  )
+)(
+  'computes exact exclusive presentation offsets for $count destinations (view-specific direct: $physical)',
+  async ({ count, physical }) => {
     const gpu = await createGPU(
       new OffscreenCanvas(1, 1).getContext('webgpu')!
     );
@@ -117,7 +121,7 @@ it.each([17, 65793])(
       ${x.bindVarBuffer('storage', 'rescueInput:Input', input)}
       ${x.bindVarBuffer('storage', 'presentationScratch:array<u32>', scratch)}
       fn rescueInvocation(id:vec3u)->u32{return id.x+id.y*${rowGroups * 64}u;}
-      ${cachePresentationShader(layout.levels, rowGroups, '1u', true)}
+      ${cachePresentationShader(layout.levels, rowGroups, '1u', true, undefined, undefined, undefined, undefined, physical)}
     `;
     try {
       const data = new Uint32Array(count * 2 + 1);
@@ -125,7 +129,9 @@ it.each([17, 65793])(
       let total = 0;
       for (let i = 0; i < count; i++) {
         const population = (i * 13 + Math.floor(i / 251)) % 7;
-        expected.push(total);
+        expected.push(
+          (total | (physical && i % 11 === 0 ? 0x80000000 : 0)) >>> 0
+        );
         total += population;
         data[i] = population | (i % 11 === 0 ? 0x80000000 : 0);
         data[count + i] = 0xdeadbeef;
@@ -147,40 +153,44 @@ it.each([17, 65793])(
   60000
 );
 
-it('scatters every classified source once and composes all triangles and storage layers at its exact destination', async () => {
-  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
-  const errors: string[] = [];
-  gpu.device.addEventListener('uncapturederror', (event) =>
-    errors.push(event.error.message)
-  );
-  const none = 0xffffffff;
-  const destinations = 6;
-  const sources = [
-    { destination: 0, valid: true, triangle: 1, layer: 0, value: 1 },
-    { destination: 0, valid: true, triangle: 7, layer: 3, value: 10 },
-    { destination: 1, valid: true, triangle: 3, layer: 2, value: 2 },
-    { destination: 3, valid: true, triangle: 4, layer: 1, value: 4 },
-    { destination: 2, valid: false, triangle: 2, layer: 0, value: 100 },
-    { destination: 0, valid: true, triangle: 99, layer: 2, value: 8 },
-    { destination: 5, valid: true, triangle: 6, layer: 1, value: 3 },
-    { destination: 6, valid: true, triangle: 6, layer: 2, value: 50 },
-    { destination: 2, valid: true, triangle: 9, layer: 0, value: 5 },
-    { destination: 3, valid: true, triangle: 10, layer: 4, value: 6 },
-  ];
-  const cells = new Uint32Array([0, 2, 2, 2, 4, 1, 5, 1, 6, 1, 7, 2, 9, 1]);
-  const expected = Array.from({ length: destinations }, () => [] as number[]);
-  sources.forEach((source, i) => {
-    if (source.valid && source.destination < destinations)
-      expected[source.destination].push(i);
-  });
-  const layout = cachePresentationLayout(destinations);
-  const input = storage(gpu, (destinations * 2 + sources.length) * 4);
-  const scratch = storage(gpu, layout.words * 4);
-  const samples = storage(gpu, sources.length * 32);
-  const cellData = storage(gpu, cells.byteLength);
-  const output = storage(gpu, destinations * 32);
-  const rowGroups = 2;
-  const shader = (x: PipelineBuilder) => `
+it.each([false, true])(
+  'scatters and composes all classified samples (view-specific direct: %s)',
+  async (physical) => {
+    const gpu = await createGPU(
+      new OffscreenCanvas(1, 1).getContext('webgpu')!
+    );
+    const errors: string[] = [];
+    gpu.device.addEventListener('uncapturederror', (event) =>
+      errors.push(event.error.message)
+    );
+    const none = 0xffffffff;
+    const destinations = 6;
+    const sources = [
+      { destination: 0, valid: true, triangle: 1, layer: 0, value: 1 },
+      { destination: 0, valid: true, triangle: 7, layer: 3, value: 10 },
+      { destination: 1, valid: true, triangle: 3, layer: 2, value: 2 },
+      { destination: 3, valid: true, triangle: 4, layer: 1, value: 4 },
+      { destination: 2, valid: false, triangle: 2, layer: 0, value: 100 },
+      { destination: 0, valid: true, triangle: 99, layer: 2, value: 8 },
+      { destination: 5, valid: true, triangle: 6, layer: 1, value: 3 },
+      { destination: 6, valid: true, triangle: 6, layer: 2, value: 50 },
+      { destination: 2, valid: true, triangle: 9, layer: 0, value: 5 },
+      { destination: 3, valid: true, triangle: 10, layer: 4, value: 6 },
+    ];
+    const cells = new Uint32Array([0, 2, 2, 2, 4, 1, 5, 1, 6, 1, 7, 2, 9, 1]);
+    const expected = Array.from({ length: destinations }, () => [] as number[]);
+    sources.forEach((source, i) => {
+      if (source.valid && source.destination < destinations)
+        expected[source.destination].push(i);
+    });
+    const layout = cachePresentationLayout(destinations);
+    const input = storage(gpu, (destinations * 2 + sources.length) * 4);
+    const scratch = storage(gpu, layout.words * 4);
+    const samples = storage(gpu, sources.length * 32);
+    const cellData = storage(gpu, cells.byteLength);
+    const output = storage(gpu, destinations * 32);
+    const rowGroups = 2;
+    const shader = (x: PipelineBuilder) => `
     struct Input{inverse:array<atomic<u32>,${destinations}>,offerCounts:array<atomic<u32>,${destinations}>,transient:array<atomic<u32>,${sources.length}>}
     struct Sample{contribution:vec3f,destination:u32,valid:u32,triangle:u32,layer:u32,pad:u32}
     struct Presented{sum:vec4f,metadata:vec4u}
@@ -206,83 +216,93 @@ it('scatters every classified source once and composes all triangles and storage
     fn rescueOfferIndex(index:u32)->u32{return index;}
     fn cacheCurrent(source:u32)->Sample{return samples[source];}
     fn cachePresent(cell:u32){presented[cell]=Presented(vec4f(cacheSum,cacheWeight),vec4u(cacheRepresentative,cacheExpected,cacheDisplayLayer,counter));}
-    ${cachePresentationShader(layout.levels, rowGroups, '2u', false)}
+    ${cachePresentationShader(layout.levels, rowGroups, '2u', false, physical ? '1.' : undefined, undefined, undefined, undefined, physical)}
   `;
-  try {
-    const counts = new Uint32Array(destinations * 2 + sources.length);
-    expected.forEach((indices, i) => (counts[i] = indices.length));
-    gpu.device.queue.writeBuffer(input, 0, counts);
-    gpu.device.queue.writeBuffer(cellData, 0, cells);
-    const payload = new ArrayBuffer(sources.length * 32);
-    const floats = new Float32Array(payload);
-    const words = new Uint32Array(payload);
-    sources.forEach((source, i) => {
-      floats.set([source.value, source.value * 2, source.value * 3], i * 8);
-      words.set(
-        [
-          source.destination,
-          Number(source.valid),
-          source.triangle,
-          source.layer,
-        ],
-        i * 8 + 3
+    try {
+      const counts = new Uint32Array(destinations * 2 + sources.length);
+      expected.forEach(
+        (indices, i) =>
+          (counts[i] =
+            (indices.length |
+              (physical && indices.length > 0 ? 0x80000000 : 0)) >>>
+            0)
       );
-    });
-    gpu.device.queue.writeBuffer(samples, 0, payload);
-    const encoder = gpu.device.createCommandEncoder();
-    encodeScan(gpu, encoder, shader, layout, rowGroups);
-    for (const [entryPoint, count] of [
-      ['rescuePresentationScatter', cells.length / 2],
-      ['rescueComposeClassified', 3],
-    ] as const)
-      dispatch(
-        gpu,
-        encoder,
-        gpu.computePipeline({ shader, entryPoint }),
-        count,
-        64,
-        rowGroups
-      );
-    const [inputResult, outputResult] = await read(gpu, encoder, [
-      input,
-      output,
-    ]);
-    const classified = new Uint32Array(inputResult);
-    const sums = new Float32Array(outputResult);
-    const metadata = new Uint32Array(outputResult);
-    let offset = 0;
-    expected.forEach((indices, destination) => {
-      expect(classified[destinations + destination]).toBe(offset);
-      expect(classified[destination]).toBe(indices.length);
-      expect(
-        Array.from(
-          classified.slice(
-            destinations * 2 + offset,
-            destinations * 2 + offset + indices.length
-          )
-        ).sort((a, b) => a - b)
-      ).toEqual(indices);
-      const value = indices.reduce((sum, i) => sum + sources[i].value, 0);
-      expect(
-        Array.from(sums.slice(destination * 8, destination * 8 + 4))
-      ).toEqual([value, value * 2, value * 3, indices.length]);
-      expect(
-        Array.from(metadata.slice(destination * 8 + 4, destination * 8 + 8))
-      ).toEqual([
-        indices.length ? Math.min(...indices) : none,
-        indices.length,
-        Math.floor(destination / 3),
-        17,
+      gpu.device.queue.writeBuffer(input, 0, counts);
+      gpu.device.queue.writeBuffer(cellData, 0, cells);
+      const payload = new ArrayBuffer(sources.length * 32);
+      const floats = new Float32Array(payload);
+      const words = new Uint32Array(payload);
+      sources.forEach((source, i) => {
+        floats.set([source.value, source.value * 2, source.value * 3], i * 8);
+        words.set(
+          [
+            source.destination,
+            Number(source.valid),
+            source.triangle,
+            source.layer,
+          ],
+          i * 8 + 3
+        );
+      });
+      gpu.device.queue.writeBuffer(samples, 0, payload);
+      const encoder = gpu.device.createCommandEncoder();
+      encodeScan(gpu, encoder, shader, layout, rowGroups);
+      for (const [entryPoint, count] of [
+        ['rescuePresentationScatter', cells.length / 2],
+        ['rescueComposeClassified', 3],
+      ] as const)
+        dispatch(
+          gpu,
+          encoder,
+          gpu.computePipeline({ shader, entryPoint }),
+          count,
+          64,
+          rowGroups
+        );
+      const [inputResult, outputResult] = await read(gpu, encoder, [
+        input,
+        output,
       ]);
-      offset += indices.length;
-    });
-    expect(errors).toEqual([]);
-  } finally {
-    input.destroy();
-    scratch.destroy();
-    samples.destroy();
-    cellData.destroy();
-    output.destroy();
-    gpu.dispose();
-  }
-}, 60000);
+      const classified = new Uint32Array(inputResult);
+      const sums = new Float32Array(outputResult);
+      const metadata = new Uint32Array(outputResult);
+      let offset = 0;
+      expected.forEach((indices, destination) => {
+        expect(classified[destinations + destination]).toBe(
+          (offset | (physical && indices.length > 0 ? 0x80000000 : 0)) >>> 0
+        );
+        expect(classified[destination]).toBe(indices.length);
+        expect(
+          Array.from(
+            classified.slice(
+              destinations * 2 + offset,
+              destinations * 2 + offset + indices.length
+            )
+          ).sort((a, b) => a - b)
+        ).toEqual(indices);
+        const value = indices.reduce((sum, i) => sum + sources[i].value, 0);
+        expect(
+          Array.from(sums.slice(destination * 8, destination * 8 + 4))
+        ).toEqual([value, value * 2, value * 3, indices.length]);
+        expect(
+          Array.from(metadata.slice(destination * 8 + 4, destination * 8 + 8))
+        ).toEqual([
+          indices.length ? Math.min(...indices) : none,
+          indices.length,
+          Math.floor(destination / 3),
+          17,
+        ]);
+        offset += indices.length;
+      });
+      expect(errors).toEqual([]);
+    } finally {
+      input.destroy();
+      scratch.destroy();
+      samples.destroy();
+      cellData.destroy();
+      output.destroy();
+      gpu.dispose();
+    }
+  },
+  60000
+);

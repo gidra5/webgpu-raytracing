@@ -2,6 +2,7 @@ import { loadModels } from './reference';
 import {
   defaultSettings,
   ShadingModel,
+  SampleRetention,
   TransportMethod,
   type AppState,
 } from '../store';
@@ -34,9 +35,14 @@ export const referencePreset = {
   settings: {
     ...structuredClone(defaultSettings),
     shadingModel: ShadingModel.MetallicRoughness,
-    directionalSamples: false,
+    directionalSamples: true,
+    rayBudget: { ...defaultSettings.rayBudget, enabled: true },
     gi: { ...defaultSettings.gi, enabled: false, bouncesDepth: 8 },
-    gBuffer: { ...defaultSettings.gBuffer, layers: 1 },
+    gBuffer: {
+      ...defaultSettings.gBuffer,
+      layers: 1,
+      policy: SampleRetention.ReplaceOldest,
+    },
     transport: { ...defaultSettings.transport, method: TransportMethod.Off },
   },
   ceilingEmission: 3,

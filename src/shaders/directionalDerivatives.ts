@@ -2,6 +2,7 @@ import {
   sparseRecordFields,
   directionalGradientField,
   directionalHessianField,
+  directionalHessianStoragePairs,
 } from '../sparseHistory';
 
 export function replaceShaderFunction(
@@ -38,7 +39,7 @@ export function directionalDerivativeShader(source: string, words: number) {
   const h = (sample: string, i: number, j: number) =>
     `${sample}.${directionalHessianField(i, j)}`;
   const taylor = `fn directionalTaylor(sample:HistorySample,query:HistorySample)->vec3f{
-    let chart=radianceGradientChart(sample.faceIdx,sample.objectIdx);if !chart.valid{return sample.contribution;}
+    ${f.physical ? 'if !directionalCompatible(sample,query){return sample.contribution;}' : ''}let chart=radianceGradientChart(sample.faceIdx,sample.objectIdx);if !chart.valid{return sample.contribution;}
     let delta=vec4f(radianceGradientUV(chart,query.position-sample.position),directionalCoordinates(query)-directionalCoordinates(sample));
     var value=sample.contribution;
     ${f.gradients ? Array.from({ length: 4 }, (_, i) => `value+=${get('sample', i)}*delta[${i}];`).join('') : ''}
@@ -80,7 +81,7 @@ export function directionalDerivativeShader(source: string, words: number) {
           for(var j=0u;j<count;j++){
             let other=cacheCurrentCellPoint(candidates,j);if other==0u||other==handle||!pointPoolReferenced(other-1u)||pointPoolReconstructed(other-1u){continue;}
             for(var w=0u;w<${words}u;w++){raw[w]=pointPool.values[(other-1u)*${words}u+w];}let donor=auxSparseDecode(raw);
-            if donor.faceIdx!=sample.faceIdx||donor.objectIdx!=sample.objectIdx||donor.frontFace!=sample.frontFace||donor.directionUpdates==0u{continue;}
+            if donor.faceIdx!=sample.faceIdx||donor.objectIdx!=sample.objectIdx||donor.frontFace!=sample.frontFace||donor.directionUpdates==0u${f.physical ? '||!directionalCompatible(sample,donor)' : ''}{continue;}
             let spatial=donor.position-sample.position;let distance=dot(spatial,spatial);let direction=directionalCoordinates(donor)-angular;
             if distance>=radius||dot(direction,direction)>1.||!all(abs(donor.contribution)<vec3f(3.402823e38)){continue;}
             let delta=vec4f(radianceGradientUV(chart,spatial),direction)/scale;
@@ -93,23 +94,35 @@ export function directionalDerivativeShader(source: string, words: number) {
         ${f.gradients ? Array.from({ length: 4 }, (_, i) => `let g${i}=bitcast<vec3u>(result.coefficients[${i}]/scale[${i}]);for(var c=0u;c<3u;c++){pointPool.values[base+${f.gradient + i * 3}u+c]=g${i}[c];}`).join('') : ''}
         ${
           f.hessians
-            ? Array.from({ length: 4 }, (_, i) =>
-                Array.from({ length: 4 }, (_, j) => {
-                  const at = f.hessian + (i * 4 + j) * 3;
+            ? directionalHessianStoragePairs
+                .map(([i, j], k) => {
+                  const at = f.hessian + k * 3;
                   return `let h${i}${j}=bitcast<vec3u>(result.coefficients[${coeff(i, j)}]/(scale[${i}]*scale[${j}]));for(var c=0u;c<3u;c++){pointPool.values[base+${at}u+c]=h${i}${j}[c];}`;
-                }).join('')
-              ).join('')
+                })
+                .join('')
             : ''
         }
       }
     }`
     );
   }
+  if (f.physical) {
+    source = source.replace(
+      'fn radianceGradientLookup(point:HistorySample)->RadianceGradientLookup{',
+      'fn radianceGradientLookup(input:HistorySample)->RadianceGradientLookup{let point=directionalInitialize(input);'
+    );
+    source = source.replace(
+      'if pointPool.values[at+7u]!=identity||pointPool.values[at+3u]!=point.faceIdx||pointPool.values[at+8u]==0u{continue;}',
+      `if pointPool.values[at+7u]!=identity||pointPool.values[at+3u]!=point.faceIdx||pointPool.values[at+8u]==0u{continue;}
+    if pointPool.values[at+${f.direction + 7}u]==0u{continue;}var other=point;other.direction=bitcast<vec3f>(vec3u(pointPool.values[at+${f.direction}u],pointPool.values[at+${f.direction + 1}u],pointPool.values[at+${f.direction + 2}u]));if !directionalCompatible(point,other){continue;}`
+    );
+  }
   source = source.replace(
     'return RadianceGradientLookup(true,radianceGradientPointAt(handle-1u,value,position,point.position,point.faceIdx,point.objectIdx));',
     `
     var raw:array<u32,${words}>;for(var w=0u;w<${words}u;w++){raw[w]=pointPool.values[at+w];}let sample=auxSparseDecode(raw);var query=sample;query.position=point.position;
-    if point.directionPDF>0.{query.direction=point.direction;}
+    if point.directionPDF!=0.{query.direction=point.direction;}
+    ${f.physical ? 'query.directionOutgoing=point.directionOutgoing;query.directionTransport=point.directionTransport;query.directionPDF=point.directionPDF;query.directionDirect=point.directionDirect;' : ''}
     query.contribution=directionalTaylor(sample,query);return RadianceGradientLookup(true,directionalPresented(query));`
   );
   return (

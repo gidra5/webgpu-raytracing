@@ -1038,7 +1038,7 @@ export async function createGPU(context: GPUCanvasContext) {
       return lostReason;
     },
     get isCurrent() {
-      return (context as any)[contextOwner] === device;
+      return !lostReason && (context as any)[contextOwner] === device;
     },
     get memoryBytes() {
       return memory.report().totalBytes;

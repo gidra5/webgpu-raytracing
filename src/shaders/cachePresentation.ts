@@ -50,7 +50,9 @@ export function cachePresentationShader(
   presentationOnly: boolean,
   stopProbability?: string,
   samplingSequence?: string,
-  sampleValue = 'sample.contribution'
+  sampleValue = 'sample.contribution',
+  sampleAccumulate?: string,
+  viewSpecificDirect = false
 ) {
   return /*wgsl*/ `
   ${stopProbability ? cachePresentationSamplingWGSL(stopProbability, samplingSequence) : ''}
@@ -70,7 +72,7 @@ export function cachePresentationShader(
     let block=group.x+group.y*${groups}u;let index=block*256u+local.x;
     var value=0u;if index<${level.count}u{value=${i === 0 ? 'atomicLoad(&rescueInput.inverse[index])&0x7fffffffu' : `presentationScratch[${level.offset}u+index]`};}
     let offset=cachePresentationScan(value,local.x);
-    if index<${level.count}u{${i === 0 ? 'atomicStore(&rescueInput.offerCounts[index],offset);atomicStore(&rescueInput.inverse[index],0u);' : `presentationScratch[${level.offset}u+index]=offset;`}}
+    if index<${level.count}u{${i === 0 ? `atomicStore(&rescueInput.offerCounts[index],offset${viewSpecificDirect ? '|(atomicLoad(&rescueInput.inverse[index])&0x80000000u)' : ''});atomicStore(&rescueInput.inverse[index],0u);` : `presentationScratch[${level.offset}u+index]=offset;`}}
     ${i + 1 < levels.length ? `if local.x==255u&&block<${levels[i + 1].count}u{presentationScratch[${levels[i + 1].offset}u+block]=cachePresentationPrefix[255];}` : ''}
   }
   `
@@ -94,7 +96,7 @@ export function cachePresentationShader(
     for(var k=0u;k<count;k++){
       let source=base+k;cacheBindPoint(source,true);if cacheBoundPoint==0u{continue;}
       let destination=rescueValue(4u+cacheMetadata(source,true));if destination>=${levels[0].count}u{continue;}
-      let offset=atomicLoad(&rescueInput.offerCounts[destination])+atomicAdd(&rescueInput.inverse[destination],1u);
+      let offset=(atomicLoad(&rescueInput.offerCounts[destination])${viewSpecificDirect ? '&0x7fffffffu' : ''})+atomicAdd(&rescueInput.inverse[destination],1u);
       atomicStore(&rescueInput.transient[rescueOfferIndex(offset)],source);
     }
   }
@@ -105,12 +107,12 @@ export function cachePresentationShader(
     for(var output=0u;output<${outputs};output++){
       let cell=pixel+output*viewport.x*viewport.y;cacheDisplayLayer=output;
       cacheSum=vec3f(0);cacheWeight=0.;cacheRepresentative=CACHE_NONE;
-      let offset=atomicLoad(&rescueInput.offerCounts[cell]);let count=atomicLoad(&rescueInput.inverse[cell]);cacheExpected=count;
-      ${stopProbability ? 'let collected=cachePresentationSampleCount(count,cell);var start=0u;if collected<count{start=cachePresentationSampleStart(count,cell);}' : 'let collected=count;'}
+      let taggedOffset=atomicLoad(&rescueInput.offerCounts[cell]);let offset=taggedOffset${viewSpecificDirect ? '&0x7fffffffu' : ''};let count=atomicLoad(&rescueInput.inverse[cell]);cacheExpected=count;
+      ${stopProbability ? `let collected=${viewSpecificDirect ? 'select(cachePresentationSampleCount(count,cell),count,(taggedOffset&0x80000000u)!=0u)' : 'cachePresentationSampleCount(count,cell)'};var start=0u;if collected<count{start=cachePresentationSampleStart(count,cell);}` : 'let collected=count;'}
       for(var k=0u;k<collected;k++){
         ${stopProbability ? 'var index=start+k;if index>=count{index-=count;}' : 'let index=k;'}
         let source=atomicLoad(&rescueInput.transient[rescueOfferIndex(offset+index)]);cacheBindPoint(source,true);
-        let sample=cacheCurrent(source);cacheSum+=${sampleValue};cacheWeight+=1.;cacheRepresentative=min(cacheRepresentative,source);
+        let sample=cacheCurrent(source);${sampleAccumulate ?? `cacheSum+=${sampleValue};cacheWeight+=1.;`}cacheRepresentative=min(cacheRepresentative,source);
       }
       cachePresent(cell);
     }

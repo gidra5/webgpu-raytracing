@@ -1,10 +1,11 @@
 import {
   ProjectionType,
-  ShadingModel,
   usesLegacyGI,
   cacheRecordWords,
   usesTransportHistory,
   usesAdaptiveCache,
+  usesDirectionalPBR,
+  supportsCacheShading,
   rayLightingDepth,
   type RendererSettings,
 } from '../store';
@@ -71,8 +72,11 @@ export const rayBatchCapacity = (
   // Only completed suffix records and their admission flags occupy batch
   // storage. Materials, sampler state and partial paths remain shader-local.
   const words = settings
-    ? rayObservationLayout(rayLightingDepth(settings), usesLegacyGI(settings))
-        .vertices *
+    ? rayObservationLayout(
+        rayLightingDepth(settings),
+        usesLegacyGI(settings),
+        usesDirectionalPBR(settings)
+      ).vertices *
       (cacheRecordWords(settings) + 2)
     : 30;
   const budget =
@@ -93,8 +97,8 @@ export function raySchedulerInactiveReason(s: RendererSettings) {
     return 'Adaptive ray scheduling is disabled; using pixel sampling.';
   if (usesTransportHistory(s))
     return 'Experimental transport uses its compatibility renderer.';
-  if (s.shadingModel !== ShadingModel.Diffuse)
-    return 'PBR uses its compatibility renderer.';
+  if (!supportsCacheShading(s))
+    return 'Enable directional samples to use the PBR reprojection cache.';
   if (s.camera.circleOfConfusion > 0)
     return 'Lens blur uses its compatibility renderer.';
   if (s.camera.projectionType !== ProjectionType.Perspective)

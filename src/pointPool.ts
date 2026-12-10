@@ -1,6 +1,34 @@
 import { createMemo, createSignal, onCleanup } from 'solid-js';
 import type { GPUContext, PipelineBuilder } from './gpu';
 
+/** Limit the combined records, allocator and frame metadata, not just payloads.
+ * Large pools grow by 25% to avoid multi-GiB power-of-two jumps. */
+export function pointPoolGrowth(
+  words: number,
+  capacity: number,
+  request: number,
+  freshSources: number | undefined,
+  byteLimit: number
+) {
+  if (!Number.isSafeInteger(request) || request < 0)
+    throw Error('Point pool capacity must be a nonnegative integer.');
+  const fixed = 16 + (freshSources === undefined ? 0 : 8 * (1 + freshSources));
+  const stride = (words + 2 + (freshSources === undefined ? 0 : 2)) * 4;
+  const maximum = Math.max(0, Math.floor((byteLimit - fixed) / stride));
+  if (maximum < capacity)
+    throw Error(
+      `Stable point pool frame metadata needs ${((fixed + capacity * stride) / 1048576).toFixed(1)} MiB, exceeding the ${Math.floor(byteLimit / 1048576)} MiB buffer limit; the previous cache is retained.`
+    );
+  let count = capacity;
+  if (request > capacity) {
+    count = 2 ** Math.ceil(Math.log2(Math.max(4096, request)));
+    if (fixed + count * stride > 64 * 1048576)
+      count = Math.ceil(Math.max(request, capacity * 1.25) / 256) * 256;
+    count = Math.min(count, maximum);
+  }
+  return { capacity: count, maximum, bytes: fixed + count * stride };
+}
+
 /** One copy of a point, independent of its previous/current cache-cell owners.
  * Two u32 per slot are allocator metadata: reference mark and free-stack entry.
  * Reclaim runs after all previous-frame readers, never during migration. */
@@ -192,22 +220,18 @@ export function createPointPool(
           freshSources === undefined
             ? metadataFreshReservation
             : Math.max(metadataFreshReservation ?? 0, freshSources);
-        const count =
-          request <= capacity
-            ? capacity
-            : 2 ** Math.ceil(Math.log2(Math.max(4096, request)));
-        if (count === capacity && freshReservation === metadataFreshReservation)
-          return;
-        if (
-          allocationSize(count, freshReservation) >
+        const { capacity: count } = pointPoolGrowth(
+          words,
+          capacity,
+          request,
+          freshReservation,
           Math.min(
             gpu.device.limits.maxBufferSize,
             gpu.device.limits.maxStorageBufferBindingSize
           )
-        )
-          throw Error(
-            'Stable point pool exceeds the device buffer limit; the previous cache is retained.'
-          );
+        );
+        if (count === capacity && freshReservation === metadataFreshReservation)
+          return;
         gpu.device.pushErrorScope('out-of-memory');
         gpu.device.pushErrorScope('validation');
         let next: GPUBuffer | undefined, failure: unknown;
@@ -226,7 +250,14 @@ export function createPointPool(
         }
         if (failure || validation || allocation) {
           next?.destroy();
-          throw Error(String(failure ?? validation ?? allocation));
+          const reason = failure ?? validation ?? allocation;
+          const message =
+            reason && typeof reason === 'object' && 'message' in reason
+              ? String(reason.message)
+              : String(reason);
+          throw Error(
+            `Stable cache growth from ${(buffer().size / 1048576).toFixed(1)} to ${(allocationSize(count, freshReservation) / 1048576).toFixed(1)} MiB failed; the previous cache is retained. ${message}`
+          );
         }
         const candidate = next!;
         const old = buffer();

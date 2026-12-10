@@ -112,6 +112,7 @@ export function cacheReconstructionShader(
               let handle=cacheCurrentCellPoint(candidates,k);if handle==0u||!pointPoolReferenced(handle-1u)||pointPoolReconstructed(handle-1u){continue;}
               let at=(handle-1u)*${words}u;
               if pointPool.values[at+7u]!=identity||pointPool.values[at+3u]!=point.faceIdx||pointPool.values[at+8u]==0u{continue;}
+              ${f.physical ? `if pointPool.values[at+${f.direction + 7}u]==0u{continue;}var directed=point;directed.direction=bitcast<vec3f>(vec3u(pointPool.values[at+${f.direction}u],pointPool.values[at+${f.direction + 1}u],pointPool.values[at+${f.direction + 2}u]));if !directionalCompatible(point,directed){continue;}` : ''}
               ${f.gi ? `if pointPool.values[at+${f.state + 1}u]==0u||pointPool.values[at+${f.state}u]<4u{continue;}` : ''}
               let position=bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u]));let delta=position-point.position;
               if !(dot(delta,delta)<radiusSquared){continue;}
@@ -242,9 +243,10 @@ export function cacheReconstructionShader(
     var sample:HistorySample;sample.objectIdx=MISS_OBJECT;if cacheCoreCount(cell)!=0u{return sample;}
     sample=cacheReconstructionCenter(cell);if sample.objectIdx==MISS_OBJECT{return sample;}
     if !cacheReconstructionOwnsCenter(sample,cell){sample.objectIdx=MISS_OBJECT;return sample;}
+    ${f.physical ? 'let info=cacheInfo(cell);beginSampling(info.yz,info.w^(info.x<<8u),0u,cell);sample=directionalInitialize(sample);if sample.directionPDF==0.{sample.objectIdx=MISS_OBJECT;return sample;}' : ''}
     let chosen=cacheReconstructionDonor(sample);if chosen.point==0u{sample.objectIdx=MISS_OBJECT;return sample;}
     var raw:array<u32,${words}>;let base=(chosen.point-1u)*${words}u;for(var k=0u;k<${words}u;k++){raw[k]=pointPool.values[base+k];}let donor=auxSparseDecode(raw);
-    sample.direction=donor.direction;sample.directionPDF=donor.directionPDF;sample.directionDirect=donor.directionDirect;
+    ${f.physical ? 'if materials[faces[sample.faceIdx].materialIdx].metallic<0.{sample.directionDirect=donor.directionDirect;}' : 'sample.direction=donor.direction;sample.directionPDF=donor.directionPDF;sample.directionDirect=donor.directionDirect;'}
     if cacheFindExact(sample)!=CACHE_NONE{sample.objectIdx=MISS_OBJECT;return sample;}
     let candidate=directionalTaylor(donor,sample);let bounded=cacheReconstructionLimit(sample,donor,chosen.cell,candidate);
     sample.contribution=bounded.xyz;sample.directionUpdates=0u;sample.birth=frame.counter+1u;sample.weight=1.;sample.priority=0u;

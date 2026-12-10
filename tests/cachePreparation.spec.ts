@@ -11,7 +11,7 @@ import { sparseRecordFields } from '../src/sparseHistory';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
 
-it('grows the shared point pool after GPU allocation pressure without recompiling rendering kernels', async () => {
+it('continues existing GI jobs at a full high-water mark without reserving theoretical path growth', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:16px;height:16px';
   document.body.append(canvas);
@@ -126,37 +126,29 @@ it('grows the shared point pool after GPU allocation pressure without recompilin
     const dispatch = new Uint32Array(
       await renderer.readBuffer('Ray job dispatch state', 0, 128)
     );
-    expect(
-      dispatch[23],
-      'the GPU must request a larger point pool'
-    ).toBeGreaterThan(before.capacity);
-    expect(dispatch[26], 'the guarded frame must not fail').toBe(0);
+    expect(dispatch[23], 'no worst-case point reservation').toBe(0);
+    expect(dispatch[14], 'the job budget must run').toBe(0);
+    expect(dispatch[16]).toBe(256);
+    expect(dispatch[26], 'the full frame must not fail').toBe(0);
 
-    // Freeze lighting after the denied dispatch. This isolates retention and
-    // resource rebinding from subsequent GI updates while async feedback grows it.
+    // Jobs really executed, so capture their updated estimates before pausing.
+    const completed = await inventory();
     state.setSettings({ gi: { paused: true } });
     let after = await inventory();
-    for (
-      let frame = 3;
-      frame < 9 && after.capacity === before.capacity;
-      frame++
-    ) {
+    for (let frame = 3; frame < 6; frame++) {
       await gpu.device.queue.onSubmittedWorkDone();
       await new Promise((resolve) => setTimeout(resolve, 0));
       await renderer.renderFrame(frame);
       after = await inventory();
     }
-    expect(after.capacity).toBeGreaterThan(before.capacity);
-    expect(after.pool).not.toBe(before.pool);
-    expect(
-      auxiliaryBytes(),
-      'sparse arena buffers must also rebind after growth'
-    ).toBeGreaterThan(beforeAuxiliary);
+    expect(after.capacity).toBe(before.capacity);
+    expect(after.pool).toBe(before.pool);
+    expect(auxiliaryBytes()).toBe(beforeAuxiliary);
     await renderer.renderFrame(10);
     await renderer.renderFrame(11);
     after = await inventory();
-    expect(after.points.size).toBe(before.points.size);
-    for (const [id, record] of before.points) {
+    expect(after.points.size).toBe(completed.points.size);
+    for (const [id, record] of completed.points) {
       const retained = after.points.get(id);
       expect(retained).toBeDefined();
       // Classification refreshes only the high visibility-frame bits even

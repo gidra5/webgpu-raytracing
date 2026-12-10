@@ -1,0 +1,110 @@
+import { it, expect } from 'vitest';
+import { createGPU } from '../src/gpu';
+import { directionalSamplesShader } from '../src/shaders/directionalSamples';
+import { completeJobIntegratorWGSL } from '../src/rays/integrator';
+import { SkyboxType, VisibilityMode } from '../src/store';
+
+function fn(source: string, name: string) {
+  const start = source.indexOf(`fn ${name}(`);
+  let end = source.indexOf('{', start) + 1,
+    depth = 1;
+  if (start < 0) throw Error(name);
+  while (depth && end < source.length) {
+    if (source[end] === '{') depth++;
+    if (source[end] === '}') depth--;
+    end++;
+  }
+  return source.slice(start, end);
+}
+
+it('reuses Lambertian direct lighting across views and preserves cached emission without double-counting it in the parent path', async () => {
+  const directional = directionalSamplesShader(true);
+  const commit = fn(
+    completeJobIntegratorWGSL({
+      bounces: 2,
+      progressive: false,
+      directional: true,
+      physicalDirectional: true,
+      lightCount: 0,
+      emitterCount: 1,
+      environment: false,
+      skybox: SkyboxType.None,
+      visibilityMode: VisibilityMode.Off,
+    }),
+    'waveCommit'
+  );
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const output = gpu.createStorageBuffer(
+    8 * 16,
+    'Directional PBR estimates',
+    GPUBufferUsage.COPY_SRC
+  );
+  const read = gpu.device.createBuffer({
+    size: output.size,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  try {
+    const pipeline = gpu.computePipeline({
+      shader: (x) => `
+      struct HistorySample{position:vec3f,direction:vec3f,contribution:vec3f,directionDirect:vec3f,directionOutgoing:vec3f,directionTransport:vec3f,directionPDF:f32,faceIdx:u32}
+      struct Surface{emission:vec3f,normal:vec3f,metallic:f32}
+      struct Face{materialIdx:u32}const faces=array<Face,1>(Face(0u));
+      struct Material{metallic:f32,roughness:f32,transmission:f32,textureLayers:vec4i}
+      var<private> materials:array<Material,1>;
+      ${directional.match(/struct DirectionalObservation\{[^}]*\}/)![0]}
+      const viewMatrix=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,1,1));
+      var<private> surface:Surface;
+      fn directionalSurface(sample:HistorySample)->Surface{return surface;}
+      fn brdf(s:Surface,outgoing:vec3f,incoming:vec3f)->vec3f{return vec3f(1);}
+      ${['directionalSameView', 'directionalEligible', 'directionalObservation', 'directionalPresented'].map((n) => fn(directional, n)).join('\n')}
+      struct Vertex{local:vec4f,edge:vec4f,emission:vec4f}
+      struct JobData{vertices:array<Vertex,2>,stage:vec4u,terminal:vec4f}
+      struct Job{data:JobData}
+      var<private> rayJob:Job;
+      ${x.bindVarBuffer('storage', 'output:array<vec4f>', output)}
+      fn rayPublishObservation(slot:u32){output[slot]=vec4f(rayJob.data.vertices[1].emission.xyz,rayJob.data.terminal.x);}
+      ${commit}
+      @compute @workgroup_size(1)fn main(){
+        materials[0].roughness=.18;materials[0].textureLayers=vec4i(-1);
+        surface=Surface(vec3f(0),vec3f(0,0,1),-1.);
+        var s:HistorySample;s.direction=vec3f(0,0,1);s.directionPDF=1.;s.directionOutgoing=vec3f(1,0,0);s.directionDirect=vec3f(.5,.25,.125);
+        let lambert=directionalObservation(s);output[0]=vec4f(directionalPresented(s),f32(lambert.hasDirect));
+        surface.metallic=1.;let glossy=directionalObservation(s);output[1]=vec4f(directionalPresented(s),f32(glossy.hasDirect));
+        s.directionPDF=-1.;s.contribution=vec3f(3);s.directionTransport=vec3f(1./3.);s.directionDirect=vec3f(0);
+        output[2]=vec4f(directionalPresented(s),f32(directionalEligible(s)));
+        s.directionOutgoing=vec3f(0,0,1);output[3]=vec4f(directionalPresented(s),f32(directionalEligible(s)));
+        // The parent already estimated this emitter with NEE. The child's
+        // cached observation still needs its own self-emission.
+        rayJob.data.stage.w=2u;rayJob.data.vertices[0].local=vec4f(1,1,1,0);rayJob.data.vertices[0].edge=vec4f(.25,.25,.25,1);
+        rayJob.data.vertices[1].emission=vec4f(1,1,1,0);waveCommit(4u);
+        // A delta predecessor includes emission directly; do not add it twice.
+        rayJob.data.vertices[0].local=vec4f(0);rayJob.data.vertices[0].edge=vec4f(1,1,1,-1);
+        rayJob.data.vertices[1].local=vec4f(1,1,1,0);rayJob.data.vertices[1].emission=vec4f(1,1,1,0);rayJob.data.terminal=vec4f(0);waveCommit(5u);
+        s.directionPDF=1.;materials[0].metallic=0.;materials[0].transmission=1.;output[6]=vec4f(f32(directionalEligible(s)));
+        materials[0].metallic=1.;materials[0].transmission=0.;materials[0].roughness=0.;output[7]=vec4f(f32(directionalEligible(s)));
+      }`,
+    });
+    const encoder = gpu.device.createCommandEncoder();
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(pipeline.pipeline);
+      pipeline.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
+      pass.dispatchWorkgroups(1);
+    });
+    encoder.copyBufferToBuffer(output, read);
+    gpu.device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const data = new Float32Array(read.getMappedRange());
+    expect(Array.from(data.slice(0, 4))).toEqual([0.5, 0.25, 0.125, 1]);
+    expect(Array.from(data.slice(4, 8))).toEqual([0, 0, 0, 0]);
+    expect(Array.from(data.slice(8, 12))).toEqual([0, 0, 0, 0]);
+    expect(Array.from(data.slice(12, 16))).toEqual([1, 1, 1, 1]);
+    expect(Array.from(data.slice(16, 20))).toEqual([1, 1, 1, 1]);
+    expect(Array.from(data.slice(20, 24))).toEqual([1, 1, 1, 1]);
+    expect(Array.from(data.slice(24, 32))).toEqual(Array(8).fill(0));
+  } finally {
+    read.unmap();
+    read.destroy();
+    output.destroy();
+    gpu.dispose();
+  }
+});

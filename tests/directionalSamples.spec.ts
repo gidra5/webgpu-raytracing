@@ -7,7 +7,10 @@ import {
   sparseHistoryLayout,
   sparseRecordFields,
   sparseSampleCodec,
+  directionalHessianPairs,
+  directionalHessianField,
 } from '../src/sparseHistory';
+import { readRadianceDerivatives } from '../src/multiview/inspection';
 import {
   cacheRecordWords,
   defaultSettings,
@@ -27,7 +30,7 @@ it('switches the record layout and disables GI propagation while retaining all o
       });
       expect(s.gi.enabled).toBe(false);
       expect(usesLegacyGI(s)).toBe(false);
-      expect(cacheRecordWords(s)).toBe(17 + (j ? 12 : 0) + (h ? 48 : 0));
+      expect(cacheRecordWords(s)).toBe(17 + (j ? 12 : 0) + (h ? 30 : 0));
       const f = sparseRecordFields(cacheRecordWords(s));
       expect(f.directional).toBe(true);
       expect(f.dimensions).toBe(4);
@@ -36,7 +39,7 @@ it('switches the record layout and disables GI propagation while retaining all o
     }
 });
 
-it.each([17, 18, 29, 30, 65, 66, 77, 78])(
+it.each([17, 18, 29, 30, 47, 48, 59, 60, 23, 24, 35, 36, 53, 54, 65, 66])(
   'round trips all directed record words without merging directions (%i)',
   async (words) => {
     const gpu = await createGPU(
@@ -90,8 +93,71 @@ it.each([17, 18, 29, 30, 65, 66, 77, 78])(
   }
 );
 
+it('packs the symmetric Hessian without changing the Taylor quadratic and exposes the full tensor to inspection', async () => {
+  const words = 65,
+    fields = sparseRecordFields(words),
+    layout = sparseHistoryLayout(
+      [{ width: 1, height: 1, layers: 1 }],
+      1,
+      words,
+      true
+    );
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const output = gpu.createStorageBuffer(
+    (words + 3) * 4,
+    'Symmetric Hessian',
+    GPUBufferUsage.COPY_SRC
+  );
+  const read = gpu.device.createBuffer({
+    size: output.size,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  const value = (i: number, j: number) => [i * 4 + j + 1, 2 * i - j, i + 3 * j];
+  try {
+    const pipeline = gpu.computePipeline({
+      shader: (x) => `
+      ${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, false, layout)}
+      ${sparseSampleCodec('codec', words)}
+      ${x.bindVarBuffer('storage', 'output:array<u32>', output)}
+      @compute @workgroup_size(1)fn main(){var s:HistorySample;
+        ${directionalHessianPairs.map(([i, j]) => `s.${directionalHessianField(i, j)}=vec3f(${value(i, j).join(',')});`).join('')}
+        let raw=codecEncode(s);let packed=codecDecode(raw);let delta=vec4f(.25,-.5,.75,1.);
+        var expected=vec3f(0);var actual=vec3f(0);
+        ${directionalHessianPairs.map(([i, j]) => `expected+=.5*s.${directionalHessianField(i, j)}*delta[${i}]*delta[${j}];actual+=.5*packed.${directionalHessianField(i, j)}*delta[${i}]*delta[${j}];`).join('')}
+        for(var k=0u;k<${words}u;k++){output[k]=raw[k];}
+        let difference=bitcast<vec3u>(actual-expected);for(var k=0u;k<3u;k++){output[${words}u+k]=difference[k];}
+      }`,
+    });
+    const encoder = gpu.device.createCommandEncoder();
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(pipeline.pipeline);
+      pipeline.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
+      pass.dispatchWorkgroups(1);
+    });
+    encoder.copyBufferToBuffer(output, read);
+    gpu.device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const data = new Float32Array(read.getMappedRange());
+    expect(Array.from(data.slice(words))).toEqual([0, 0, 0]);
+    const decoded = readRadianceDerivatives(data, 0, fields);
+    for (const [i, j] of directionalHessianPairs)
+      expect(decoded.radianceHessian4D![i][j]).toEqual(
+        value(i, j).map((v, c) => (v + value(j, i)[c]) * 0.5)
+      );
+    expect(decoded.radianceHessian!.vu).toEqual(decoded.radianceHessian!.uv);
+    expect(decoded.radianceHessian!.vv).toEqual(
+      decoded.radianceHessian4D![1][1]
+    );
+  } finally {
+    if (read.mapState === 'mapped') read.unmap();
+    read.destroy();
+    output.destroy();
+    gpu.dispose();
+  }
+});
+
 it('fits full four-dimensional quadratics, angular terms and all mixed derivatives', async () => {
-  const source = radianceGradientShader(77, true, true);
+  const source = radianceGradientShader(59, true, true);
   let math = source.slice(source.indexOf('struct DirectionalFit{'));
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
   const output = gpu.createStorageBuffer(

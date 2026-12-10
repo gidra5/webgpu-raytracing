@@ -262,6 +262,7 @@ export function sampleHistoryTypes(
     ${transport ? 'transport: TransportState,' : ''}
     ${gi ? 'gi:GIState,' : ''}
     ${gi && sparse ? 'giError:f32,' : ''}
+    ${sparse && sparseRecordFields(sparse.recordWords).physical ? 'directionOutgoing:vec3f,directionTransport:vec3f,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).directional ? 'direction:vec3f,directionPDF:f32,directionDirect:vec3f,directionUpdates:u32,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).gradients ? 'radianceGradientU:vec3f,radianceGradientV:vec3f,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).hessians ? 'radianceHessianUU:vec3f,radianceHessianUV:vec3f,radianceHessianVU:vec3f,radianceHessianVV:vec3f,' : ''}

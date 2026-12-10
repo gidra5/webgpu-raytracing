@@ -220,7 +220,16 @@ export function settingsForScene(
     return {
       ...structuredClone(referencePreset.settings),
       ...resources,
-      directionalSamples: false,
+      directionalSamples: true,
+      rayBudget: {
+        ...defaultSettings.rayBudget,
+        ...resources?.rayBudget,
+        enabled: true,
+      },
+      gBuffer: {
+        ...referencePreset.settings.gBuffer,
+        policy: referencePreset.settings.gBuffer.policy,
+      },
       gi: { ...gi, enabled: false, bouncesDepth: Math.max(8, gi.bouncesDepth) },
       transport: { ...referencePreset.settings.transport },
     };

@@ -358,3 +358,27 @@ Let:
 The virtual camera position is $v=M(p)$.
 https://web.archive.org/web/20250719180814/https://liliwang.net/publications/PDF/Reflection%20reprojection%20using%20temporal%20coherence.pdf
 i think we can do better. lets consider planar reflections only for now and a single bounce. we can compute reflected direction exactly. When camera moves, rotations never change directions, so these can be reprojected basically exactly. moving around is that shifts them. we can consider reprojection in multiple ways. suppose we have initial camera pos p and next frame p+delta. We can try to reproject reflection point to see where it moved and then use its pixel direction to reproject the reflected point. that way only angle basically changes. or we could keep the same pixel, meaning direction is parallel, and compute its reflected endpoint. or we could solve for a reflection point that would connect pixel and reflected point. there seem to be so many ways to reproject a reflected point, and im not sure these are all, if they are all equally useful, etc
+
+
+what we want is to store at each reflection sample (position+direction as a generic state position) where it leads us and how it related to neighborhood via jacobian and hessian over sample state position. That way we can compose multiple such maps to get deep reflection iteratively.
+Lets say we hit at point x at angle w, we get reflected into point x' at another surface. We store that along the information on how x' moves as x and w change with jacobian and hessian.
+If that point was also reflective, it will have its own set of samples with gradients. using them we can estimate where we will be reflected into without actually tracing anything. So we compose the gradients with chain rule, estimate endpoint and update current sample state with appropriate values. at each frame, if every point got its update, we effectively double reflection depth. moreover, we dont even need to store the whole chain, only endpoint and gradients. That basically estimates transport operator reflections iteratively.
+As we have gradients, we can also reproject samples through adjustments of the sample and its endpoint.
+Same applies to refraction.
+To account for their interaction, we also can store sum of their operators? we can store sum of radiances they contribute, but to compose we probably need to randomly pick what to compose next.
+
+we can even propagate radiance between indirect points lazily. Once GI path intersects reflective surface, we start propagating it until find endpoint. Once we found it, we trace back through its direction and finish the GI radiance propagation.
+Moreover, gradients allow us to explore the specular manifold. we can apply the same restir logic for them and keep an effective sample for a larger distribution.
+
+we might also store endpoint normal, so that when we extrapolate, we could decide if that point is actually visible, or its a backface, meaning we crosses discontinuity.
+
+instead of endpoint and gradients we can store effective ray segment and reflection transform.  ![[Pasted image 20261209201255.png]]
+![[Pasted image 20261209201521.png]]
+then instead of endpoint, we store last ray in the chain, and then trace from it to see where it lands actually. we can even do both.
+
+as we get more samples per point (so multiple directions), we might be able to estimate infinite bounces operator?
+
+A more useful representation of neighborhood seems to be **optical matrices**. We can convert any ray in the neighborhood based on reference plane defined by sample's direction. intersect the ray we approximate with it, then compute its directional deviation and displacement from the reference. In these coordinates we can use standard optical matrices with known properties.
+Whats useful is that we have exact nonlinear transformations for certain cases, which allows to get better results than purely jacobian based
+
+

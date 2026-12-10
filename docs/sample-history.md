@@ -191,7 +191,7 @@ retention**. Quota edits recreate resources and reset history.
 Development captures can compare per-round precomputed winners with independent
 evaluation of the same rule in each gather (`rescueOwners=independent`). Winners
 are never reused across moving frames. `rescueOwners=backward` compares the
-backward-query backend; Keep first normally uses bounded per-cell offers.
+backward-query backend; every ordinary retention policy uses bounded per-cell offers.
 
 Primary camera tracing stages each fresh observation before retention. At an AA
 edge, a jittered ray's geometric peel can differ from the center-ray raster peel.
@@ -294,31 +294,57 @@ discovery independently of storage. These strict-surface counterfactuals describ
 the earlier admission rule, not current mixed-surface owner eligibility. See the assignment-cause
 section of [profiling](profiling.md).
 
-### Count-based Keep-first migration
+### Stable point-pool growth and memory pressure
 
-Keep first now reserves observations that still fit their previous cells before
+The stable point pool includes records, reference marks, free handles and frame
+metadata in one storage binding. Its limit is the smaller of `maxBufferSize` and
+`maxStorageBufferBindingSize`, not total GPU memory. Large allocations grow by
+25%, capped at the capacity that fits that entire layout. This avoids a roughly
+1.3 GiB directional pool requesting a 2.7 GiB power-of-two replacement. Growth
+temporarily retains both buffers; the Memory tab reports current allocations.
+
+Stable-cache dispatches no longer reserve the worst-case number of path
+vertices before tracing. Cold frames reserve one primary point per scheduled
+job, capped by the device limit. Fresh admission uses bounded workgroup reservations
+and requests growth asynchronously when accepted points need it. A replacement
+reuses its exclusively owned victim handle after tracing. GI clears the victim's
+pending corrections and does not reuse points born in the current frame before
+their seed commits. If reservations run out, later admission rounds can replace
+existing points even in a partially populated group. Keep first retains its old
+points instead. A failed growth request therefore does not stop the ray budget
+or write past the pool; the cache remains bounded by its actual capacity.
+
+### Count-based migration for every retention policy
+
+Every ordinary retention policy uses indexed per-cell offers for migration.
+Keep first reserves observations that still fit their previous cells before
 placing movers. Each source selects a free overlapping primary or auxiliary cell
 using the existing geometric ranking. Available primary cells take precedence so
 ordinary movers do not consume rescue capacity needed by compressed surfaces.
 It offers its source index into that cell's
 bounded candidate slots during owner selection. Atomic insertion orders candidate
-indices deterministically; the cell then copies the selected immutable payloads.
+indices deterministically; the cell then publishes the selected point references
+(or copies immutable payloads on the nonshared path).
 Unaccepted sources retry the remaining vacancies in subsequent rounds (two rounds
 per configured layer, bounded to 4–16 when the camera/maps change). Stationary
-frames use one round. This is forward assignment followed by a cell gather, not
+shared-cache frames reuse their assignments. This is forward assignment followed by a cell gather, not
 the earlier geometry-anchor backward discovery for Keep first. It needs no
 active-cell list, prefix scan, linked list, or fallback payload to assign records.
 Candidate indices are frame-local addresses, not persistent sample identities.
-Other retention policies and the development independent-owner comparison retain
-their backward query path.
+Replace oldest and Uniform reservoir sort contested offers using their own age
+or stable random priority rules, then apply the existing own/neighbor/grace
+admission rules. They no longer rediscover selected sources through backward
+geometry queries. The development backward-only and independent-owner comparisons
+retain their backward query paths. Stationary shared-cache frames skip migration
+rounds entirely when the geometry and layout are unchanged.
 
 Both frame banks keep a count per cell. Assigned records occupy a packed prefix;
 queries read only that prefix, and capacity checks use its three group counts.
 Quota edits reset history. Candidate indices/counts are scratch, initialized at the
 start of a placement stage and consumed/cleared by each cell's gather. Auxiliary
-payloads use ordinary reads/writes because each cell has one
-writer; only shared candidate IDs, flags and counters use atomics. The 40-byte
-auxiliary record format is unchanged.
+references use ordinary reads/writes because each cell has one writer; shared
+candidate IDs, flags and counters use atomics. Migration reuses the existing
+offer scratch and point records without adding payload buffers.
 The count-bank selector is uniform data, so swapping frame banks reuses compiled
 pipelines; the warmed-frame regression checks that no compute pipeline is rebuilt.
 
@@ -525,3 +551,70 @@ New points cannot initialize one another. No additional sample payload or reside
 GPU buffer is allocated. The toggle is a uniform update: it affects subsequent
 initialization without clearing history or recompiling pipelines. It is inactive
 outside the progressive secondary-cache GI path.
+
+### Directional reflections and refractions
+
+Render → Sampling → Directional samples now enables the adaptive reprojection
+cache for metallic/roughness shading as well as diffuse shading. The reference
+scene enables this path with Replace oldest and GI propagation disabled.
+Reflection and refraction events at primary and subsequent hits publish their
+position, incoming direction and completed incident-light estimate through the
+existing cache admission passes. No persistent path queue or new GPU buffer is
+introduced. The ordinary per-cell quotas, depth intervals and finite cache
+volume still determine whether each observation can be retained.
+
+PBR directional records additionally hold the generating outgoing direction and
+sampled RGB transport factor (24 bytes). A negative PDF tags a discrete or direct-only event. For sampled reflection
+and transmission, its magnitude retains the proposal probability. Zero-weight
+continuations terminate immediately; their direct-only records carry no
+incident-light update and never supply derivative fits or reconstruction donors. Mirror and glass packets have
+zero display weight for a different outgoing direction and do not count toward
+current visible coverage. Glass keeps Fresnel reflection, total internal
+reflection, the radiance eta-squared factor, and correct origin offsets at both
+interfaces. Emitter and environment hits after a discrete event keep their full
+contribution. Glossy continuous observations instead use the current BRDF and
+the original proposal PDF. Lambertian direct lighting is view independent and reuses all compatible
+observations. Other current-view direct-light estimates are averaged
+separately from reused incoming lighting so unrelated old direct observations
+cannot dilute them. While a pixel mixes current and old view-specific direct
+observations, stochastic presentation conservatively collects its full list;
+otherwise an early stop could skip every current direct estimate. This flag
+reuses the existing count/offset metadata.
+
+Replace oldest continues camera sampling after coverage reaches the nominal
+sample target, at a lower priority than empty pixels and missing view-specific
+lighting. New observations can therefore refresh full cells for the new
+view. Primary own slots prefer currently usable observations over invisible
+secondary packets, including when both were born in the same frame. Other
+planes and overflow groups continue retaining alternate directions. A zero ray budget still launches no lighting work; a moved mirror or glass
+surface can remain empty until a compatible observation is rendered. Camera
+movement preserves the sampling clock. The compatibility PBR path remains
+available with Directional samples disabled.
+
+Jacobian and Hessian options retain four input coordinates. Reflection and
+transmission use separate hemisphere charts, avoiding the stereographic pole at
+normal-incidence transmission and preventing cross-hemisphere derivative fits.
+Optional cache fill chooses a current-view event before reconstructing its
+incident lighting; generated points retain update count zero until traced.
+
+Directional Hessians store the ten unique RGB coefficients of their symmetric
+4×4 tensor, rather than sixteen triples. Decoding exposes the full tensor;
+encoding averages transposed coefficients, preserving the Taylor quadratic even
+for nonsymmetric inputs. The PBR record with Jacobian and Hessian is 65 words
+(260 bytes), down from 83 words (332 bytes), with no half-float quantization.
+Fitting is dispatched and its kernel prepared only while GI propagation, cache
+fill or presentation Taylor fill consumes derivatives. The storage toggles keep
+their layout independently, so enabling a consumer preserves retained points;
+the existing staggered fit refreshes their coefficients.
+
+Point-allocation pressure is read once per fresh source search/admission
+iteration, not repeatedly inside each candidate test. On device loss the canvas
+device is no longer considered current and the renderer stops submitting frames;
+failed outstanding mappings cannot turn into new allocation work.
+
+Owner selection uses a free exact-footprint primary slot before searching rescue
+planes for every retention policy. The remaining search ranks vacant groups
+ahead of replacement candidates, then applies the geometric score. Replace
+oldest therefore cannot continually overwrite a coarse auxiliary cell while
+leaving representable primary pixels empty. This prevents logarithmic-depth
+bands on grazing surfaces without changing the ray budget, footprints or quotas.

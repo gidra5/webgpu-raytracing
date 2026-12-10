@@ -1,3 +1,4 @@
+import { replaceShaderFunction } from './directionalDerivatives';
 /** A hemisphere stereographic chart has two coordinates and no azimuth seam.
  * The basis follows the oriented geometric triangle, independently of camera. */
 export function cacheExactShader(directional: boolean) {
@@ -19,7 +20,10 @@ export const directionalSamplesWGSL = /*wgsl*/ `
   fn directionalCoordinates(sample:HistorySample)->vec2f{
     let n=directionalNormal(sample);let axis=select(vec3f(0,1,0),vec3f(1,0,0),abs(n.y)>.99);
     let t=normalize(cross(axis,n));let b=cross(n,t);
-    return vec2f(dot(sample.direction,t),dot(sample.direction,b))/max(1e-6,1.+dot(n,sample.direction));
+    return vec2f(dot(sample.direction,t),dot(sample.direction,b))/max(1e-6,1.+abs(dot(n,sample.direction)));
+  }
+  fn directionalCompatible(a:HistorySample,b:HistorySample)->bool{
+    let n=directionalNormal(a);return (dot(n,a.direction)<0.)==(dot(n,b.direction)<0.);
   }
   fn directionalSurface(sample:HistorySample)->Surface{
     let face=faces[sample.faceIdx];let local=(models[sample.objectIdx].inverseWorld*vec4f(sample.position,1)).xyz-face.p0;
@@ -38,3 +42,63 @@ export const directionalSamplesWGSL = /*wgsl*/ `
     return sample.directionDirect+brdf(surface,outgoing,sample.direction)*sample.contribution*(cosine/sample.directionPDF);
   }
 `;
+
+/** A negative proposal PDF marks a discrete mirror/transmission event. Its
+ * cached transport packet is usable only for the outgoing direction sampled.
+ * Continuous proposals retain their original PDF when reweighted for a new view. */
+export function directionalSamplesShader(physical: boolean) {
+  if (!physical) return directionalSamplesWGSL;
+  let source = directionalSamplesWGSL
+    .replace(
+      'surfaceAt(hit,Ray(sample.position+normal,-normal))',
+      'surfaceAt(hit,eyeRay)'
+    )
+    .replace('surface.metallic=-1.;', '');
+  source = replaceShaderFunction(
+    source,
+    'directionalPresented',
+    `fn directionalObservation(sample:HistorySample)->DirectionalObservation{
+    if !directionalEligible(sample){return DirectionalObservation(vec3f(0),vec3f(0),false);}
+    let surface=directionalSurface(sample);let outgoing=normalize(viewMatrix[3].xyz-sample.position);
+    if sample.directionPDF<0.{return DirectionalObservation(surface.emission+sample.directionTransport*sample.contribution,sample.directionDirect-surface.emission,true);}
+    // NEE at glossy points is view dependent too. Preserve exact emission;
+    // use the stored direct observation only for its original outgoing ray.
+    let value=surface.emission+brdf(surface,outgoing,sample.direction)*sample.contribution*max(0.,dot(surface.normal,sample.direction))/sample.directionPDF;
+    return DirectionalObservation(value,sample.directionDirect-surface.emission,surface.metallic<0.||directionalSameView(sample));
+  }`
+  );
+  return (
+    source +
+    `
+  struct DirectionalObservation{value:vec3f,direct:vec3f,hasDirect:bool}
+  fn directionalPresented(sample:HistorySample)->vec3f{let value=directionalObservation(sample);return value.value+select(vec3f(0),value.direct,value.hasDirect);}
+  fn directionalSameView(sample:HistorySample)->bool{
+    let delta=normalize(viewMatrix[3].xyz-sample.position)-sample.directionOutgoing;
+    return dot(delta,delta)<=1e-12;
+  }
+  fn directionalHasCurrentDirect(sample:HistorySample)->bool{
+    return materials[faces[sample.faceIdx].materialIdx].metallic<0.||directionalSameView(sample);
+  }
+  fn directionalEligible(sample:HistorySample)->bool{
+    let m=materials[faces[sample.faceIdx].materialIdx];
+    if sample.directionPDF>0.{
+      // Earlier direct-only fallback packets used a continuous PDF. Such a
+      // proposal cannot exist on a purely discrete material; reject it.
+      if m.metallic>=0.&&(m.transmission>=1.||(m.metallic>=1.&&m.roughness<=.001&&m.textureLayers.z<0)){return false;}
+      return true;
+    }
+    return sample.directionPDF<0.&&(m.metallic<0.||directionalSameView(sample));
+  }
+  // Used by optional Taylor cache fill: choose a current-view BSDF event,
+  // then reconstruct its incoming radiance from a compatible direction chart.
+  fn directionalInitialize(point:HistorySample)->HistorySample{
+    var sample=point;let outgoing=normalize(viewMatrix[3].xyz-point.position);
+    sample.frontFace=u32(dot(worldNormalForGeometry(Geometry(point.position,1.,point.faceIdx,point.objectIdx)),outgoing)>0.);
+    let surface=directionalSurface(sample);let next=sampleBSDF(surface,outgoing);
+    sample.direction=next.direction;sample.directionPDF=select(next.pdf,-next.pdf,next.delta);
+    sample.directionOutgoing=outgoing;sample.directionTransport=next.weight;sample.directionDirect=surface.emission;
+    return sample;
+  }
+  `
+  );
+}

@@ -112,7 +112,8 @@ export default function MemoryReport(props: {
           <h3>Allocations by size</h3>
           <p class="hint">
             Shares are of tracked GPU memory. Expand a resource for its layout.
-            Record counts show allocated capacity.
+            Record counts show allocated capacity. Growing a buffer temporarily
+            requires both its current and replacement allocations.
           </p>
           <For each={report().resources}>
             {(resource) => (

@@ -36,7 +36,7 @@ try {
       (process.env.CAPTURE_GPU_STAGES ? '&gpu-stages' : '')
   );
   await page.waitForFunction(() => window.rendererTest, undefined, {
-    timeout: 60000,
+    timeout: Number(process.env.CAPTURE_STARTUP_TIMEOUT_MS ?? 60000),
   });
   const measurements = await page.evaluate(
     async ({ scene, frames, profile, settings }) => {
@@ -44,9 +44,14 @@ try {
       const start = performance.now();
       // Existing capture controls describe pixel sampling. Opt into adaptive
       // budgets explicitly through CAPTURE_SETTINGS.rayBudget.enabled.
+      const adaptive =
+        settings.rayBudget?.enabled ?? settings.directionalSamples === true;
       settings = {
         ...settings,
-        rayBudget: { enabled: false, ...settings.rayBudget },
+        directionalSamples:
+          settings.directionalSamples ??
+          (adaptive ? state.store.directionalSamples : false),
+        rayBudget: { enabled: adaptive, ...settings.rayBudget },
       };
       state.setSettings(settings);
       if (scene !== 'reference') await load(scene, profile);

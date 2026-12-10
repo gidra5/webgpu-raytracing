@@ -2,12 +2,73 @@ import { expect, it, vi } from 'vitest';
 import { createRoot, createSignal } from 'solid-js';
 import { makeShaderDataDefinitions } from 'webgpu-utils';
 import { createGPU, type GPUContext } from '../src/gpu';
-import { createPointPool, pointPoolWGSL } from '../src/pointPool';
+import {
+  createPointPool,
+  pointPoolWGSL,
+  pointPoolGrowth,
+} from '../src/pointPool';
 import {
   createSparseHistory,
   sparseHistoryWGSL,
   sparseHistoryAddress,
 } from '../src/sparseHistory';
+
+it('grows large directional pools without a power-of-two jump past the binding limit', () => {
+  const limit = 2 ** 31,
+    current = 2 ** 22,
+    fresh = 2 ** 19;
+  const next = pointPoolGrowth(83, current, current + 1, fresh, limit);
+  expect(next.capacity).toBe(current * 1.25);
+  expect(next.bytes).toBe(
+    16 + next.capacity * 85 * 4 + 8 * (1 + next.capacity + fresh)
+  );
+  expect(next.bytes).toBeLessThan(limit);
+  const capped = pointPoolGrowth(83, next.capacity, 2 ** 24, fresh, limit);
+  expect(capped.capacity).toBe(capped.maximum);
+  expect(capped.bytes).toBeLessThanOrEqual(limit);
+  expect(limit - capped.bytes).toBeLessThan(87 * 4);
+  expect(pointPoolGrowth(83, capped.capacity, 2 ** 24, fresh, limit)).toEqual(
+    capped
+  );
+  expect(() => pointPoolGrowth(83, current, current, 2 ** 28, limit)).toThrow(
+    'frame metadata'
+  );
+});
+
+it('uses the capacity below a binding limit even when the next power of two will not fit', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const device = new Proxy(gpu.device, {
+    get(target, key) {
+      if (key === 'limits')
+        return {
+          maxBufferSize: 512 * 1024,
+          maxStorageBufferBindingSize: 512 * 1024,
+        };
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  let stop = () => {};
+  const pool = createRoot((dispose) => {
+    stop = dispose;
+    return createPointPool({ ...gpu, device }, () => 13);
+  })()!;
+  try {
+    await pool.ensure(5000, 17);
+    expect(pool.capacity).toBeGreaterThanOrEqual(5000);
+    expect(pool.capacity).toBeLessThan(8192);
+    expect(pool.buffer().size).toBeLessThanOrEqual(512 * 1024);
+    const previous = pool.buffer();
+    await pool.ensure(1000000, 17);
+    expect(pool.buffer()).toBe(previous);
+    expect(() =>
+      pointPoolGrowth(13, pool.capacity, pool.capacity, 1000000, 512 * 1024)
+    ).toThrow('previous cache is retained');
+  } finally {
+    stop();
+    gpu.dispose();
+  }
+});
 
 it.each([9, 13, 14])(
   'preserves the point-pool byte ABI with runtime storage at %i words',

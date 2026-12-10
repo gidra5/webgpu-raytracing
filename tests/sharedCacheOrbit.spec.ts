@@ -71,7 +71,11 @@ async function coveredPixels(renderer: Renderer) {
   return { pixels, observations };
 }
 
-async function orbit(primaryHome: boolean, anchorScores: boolean) {
+async function orbit(
+  primaryHome: boolean,
+  anchorScores: boolean,
+  policy = SampleRetention.KeepFirst
+) {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:32px;height:32px';
   document.body.append(canvas);
@@ -87,7 +91,7 @@ async function orbit(primaryHome: boolean, anchorScores: boolean) {
       samples: 1,
       neighborSamples: 1,
       graceSamples: 1,
-      policy: SampleRetention.KeepFirst,
+      policy,
     },
     reprojection: {
       layerResolutionScale: 1,
@@ -110,6 +114,7 @@ async function orbit(primaryHome: boolean, anchorScores: boolean) {
     device = renderer.debugGPU!.device,
     sources = new WeakMap<GPUShaderModule, string>(),
     overrides = new Set<string>(),
+    compiled = new Set<string>(),
     errors: string[] = [];
   device.addEventListener('uncapturederror', (event) =>
     errors.push(event.error.message)
@@ -126,6 +131,7 @@ async function orbit(primaryHome: boolean, anchorScores: boolean) {
     });
   const configure = (descriptor: GPUComputePipelineDescriptor) => {
     const entry = descriptor.compute.entryPoint ?? 'main';
+    compiled.add(entry);
     if (
       (entry === 'rescueSelectOwners' || entry === 'rescueSelectFresh') &&
       /\boverride\s+cachePrimaryHome\b/.test(
@@ -185,6 +191,8 @@ async function orbit(primaryHome: boolean, anchorScores: boolean) {
     expect(overrides).toEqual(
       new Set(['rescueSelectOwners', 'rescueSelectFresh'])
     );
+    expect(compiled.has('rescueGatherOffers')).toBe(true);
+    expect(compiled.has('rescueGatherCells')).toBe(false);
     const recordWords = cacheRecordWords(state.store),
       initial = await inventory(renderer, recordWords),
       initialCoverage = await coveredPixels(renderer);
@@ -302,3 +310,32 @@ it('preserves shared GI point identity and estimates through a frozen orbit with
     history.replaceState(null, '', originalURL);
   }
 }, 300000);
+
+it.each([SampleRetention.ReplaceOldest, SampleRetention.UniformReservoir])(
+  'uses indexed offers and preserves shared GI points through a frozen orbit (policy %s)',
+  async (policy) => {
+    const original = location.href,
+      url = new URL(original);
+    for (const key of [
+      'rescueOwners',
+      'rescuePresentation',
+      'rescueDiagnostics',
+      'rescueRetentionDiagnostics',
+    ])
+      url.searchParams.delete(key);
+    history.replaceState(null, '', url);
+    try {
+      const result = await orbit(true, false, policy);
+      console.log('Shared-cache policy orbit', {
+        ...result,
+        keys: undefined,
+        policy,
+      });
+      expect(result.retained).toBeGreaterThan(0);
+      expect(result.returnedCoverage).toBeGreaterThan(0);
+    } finally {
+      history.replaceState(null, '', original);
+    }
+  },
+  180000
+);

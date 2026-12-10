@@ -312,12 +312,14 @@ export function gatherSparseSamples(
 }
 
 export function sparseRecordFields(words: number) {
-  if ([17, 18, 29, 30, 65, 66, 77, 78].includes(words)) {
-    const priority = [18, 30, 66, 78].includes(words),
-      gradients = [29, 30, 77, 78].includes(words),
-      hessians = words >= 65;
+  const physical = [23, 24, 35, 36, 53, 54, 65, 66].includes(words);
+  if (physical || [17, 18, 29, 30, 47, 48, 59, 60].includes(words)) {
+    const size = words - (physical ? 6 : 0);
+    const priority = [18, 30, 48, 60].includes(size),
+      gradients = [29, 30, 59, 60].includes(size),
+      hessians = size >= 47;
     const direction = 9 + Number(priority),
-      base = direction + 8;
+      base = direction + (physical ? 14 : 8);
     return {
       gi: false,
       priority,
@@ -330,6 +332,7 @@ export function sparseRecordFields(words: number) {
       hessian: base + (gradients ? 12 : 0),
       derivatives: gradients || hessians,
       directional: true,
+      physical,
       direction,
       dimensions: 4,
     };
@@ -354,6 +357,7 @@ export function sparseRecordFields(words: number) {
     hessian: base + (gradients ? 6 : 0),
     derivatives: gradients || hessians,
     directional: false,
+    physical: false,
     direction: 0,
     dimensions: 2,
   };
@@ -382,6 +386,15 @@ export const sparseSampleCodec = (prefix: string, words = 10) => {
 export const directionalHessianPairs = Array.from({ length: 4 }, (_, i) =>
   Array.from({ length: 4 }, (_, j) => [i, j])
 ).flat();
+/** The Taylor quadratic depends only on the symmetric part of the Hessian. */
+export const directionalHessianStoragePairs = directionalHessianPairs.filter(
+  ([i, j]) => i <= j
+);
+export const directionalHessianOffset = (i: number, j: number) =>
+  3 *
+  directionalHessianStoragePairs.findIndex(
+    ([a, b]) => a === Math.min(i, j) && b === Math.max(i, j)
+  );
 export const directionalGradientField = (i: number) =>
   [
     'radianceGradientU',
@@ -397,6 +410,12 @@ function directionalSampleCodec(prefix: string, words: number) {
   const f = sparseRecordFields(words),
     d = f.direction;
   const vectors = [
+    ...(f.physical
+      ? [
+          { name: 'directionOutgoing', at: d + 8 },
+          { name: 'directionTransport', at: d + 11 },
+        ]
+      : []),
     ...(f.gradients
       ? Array.from({ length: 4 }, (_, i) => ({
           name: directionalGradientField(i),
@@ -404,9 +423,10 @@ function directionalSampleCodec(prefix: string, words: number) {
         }))
       : []),
     ...(f.hessians
-      ? directionalHessianPairs.map(([i, j], k) => ({
+      ? directionalHessianStoragePairs.map(([i, j], k) => ({
           name: directionalHessianField(i, j),
           at: f.hessian + k * 3,
+          mirror: i === j ? undefined : directionalHessianField(j, i),
         }))
       : []),
   ];
@@ -430,13 +450,16 @@ function directionalSampleCodec(prefix: string, words: number) {
     'bitcast<u32>(s.directionDirect.z)',
     's.directionUpdates',
     ...vectors.flatMap((v) =>
-      ['x', 'y', 'z'].map((c) => `bitcast<u32>(s.${v.name}.${c})`)
+      ['x', 'y', 'z'].map(
+        (c) =>
+          `bitcast<u32>(${'mirror' in v && v.mirror ? `s.${v.name}.${c}*.5+s.${v.mirror}.${c}*.5` : `s.${v.name}.${c}`})`
+      )
     ),
   ];
   return `fn ${prefix}Decode(w:array<u32,${words}>)->HistorySample{
     var s:HistorySample;s.position=bitcast<vec3f>(vec3u(w[0],w[1],w[2]));s.faceIdx=w[3];s.contribution=bitcast<vec3f>(vec3u(w[4],w[5],w[6]));s.objectIdx=select(w[7]&0x7fffffffu,0xffffffffu,w[7]==0xffffffffu);s.frontFace=select(w[7]>>31u,0u,w[7]==0xffffffffu);s.birth=w[8];s.weight=1.;s.priority=${f.priority ? 'w[9]' : '0u'};
     s.direction=bitcast<vec3f>(vec3u(w[${d}],w[${d + 1}],w[${d + 2}]));s.directionPDF=bitcast<f32>(w[${d + 3}]);s.directionDirect=bitcast<vec3f>(vec3u(w[${d + 4}],w[${d + 5}],w[${d + 6}]));s.directionUpdates=w[${d + 7}];
-    ${vectors.map((v) => `s.${v.name}=bitcast<vec3f>(vec3u(w[${v.at}],w[${v.at + 1}],w[${v.at + 2}]));`).join('')}return s;}
+    ${vectors.map((v) => `s.${v.name}=bitcast<vec3f>(vec3u(w[${v.at}],w[${v.at + 1}],w[${v.at + 2}]));${'mirror' in v && v.mirror ? `s.${v.mirror}=s.${v.name};` : ''}`).join('')}return s;}
     fn ${prefix}Encode(s:HistorySample)->array<u32,${words}>{let p=bitcast<vec3u>(s.position);let c=bitcast<vec3u>(s.contribution);return array<u32,${words}>(${values.join(',')});}`;
 }
 

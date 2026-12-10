@@ -63,6 +63,8 @@ import {
   usesTransportHistory,
   usesLegacyGI,
   usesDirectionalSamples,
+  usesDirectionalPBR,
+  supportsCacheShading,
   rayLightingDepth,
   cacheRecordWords,
   viewportSampleCapacity,
@@ -1564,7 +1566,8 @@ function createFramePipeline(
     const r = secondaryCache.rayLayout()!;
     const vertices = rayObservationLayout(
       rayLightingDepth(store),
-      usesLegacyGI(store)
+      usesLegacyGI(store),
+      usesDirectionalPBR(store)
     ).vertices;
     const bound = arenas.map((_, i) =>
       Math.max(
@@ -1574,9 +1577,13 @@ function createFramePipeline(
     );
     const growth = Math.min(r.capacity, rayAllowance()) * vertices;
     if (pointPool()) {
+      // Admission requests actual point growth asynchronously. A dispatch's
+      // worst-case vertex count is not a reservation of retained points.
       const required = Math.max(
         allocationRequest[0],
-        changed && runtime.counter === 0 ? growth : 1
+        changed && runtime.counter === 0
+          ? Math.min(runtime.view[0] * runtime.view[1], rayAllowance())
+          : 1
       );
       if (
         !poolFailedAt ||
@@ -1657,29 +1664,26 @@ function createFramePipeline(
     const r = secondaryCache.rayLayout()!;
     const vertices = rayObservationLayout(
       rayLightingDepth(store),
-      usesLegacyGI(store)
+      usesLegacyGI(store),
+      usesDirectionalPBR(store)
     ).vertices;
     const options = visibilityOptions(store, true);
     return `${computeShader(x, false, true)}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
-      ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesLegacyGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesLegacyGI(store) && store.gi.coherentSampling, directional: usesDirectionalSamples(store) })}
+      ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesLegacyGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesLegacyGI(store) && store.gi.coherentSampling, directional: usesDirectionalSamples(store), physicalDirectional: usesDirectionalPBR(store) })}
       ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation)}
-      @compute @workgroup_size(1) fn waveCheckAllocation(){
+      ${
+        pointPool()
+          ? ''
+          : `@compute @workgroup_size(1) fn waveCheckAllocation(){
         let growth=min(${r.capacity}u,rayDispatch.remaining)*${vertices}u;
-        ${
-          pointPool()
-            ? `let used=atomicLoad(&pointPool.highWater)-atomicLoad(&pointPool.freeCount);
-        let required=used+growth;
-        let allowed=pointPool.capacity>=required;
-        rayDispatch.allocationAllowed=select(0u,1u,allowed);
-        if !allowed{atomicMax(&rayDispatch.primaryRequired,required);}`
-            : `let primaryRequired=atomicLoad(&currentHistory.allocation[14])+growth;
+        let primaryRequired=atomicLoad(&currentHistory.allocation[14])+growth;
         let auxiliaryRequired=atomicLoad(&rescueCurrent.allocation[14])+growth;
         let primaryLimit=min(primaryRequired,${sparsePrimary()!.layout.cells * sparsePrimary()!.layout.capacity}u);
         let auxiliaryLimit=min(auxiliaryRequired,${secondaryCache.allocationArena()!.layout.cells * secondaryCache.allocationArena()!.layout.capacity}u);
         let allowed=atomicLoad(&currentHistory.allocation[15])>=primaryLimit&&atomicLoad(&rescueCurrent.allocation[15])>=auxiliaryLimit;
         rayDispatch.allocationAllowed=select(0u,1u,allowed);
-        if !allowed{atomicMax(&rayDispatch.primaryRequired,primaryRequired);atomicMax(&rayDispatch.auxiliaryRequired,auxiliaryRequired);}`
-        }
+        if !allowed{atomicMax(&rayDispatch.primaryRequired,primaryRequired);atomicMax(&rayDispatch.auxiliaryRequired,auxiliaryRequired);}
+      }`
       }`;
   };
   const prepareRays = async (check = () => {}, signal?: AbortSignal) => {
@@ -1698,7 +1702,8 @@ function createFramePipeline(
     const pixels = runtime.view[0] * runtime.view[1];
     const layout = rayObservationLayout(
       rayLightingDepth(store),
-      usesLegacyGI(store)
+      usesLegacyGI(store),
+      usesDirectionalPBR(store)
     );
     const key = JSON.stringify([
       pixels,
@@ -1759,7 +1764,7 @@ function createFramePipeline(
         payloadType: 'WaveObservation',
         maximumSteps,
         direct,
-        allocationGuard: true,
+        allocationGuard: !pointPool(),
         shader: rayProgram,
       });
       if (previous) {
@@ -2560,7 +2565,7 @@ function createFramePipeline(
     const view = viewMatrix();
     const motion = !mat4.exactEquals(view, prevView());
     const canReproject =
-      store.reprojection.enabled && store.shadingModel === ShadingModel.Diffuse;
+      store.reprojection.enabled && supportsCacheShading(store);
     if (motion && !canReproject && runtime.counter > 0) state.resetCounter();
     const visibilityFrame: RotationVisibilityFrame = {
       view: new Float32Array(view),
@@ -3780,6 +3785,8 @@ export async function createRenderer(
   void gpu.device.lost.then((info) => {
     if (!stopped) {
       const message = 'GPU device lost (' + info.reason + '): ' + info.message;
+      stopped = true;
+      generation++;
       state.setRuntime('error', message);
       console.error(message);
     }

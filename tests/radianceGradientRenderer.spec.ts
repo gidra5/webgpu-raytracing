@@ -100,7 +100,10 @@ it.each([
       }
       expect(live.length).toBeGreaterThan(80);
       gpu.device.queue.writeBuffer(pool, 0, data);
-      state.setSettings({ rayBudget: { perPixel: 0 } });
+      state.setSettings({
+        rayBudget: { perPixel: 0 },
+        reconstructionOptions: { uvGradientFill: true },
+      });
       await renderer.renderFrame(8);
       const fitted = new Float32Array(await renderer.readBuffer(pool.label));
       let established = 0;

@@ -549,12 +549,18 @@ export function usesLegacyGI(settings: RendererSettings) {
     !usesTransportHistory(settings)
   );
 }
+/** PBR uses the reprojection cache only with direction-resolved records. */
+export const supportsCacheShading = (s: RendererSettings) =>
+  s.shadingModel === ShadingModel.Diffuse || s.directionalSamples;
+export const usesDirectionalPBR = (s: RendererSettings) =>
+  usesDirectionalSamples(s) &&
+  s.shadingModel === ShadingModel.MetallicRoughness;
 /** Ordinary viewport history separates inherited capacity from fresh N.
  * Sparse caches use three quotas, including GI; legacy GI keeps its workset.
  */
 export function viewportSampleCapacity(settings: RendererSettings) {
   return settings.reprojection.enabled &&
-    settings.shadingModel === ShadingModel.Diffuse &&
+    supportsCacheShading(settings) &&
     !usesTransportHistory(settings)
     ? (settings.reprojection.secondaryPlanes || usesSixViewRescue(settings)) &&
       settings.camera.projectionType === ProjectionType.Perspective &&
@@ -579,7 +585,7 @@ export function usesSixViewRescue(s: RendererSettings) {
 }
 export function supportsSixViewRescue(s: RendererSettings) {
   return (
-    s.shadingModel === ShadingModel.Diffuse &&
+    supportsCacheShading(s) &&
     s.camera.projectionType === ProjectionType.Perspective &&
     s.camera.circleOfConfusion === 0 &&
     !usesTransportHistory(s)
@@ -597,7 +603,7 @@ export function usesAdaptiveCache(s: RendererSettings) {
     s.rayBudget.enabled &&
     s.reprojection.enabled &&
     (s.reprojection.secondaryPlanes || s.reprojection.secondaryViews) &&
-    s.shadingModel === ShadingModel.Diffuse &&
+    supportsCacheShading(s) &&
     !usesTransportHistory(s) &&
     s.camera.circleOfConfusion === 0 &&
     s.camera.projectionType === ProjectionType.Perspective &&
@@ -610,6 +616,11 @@ export const usesRadianceHessian = (s: RendererSettings) =>
   usesAdaptiveCache(s) && s.reconstructionOptions.storeHessian;
 export const usesRadianceGradients = (s: RendererSettings) =>
   usesRadianceJacobian(s) || usesRadianceHessian(s);
+export const usesRadianceDerivativeFit = (s: RendererSettings) =>
+  usesRadianceGradients(s) &&
+  (usesLegacyGI(s) ||
+    s.reconstructionOptions.cacheFill ||
+    s.reconstructionOptions.uvGradientFill);
 export const usesDirectionalSamples = (s: RendererSettings) =>
   s.directionalSamples && usesAdaptiveCache(s);
 export const rayLightingDepth = (s: RendererSettings) =>
@@ -621,9 +632,9 @@ export function cacheRecordWords(s: RendererSettings) {
     9 +
     Number(s.gBuffer.policy === SampleRetention.UniformReservoir) +
     (usesLegacyGI(s) ? 4 : 0) +
-    (usesDirectionalSamples(s) ? 8 : 0) +
+    (usesDirectionalSamples(s) ? (usesDirectionalPBR(s) ? 14 : 8) : 0) +
     (usesRadianceJacobian(s) ? (usesDirectionalSamples(s) ? 12 : 6) : 0) +
-    (usesRadianceHessian(s) ? (usesDirectionalSamples(s) ? 48 : 12) : 0)
+    (usesRadianceHessian(s) ? (usesDirectionalSamples(s) ? 30 : 12) : 0)
   );
 }
 /** Accept old capture JSON at the boundary; application state only uses nested settings. */
@@ -898,9 +909,11 @@ export function normalizeSettings(
     throw new Error('Invalid directional samples toggle');
   if (next.directionalSamples) {
     next.gi.enabled = false;
+    if (!current.directionalSamples && patch.gBuffer?.policy === undefined)
+      next.gBuffer.policy = SampleRetention.ReplaceOldest;
     if (!usesAdaptiveCache(next))
       throw new Error(
-        'Directional samples require adaptive ray scheduling and the diffuse reprojection cache.'
+        'Directional samples require adaptive ray scheduling and the directional reprojection cache.'
       );
   }
   if (usesSampleField(next)) {
@@ -1162,10 +1175,7 @@ export function createAppState() {
       });
     };
     const cameraMoved = () => {
-      if (
-        !store.reprojection.enabled ||
-        store.shadingModel !== ShadingModel.Diffuse
-      )
+      if (!store.reprojection.enabled || !supportsCacheShading(store))
         resetCounter();
     };
     const setTime = (time: number) => {

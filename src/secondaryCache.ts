@@ -16,8 +16,10 @@ import type { GPUContext, PipelineBuilder } from './gpu';
 import {
   ProjectionType,
   SampleRetention,
-  ShadingModel,
+  supportsCacheShading,
   usesLegacyGI,
+  rayLightingDepth,
+  usesRadianceDerivativeFit,
   cacheRecordWords,
   usesTransportHistory,
   viewportSampleCapacity,
@@ -56,7 +58,7 @@ export function secondaryCacheActive(s: AppState['store']) {
   return (
     (s.reprojection.secondaryPlanes || usesSixViewRescue(s)) &&
     s.reprojection.enabled &&
-    s.shadingModel === ShadingModel.Diffuse &&
+    supportsCacheShading(s) &&
     !usesTransportHistory(s) &&
     s.camera.projectionType === ProjectionType.Perspective &&
     s.camera.circleOfConfusion === 0
@@ -340,7 +342,7 @@ export function createSecondaryCache(
       : width * height * layers * state.store.gi.samplesPerBounce;
     const queueSlots = scheduled
       ? primaryFresh *
-        (state.store.gi.bouncesDepth + Number(usesLegacyGI(state.store)) - 1)
+        (rayLightingDepth(state.store) + Number(usesLegacyGI(state.store)) - 1)
       : usesLegacyGI(state.store)
         ? primaryFresh * Math.max(1, state.store.gi.bouncesDepth)
         : 0;
@@ -1174,10 +1176,7 @@ export function createSecondaryCache(
       );
       dispatch('rescueAllocateCells', encoder, Math.ceil(r.countCells / 64));
       dispatch('rescueCopyStatic', encoder, Math.ceil(r.countCells / 64));
-      const offers =
-        state.store.gBuffer.policy === SampleRetention.KeepFirst &&
-        !r.independentOwners &&
-        !r.backwardOnly;
+      const offers = !r.independentOwners && !r.backwardOnly;
       // Copying unchanged cells above already preserves every retained point.
       // Retry ownership only after camera, geometry, or cache layout changes.
       const compactMigration =
@@ -1227,10 +1226,7 @@ export function createSecondaryCache(
           Math.ceil(r.countCells / 64)
         );
       }
-      if (
-        sparseRecordFields(r.recordWords).derivatives &&
-        state.runtime.counter > 1
-      )
+      if (usesRadianceDerivativeFit(state.store) && state.runtime.counter > 1)
         dispatch(
           'cacheFitRadianceGradients',
           encoder,
@@ -1258,12 +1254,9 @@ export function createSecondaryCache(
     entryPoints() {
       const r = resources();
       if (!r) return [];
-      const offers =
-        state.store.gBuffer.policy === SampleRetention.KeepFirst &&
-        !r.independentOwners &&
-        !r.backwardOnly;
+      const offers = !r.independentOwners && !r.backwardOnly;
       return [
-        ...(sparseRecordFields(r.recordWords).derivatives
+        ...(usesRadianceDerivativeFit(state.store)
           ? ['cacheFitRadianceGradients']
           : []),
         ...(raySchedulerActive(state.store) &&

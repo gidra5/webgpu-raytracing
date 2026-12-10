@@ -2,6 +2,7 @@ import {
   ProjectionType,
   SampleRetention,
   usesLegacyGI,
+  usesDirectionalPBR,
   viewportSampleCapacity,
   type RendererSettings,
 } from '../store';
@@ -18,6 +19,7 @@ export default (
   ${sampleRetentionWGSL(viewportSampleCapacity(settings), settings.gBuffer.policy, settings.gBuffer.samples)}
 
   fn visibleSampleLayer(s: HistorySample, oldLayer: u32) -> u32 {
+    ${usesDirectionalPBR(settings) ? 'if s.objectIdx!=MISS_OBJECT&&!directionalEligible(s){return 0xffffffffu;}' : ''}
     ${
       secondary
         ? `// Only current-frame primary misses participate in AA; none are retained.
