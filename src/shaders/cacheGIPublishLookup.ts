@@ -41,15 +41,15 @@ export function cacheGIPublishLookup(
           if !exactPlane&&!priorCell{continue;}let range=cacheCurrentCellPoints(cell);
           for(var k=0u;k<count;k++){
             let handle=cacheCurrentCellPoint(range,k);if handle==0u{continue;}let physical=handle-1u;let base=physical*${words}u;
-            let identity=pointPool.values[base+7u];if identity!=packedIdentity||pointPool.values[base+3u]!=point.faceIdx{continue;}
-            let position=bitcast<vec3f>(vec3u(pointPool.values[base],pointPool.values[base+1u],pointPool.values[base+2u]));
+            let identity=pointPoolLoad(base+7u);if identity!=packedIdentity||pointPoolLoad(base+3u)!=point.faceIdx{continue;}
+            let position=bitcast<vec3f>(vec3u(pointPoolLoad(base),pointPoolLoad(base+1u),pointPoolLoad(base+2u)));
             // Exact matching intentionally has no maturity/reference-mark test.
             if exactPlane&&all(position==point.position){result.slot=physical|0x80000000u;return result;}
-            if !priorCell||identity==MISS_OBJECT||!pointPoolReferenced(physical)||(pointPool.values[pointPool.capacity*${words}u+physical]&2u)!=0u{continue;}
+            if !priorCell||identity==MISS_OBJECT||!pointPoolReferenced(physical)||(pointPoolLoad(pointPool.capacity*${words}u+physical)&2u)!=0u{continue;}
             let delta=position-point.position;let metric=dot(delta,delta);if !(metric<=best){continue;}
-            let birth=pointPool.values[base+8u];let updated=pointPool.values[base+${fields.state + 1}u];
-            if birth==0u||birth>frame.counter||updated==0u||pointPool.values[base+${fields.state}u]<4u{continue;}
-            let radiance=bitcast<vec3f>(vec3u(pointPool.values[base+4u],pointPool.values[base+5u],pointPool.values[base+6u]));
+            let birth=pointPoolLoad(base+8u);let updated=pointPoolLoad(base+${fields.state + 1}u);
+            if birth==0u||birth>frame.counter||updated==0u||pointPoolLoad(base+${fields.state}u)<4u{continue;}
+            let radiance=bitcast<vec3f>(vec3u(pointPoolLoad(base+4u),pointPoolLoad(base+5u),pointPoolLoad(base+6u)));
             if !all(abs(radiance)<vec3f(3.402823e38)){continue;}
             ${bound ? 'cacheReconstructionSupportAdd(&support,radiance);' : ''}
             best=metric;result.prior=radiance;result.priorFound=true;${fields.derivatives ? 'priorSlot=physical|0x80000000u;priorPosition=position;' : ''}

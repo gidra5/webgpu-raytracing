@@ -299,22 +299,36 @@ section of [profiling](profiling.md).
 ### Stable point-pool growth and memory pressure
 
 The stable point pool includes records, reference marks, free handles and frame
-metadata in one storage binding. Its limit is the smaller of `maxBufferSize` and
-`maxStorageBufferBindingSize`, not total GPU memory. Large allocations grow by
-25%, capped at the capacity that fits that entire layout. This avoids a roughly
-1.3 GiB directional pool requesting a 2.7 GiB power-of-two replacement. Growth
-temporarily retains both buffers; the Memory tab reports current allocations.
+metadata in one logical address space. Small pools use one storage binding.
+When that reaches the smaller of `maxBufferSize` and
+`maxStorageBufferBindingSize`, a second page can be allocated on demand. On the
+2 GiB-per-binding device this raises the logical ceiling to approximately 4 GiB.
+Point handles and record layout do not change. Shader word access routes to the
+appropriate page, including records or metadata spanning the boundary. Paging
+needs one additional storage binding; the prepared pipelines' binding budget is
+checked before promotion. Allocation failure retains the existing cache. WebGPU
+does not expose free VRAM, so the logical ceiling is not a residency guarantee.
+
+Large allocations grow by 25%. Once paged, growth retains the first page, copies
+only a replaced second page, and relocates marks/free handles through a small
+temporary buffer. Frame destinations/owners are rebuilt. It does not duplicate
+the entire multi-page pool. The Memory tab counts each physical page and reports
+its current layout; explicit readback and sparse inspection address both pages.
 
 Pool-capacity growth reuses shared cell admission/presentation scratch and both
 count banks. Point metadata lives in the pool, so only its runtime header and
 buffer bindings change; capacity alone does not reset cache assignments or
 recreate the unchanged scratch allocation. Replacements of at least 64 MiB drain
 prior GPU readers before allocation, complete the copy, and destroy the old pool
-before publishing the new bindings. The copy still needs both pool buffers, but
+before publishing the new bindings. A single-page replacement still needs both buffers, but
 dependent allocations no longer overlap an unfinished copy and previous frames.
 The 2560×1440 reference-default stress check passed 240 stationary frames through
-growth to the device's 2 GiB pool binding limit without validation errors or device
+growth to the device's original 2 GiB pool binding limit without validation errors or device
 loss. This addresses allocation churn; the reported driver hang was not reproduced.
+Paging is tested with a forced small limit: promotion, second-page growth,
+cross-page records/inspection, reference/provenance marks, free-stack reclamation,
+and a failed replacement preserving old data. Whole-renderer tests exercise paged
+frame metadata with GI enabled and with directional PBR.
 
 Stable-cache dispatches no longer reserve the worst-case number of path
 vertices before tracing. Cold frames reserve one primary point per scheduled

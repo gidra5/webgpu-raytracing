@@ -7,6 +7,7 @@ import {
   stableCacheGIObservation,
 } from '../src/shaders/cacheGIStable';
 import { pointPoolWGSL } from '../src/pointPool';
+import { pointPoolAccessWGSL } from '../src/pointPoolPaging';
 import giMath from '../src/shaders/giMath';
 
 it('commits coupled corrections without counting them as independent GI observations', async () => {
@@ -64,6 +65,7 @@ it('commits coupled corrections without counting them as independent GI observat
     const pipeline = await gpu.computePipelineAsync({
       shader: (x) => `
       struct Pool{capacity:u32,pad0:u32,pad1:u32,pad2:u32,values:array<u32,${n * words}>}
+      ${pointPoolAccessWGSL()}
       struct Corrections{values:array<atomic<u32>,${n * 5}>}
       ${x.bindVarBuffer('storage', 'pointPool:Pool', pool)}
       ${x.bindVarBuffer('storage', 'cacheGI:Corrections', corrections)}

@@ -133,4 +133,9 @@ as we reproject, we adjust samples based on taylor terms. but that is an approxi
 
 whats useful is that we dont really need to keep full paths to identify their contributions. its enough to keep track of outgoing ray, throughput and light contributions and statistical weight. Because even if multiple paths contribute effectively the same light because of same out ray and light path info, the weight of that contribution depends on how many paths share the same parameters. That means we can actually keep the sample representation finite, instead of arbitrarily deep depending on the specific path.
 
-testing on different gpus to see how it scales with more cores and memory (bandwidth)
+testing on different gpus to see how it scales with more cores and memory (bandwidth). testing multigpu setups
+
+
+now lets optionally also track path sample end ray jacobian and hessian, similar to how we added them for radiance. Then use them for reprojection - as we move, directions change smoothly, we can apply taylor to compute their corresponding ray
+
+sample virtualization - to cache as much samples as we can, maybe we could virtualize them in some sense.

@@ -100,7 +100,7 @@ export function radianceGradientShader(
     ? `radianceHessianTaylor(sample.contribution,${f.gradients ? 'sample.radianceGradientU,sample.radianceGradientV' : 'vec3f(0),vec3f(0)'},sample.radianceHessianUU,sample.radianceHessianUV,sample.radianceHessianVU,sample.radianceHessianVV,radianceGradientUV(chart,queryPosition-sample.position))`
     : 'radianceGradientTaylor(sample.contribution,sample.radianceGradientU,sample.radianceGradientV,radianceGradientUV(chart,queryPosition-sample.position))';
   const loadVector = (at: number) =>
-    `bitcast<vec3f>(vec3u(pointPool.values[base+${at}u],pointPool.values[base+${at + 1}u],pointPool.values[base+${at + 2}u]))`;
+    `bitcast<vec3f>(vec3u(pointPoolLoad(base+${at}u),pointPoolLoad(base+${at + 1}u),pointPoolLoad(base+${at + 2}u)))`;
   const source = /*wgsl*/ `
   ${radianceGradientMathWGSL}
   ${f.hessians ? radianceHessianMathWGSL : ''}
@@ -162,17 +162,17 @@ export function radianceGradientShader(
     let count=cacheCount(cell);if count==0u{return;}let info=cacheInfo(cell);let range=cacheCurrentCellPoints(cell);let size=cacheLayerSize(info.x,info.w);
     for(var k=0u;k<count;k++){
       let handle=cacheCurrentCellPoint(range,k);if handle==0u{continue;}let point=handle-1u;if !pointPoolReferenced(point)||pointPoolReconstructed(point){continue;}let base=point*${words}u;
-      let birth=pointPool.values[base+8u];if birth==0u||birth>frame.counter{continue;}
+      let birth=pointPoolLoad(base+8u);if birth==0u||birth>frame.counter{continue;}
       ${
         f.gi
           ? `// A noisy first observation is not a reliable polynomial intercept.
-      if pointPool.values[base+${f.state}u]<4u{continue;}`
+      if pointPoolLoad(base+${f.state}u)<4u{continue;}`
           : ''
       }
-      if birth!=frame.counter${f.gi ? `&&!(pointPool.values[base+${f.state + 1}u]==frame.counter&&pointPool.values[base+${f.state}u]>=4u)` : '&&((frame.counter-birth+point)&15u)!=0u'}{continue;}
-      let identity=pointPool.values[base+7u];if identity==MISS_OBJECT{continue;}let object=identity&0x7fffffffu;let face=pointPool.values[base+3u];
-      let position=bitcast<vec3f>(vec3u(pointPool.values[base],pointPool.values[base+1u],pointPool.values[base+2u]));
-      let value=bitcast<vec3f>(vec3u(pointPool.values[base+4u],pointPool.values[base+5u],pointPool.values[base+6u]));
+      if birth!=frame.counter${f.gi ? `&&!(pointPoolLoad(base+${f.state + 1}u)==frame.counter&&pointPoolLoad(base+${f.state}u)>=4u)` : '&&((frame.counter-birth+point)&15u)!=0u'}{continue;}
+      let identity=pointPoolLoad(base+7u);if identity==MISS_OBJECT{continue;}let object=identity&0x7fffffffu;let face=pointPoolLoad(base+3u);
+      let position=bitcast<vec3f>(vec3u(pointPoolLoad(base),pointPoolLoad(base+1u),pointPoolLoad(base+2u)));
+      let value=bitcast<vec3f>(vec3u(pointPoolLoad(base+4u),pointPoolLoad(base+5u),pointPoolLoad(base+6u)));
       let chart=radianceGradientChart(face,object);let radius=radianceGradientRadiusSquared(cell,position,face,object);
       let scale=sqrt(max(radius,1e-12))*max(vec2f(length(chart.u),length(chart.v)),vec2f(1e-12));${f.gradients ? 'var fit:RadianceGradientFit;' : ''}${f.hessians ? 'var quadratic:RadianceHessianFit;' : ''}
       if chart.valid&&radius>0.&&all(abs(value)<vec3f(3.402823e38)){
@@ -181,11 +181,11 @@ export function radianceGradientShader(
           let neighbor=cacheCell(info.x,vec2u(xy),info.w);let n=cacheCount(neighbor);let candidates=cacheCurrentCellPoints(neighbor);
           for(var j=0u;j<n;j++){
             let other=cacheCurrentCellPoint(candidates,j);if other==0u||other==handle||!pointPoolReferenced(other-1u)||pointPoolReconstructed(other-1u){continue;}let at=(other-1u)*${words}u;
-            if pointPool.values[at+7u]!=identity||pointPool.values[at+3u]!=face||pointPool.values[at+8u]==0u||pointPool.values[at+8u]>frame.counter{continue;}
-            ${f.gi ? `if pointPool.values[at+${f.state + 1}u]==0u||pointPool.values[at+${f.state}u]<4u{continue;}` : ''}
-            let delta=bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u]))-position;let distance=dot(delta,delta);
+            if pointPoolLoad(at+7u)!=identity||pointPoolLoad(at+3u)!=face||pointPoolLoad(at+8u)==0u||pointPoolLoad(at+8u)>frame.counter{continue;}
+            ${f.gi ? `if pointPoolLoad(at+${f.state + 1}u)==0u||pointPoolLoad(at+${f.state}u)<4u{continue;}` : ''}
+            let delta=bitcast<vec3f>(vec3u(pointPoolLoad(at),pointPoolLoad(at+1u),pointPoolLoad(at+2u)))-position;let distance=dot(delta,delta);
             if !(distance>1e-20&&distance<radius){continue;}
-            let radiance=bitcast<vec3f>(vec3u(pointPool.values[at+4u],pointPool.values[at+5u],pointPool.values[at+6u]));if !all(abs(radiance)<vec3f(3.402823e38)){continue;}
+            let radiance=bitcast<vec3f>(vec3u(pointPoolLoad(at+4u),pointPoolLoad(at+5u),pointPoolLoad(at+6u)));if !all(abs(radiance)<vec3f(3.402823e38)){continue;}
             let weight=1.-distance/radius;let uv=radianceGradientUV(chart,delta)/scale;let difference=radiance-value;
             ${f.gradients ? 'radianceGradientAdd(&fit,uv,difference,weight*weight);' : ''}${f.hessians ? 'radianceHessianAdd(&quadratic,uv,difference,weight*weight);' : ''}
           }
@@ -195,17 +195,17 @@ export function radianceGradientShader(
       ${
         f.gradients
           ? `let u=bitcast<vec3u>(gradient.u);let v=bitcast<vec3u>(gradient.v);
-      pointPool.values[base+${f.gradient}u]=u.x;pointPool.values[base+${f.gradient + 1}u]=u.y;pointPool.values[base+${f.gradient + 2}u]=u.z;
-      pointPool.values[base+${f.gradient + 3}u]=v.x;pointPool.values[base+${f.gradient + 4}u]=v.y;pointPool.values[base+${f.gradient + 5}u]=v.z;`
+      pointPoolStore(base+${f.gradient}u,u.x);pointPoolStore(base+${f.gradient + 1}u,u.y);pointPoolStore(base+${f.gradient + 2}u,u.z);
+      pointPoolStore(base+${f.gradient + 3}u,v.x);pointPoolStore(base+${f.gradient + 4}u,v.y);pointPoolStore(base+${f.gradient + 5}u,v.z);`
           : ''
       }
       ${
         f.hessians
           ? `let uu=bitcast<vec3u>(hessian.uu);let uv=bitcast<vec3u>(hessian.uv);let vv=bitcast<vec3u>(hessian.vv);
-      pointPool.values[base+${f.hessian}u]=uu.x;pointPool.values[base+${f.hessian + 1}u]=uu.y;pointPool.values[base+${f.hessian + 2}u]=uu.z;
-      pointPool.values[base+${f.hessian + 3}u]=uv.x;pointPool.values[base+${f.hessian + 4}u]=uv.y;pointPool.values[base+${f.hessian + 5}u]=uv.z;
-      pointPool.values[base+${f.hessian + 6}u]=uv.x;pointPool.values[base+${f.hessian + 7}u]=uv.y;pointPool.values[base+${f.hessian + 8}u]=uv.z;
-      pointPool.values[base+${f.hessian + 9}u]=vv.x;pointPool.values[base+${f.hessian + 10}u]=vv.y;pointPool.values[base+${f.hessian + 11}u]=vv.z;`
+      pointPoolStore(base+${f.hessian}u,uu.x);pointPoolStore(base+${f.hessian + 1}u,uu.y);pointPoolStore(base+${f.hessian + 2}u,uu.z);
+      pointPoolStore(base+${f.hessian + 3}u,uv.x);pointPoolStore(base+${f.hessian + 4}u,uv.y);pointPoolStore(base+${f.hessian + 5}u,uv.z);
+      pointPoolStore(base+${f.hessian + 6}u,uv.x);pointPoolStore(base+${f.hessian + 7}u,uv.y);pointPoolStore(base+${f.hessian + 8}u,uv.z);
+      pointPoolStore(base+${f.hessian + 9}u,vv.x);pointPoolStore(base+${f.hessian + 10}u,vv.y);pointPoolStore(base+${f.hessian + 11}u,vv.z);`
           : ''
       }
     }
@@ -249,10 +249,10 @@ export function radianceGradientShader(
             let candidates=cacheCurrentCellPoints(cell);
             for(var k=0u;k<n;k++){
               let handle=cacheCurrentCellPoint(candidates,k);if handle==0u||!pointPoolReferenced(handle-1u)||pointPoolReconstructed(handle-1u){continue;}let at=(handle-1u)*${words}u;
-              if pointPool.values[at+7u]!=identity||pointPool.values[at+3u]!=point.faceIdx||pointPool.values[at+8u]==0u{continue;}
-              ${f.gi ? `if pointPool.values[at+${f.state + 1}u]==0u||pointPool.values[at+${f.state}u]<4u{continue;}` : ''}
-              let position=bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u]));let delta=position-point.position;let metric=dot(delta,delta);if !(metric<radiusSquared){continue;}
-              let value=bitcast<vec3f>(vec3u(pointPool.values[at+4u],pointPool.values[at+5u],pointPool.values[at+6u]));if !all(abs(value)<vec3f(3.402823e38)){continue;}
+              if pointPoolLoad(at+7u)!=identity||pointPoolLoad(at+3u)!=point.faceIdx||pointPoolLoad(at+8u)==0u{continue;}
+              ${f.gi ? `if pointPoolLoad(at+${f.state + 1}u)==0u||pointPoolLoad(at+${f.state}u)<4u{continue;}` : ''}
+              let position=bitcast<vec3f>(vec3u(pointPoolLoad(at),pointPoolLoad(at+1u),pointPoolLoad(at+2u)));let delta=position-point.position;let metric=dot(delta,delta);if !(metric<radiusSquared){continue;}
+              let value=bitcast<vec3f>(vec3u(pointPoolLoad(at+4u),pointPoolLoad(at+5u),pointPoolLoad(at+6u)));if !all(abs(value)<vec3f(3.402823e38)){continue;}
               return RadianceGradientLookup(true,radianceGradientPointAt(handle-1u,value,position,point.position,point.faceIdx,point.objectIdx));
             }
           }

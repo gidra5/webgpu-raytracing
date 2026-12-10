@@ -1,5 +1,17 @@
 import { createMemo, createSignal, onCleanup } from 'solid-js';
 import type { GPUContext, PipelineBuilder } from './gpu';
+import {
+  clearPoolBytes,
+  copyPoolBytes,
+  writePoolBytes,
+  readPoolBytes,
+  pointPoolAccessWGSL,
+} from './pointPoolPaging';
+// Exercise the same device-limit path with small allocations in GPU tests.
+let testPageBytes: number | undefined;
+export function setPointPoolPageBytes(bytes?: number) {
+  if (import.meta.env.DEV) testPageBytes = bytes;
+}
 
 /** Limit the combined records, allocator and frame metadata, not just payloads.
  * Large pools grow by 25% to avoid multi-GiB power-of-two jumps. */
@@ -32,28 +44,29 @@ export function pointPoolGrowth(
 /** One copy of a point, independent of its previous/current cache-cell owners.
  * Two u32 per slot are allocator metadata: reference mark and free-stack entry.
  * Reclaim runs after all previous-frame readers, never during migration. */
-export function pointPoolWGSL(words: number) {
+export function pointPoolWGSL(words: number, pageWords?: number) {
   return /*wgsl*/ `
     // One canonical cell owns each point. Payload, marks and free-stack entries
     // have one writer per pass; allocator claims still require atomic headers.
     // Runtime offsets keep the byte ABI and shader source stable during growth.
     struct PointPool{highWater:atomic<u32>,freeCount:atomic<u32>,capacity:u32,overflow:atomic<u32>,values:array<u32>}
-    fn pointPoolWrite(point:u32,words:array<u32,${words}>){for(var k=0u;k<${words}u;k++){pointPool.values[point*${words}u+k]=words[k];}}
+    ${pointPoolAccessWGSL(pageWords)}
+    fn pointPoolWrite(point:u32,words:array<u32,${words}>){for(var k=0u;k<${words}u;k++){pointPoolStore(point*${words}u+k,words[k]);}}
     // One existing mark word holds live-reference and prediction provenance.
     // Clearing only bit zero preserves provenance through ordinary reprojection.
-    fn pointPoolMark(point:u32){pointPool.values[pointPool.capacity*${words}u+point]|=1u;}
-    fn pointPoolUnmark(point:u32){pointPool.values[pointPool.capacity*${words}u+point]&=0xfffffffeu;}
+    fn pointPoolMark(point:u32){pointPoolStore(pointPool.capacity*${words}u+point,pointPoolLoad(pointPool.capacity*${words}u+point)|(1u));}
+    fn pointPoolUnmark(point:u32){pointPoolStore(pointPool.capacity*${words}u+point,pointPoolLoad(pointPool.capacity*${words}u+point)&(0xfffffffeu));}
     fn pointPoolClearReference(point:u32){if point<pointPool.capacity{pointPoolUnmark(point);}}
-    fn pointPoolReconstructed(point:u32)->bool{return point<pointPool.capacity&&(pointPool.values[pointPool.capacity*${words}u+point]&2u)!=0u;}
-    fn pointPoolSetReconstructed(point:u32,reconstructed:bool){if point<pointPool.capacity{let at=pointPool.capacity*${words}u+point;pointPool.values[at]=(pointPool.values[at]&0xfffffffdu)|select(0u,2u,reconstructed);}}
+    fn pointPoolReconstructed(point:u32)->bool{return point<pointPool.capacity&&(pointPoolLoad(pointPool.capacity*${words}u+point)&2u)!=0u;}
+    fn pointPoolSetReconstructed(point:u32,reconstructed:bool){if point<pointPool.capacity{let at=pointPool.capacity*${words}u+point;pointPoolStore(at,(pointPoolLoad(at)&0xfffffffdu)|select(0u,2u,reconstructed));}}
     // Every unused slot has a zero mark (including after reset and growth).
     // The live mark proves allocation without contending on the global high-water atomic.
-    fn pointPoolReferenced(point:u32)->bool{return point<pointPool.capacity&&(pointPool.values[pointPool.capacity*${words}u+point]&1u)!=0u;}
+    fn pointPoolReferenced(point:u32)->bool{return point<pointPool.capacity&&(pointPoolLoad(pointPool.capacity*${words}u+point)&1u)!=0u;}
     fn pointPoolAllocate()->u32{
       var count=atomicLoad(&pointPool.freeCount);
       loop{if count==0u{break;}let claim=atomicCompareExchangeWeak(&pointPool.freeCount,count,count-1u);
-        if claim.exchanged{let point=pointPool.values[pointPool.capacity*${words + 1}u+count-1u];pointPool.values[pointPool.capacity*${words}u+point]=1u;return point;}count=claim.old_value;}
-      let point=atomicAdd(&pointPool.highWater,1u);if point>=pointPool.capacity{atomicAdd(&pointPool.overflow,1u);return 0xffffffffu;}pointPool.values[pointPool.capacity*${words}u+point]=1u;return point;
+        if claim.exchanged{let point=pointPoolLoad(pointPool.capacity*${words + 1}u+count-1u);pointPoolStore(pointPool.capacity*${words}u+point,1u);return point;}count=claim.old_value;}
+      let point=atomicAdd(&pointPool.highWater,1u);if point>=pointPool.capacity{atomicAdd(&pointPool.overflow,1u);return 0xffffffffu;}pointPoolStore(pointPool.capacity*${words}u+point,1u);return point;
     }
     // One workgroup leader reserves IDs for exactly its accepted fresh points.
     // Reclamation runs in another pass, so no free entries are pushed here.
@@ -87,9 +100,9 @@ export function pointPoolWGSL(words: number) {
     }
     fn pointPoolReserved(reservation:vec3u,index:u32)->u32{
       var point=reservation.z+index-reservation.y;
-      if index<reservation.y{point=pointPool.values[pointPool.capacity*${words + 1}u+reservation.x+reservation.y-1u-index];}
+      if index<reservation.y{point=pointPoolLoad(pointPool.capacity*${words + 1}u+reservation.x+reservation.y-1u-index);}
       if point>=pointPool.capacity{atomicAdd(&pointPool.overflow,1u);return 0xffffffffu;}
-      pointPool.values[pointPool.capacity*${words}u+point]=1u;return point;
+      pointPoolStore(pointPool.capacity*${words}u+point,1u);return point;
     }
     var<workgroup> reclaimCount:atomic<u32>;
     var<workgroup> reclaimBase:u32;
@@ -98,21 +111,22 @@ export function pointPoolWGSL(words: number) {
       if local.x==0u{atomicStore(&reclaimCount,0u);reclaimBound=min(pointPool.capacity,atomicLoad(&pointPool.highWater));}
       workgroupBarrier();
       let point=id.x+id.y*65535u*256u;var index=0xffffffffu;
-      if point<reclaimBound&&(pointPool.values[pointPool.capacity*${words}u+point]&1u)==0u{
-        pointPool.values[point*${words}u+8u]=0u;
-        pointPool.values[pointPool.capacity*${words}u+point]=0u;
+      if point<reclaimBound&&(pointPoolLoad(pointPool.capacity*${words}u+point)&1u)==0u{
+        pointPoolStore(point*${words}u+8u,0u);
+        pointPoolStore(pointPool.capacity*${words}u+point,0u);
         index=atomicAdd(&reclaimCount,1u);
       }
       workgroupBarrier();
       if local.x==0u{let count=atomicLoad(&reclaimCount);reclaimBase=0u;if count!=0u{reclaimBase=atomicAdd(&pointPool.freeCount,count);}}
       workgroupBarrier();
-      if index!=0xffffffffu{pointPool.values[pointPool.capacity*${words + 1}u+reclaimBase+index]=point;}
+      if index!=0xffffffffu{pointPoolStore(pointPool.capacity*${words + 1}u+reclaimBase+index,point);}
     }
   `;
 }
 export function createPointPool(
   gpu: GPUContext,
-  options: () => number | undefined
+  options: () => number | undefined,
+  paging: { pageBytes?: number; initialCapacity?: number } = {}
 ) {
   const configured = createMemo(options);
   return createMemo((previous: ReturnType<typeof make> | undefined) => {
@@ -122,7 +136,17 @@ export function createPointPool(
     return words === undefined ? undefined : make(words);
   });
   function make(words: number) {
-    let capacity = 4096;
+    let page: GPUBuffer | undefined, pageWords: number | undefined;
+    const pageLimit = Math.min(
+      paging.pageBytes ?? testPageBytes ?? Infinity,
+      gpu.device.limits.maxBufferSize,
+      gpu.device.limits.maxStorageBufferBindingSize
+    );
+    let capacity = Math.min(
+      paging.initialCapacity ?? 4096,
+      pointPoolGrowth(words, 0, 0, undefined, pageLimit).maximum
+    );
+    const [revision, setRevision] = createSignal(0);
     let metadataFreshReservation: number | undefined;
     const metadataOffset = (count: number) => 16 + count * (words + 2) * 4;
     const allocationSize = (count: number, freshSources?: number) =>
@@ -169,10 +193,21 @@ export function createPointPool(
       gpu.device.queue.writeBuffer(result, 8, new Uint32Array([count, 0]));
       return result;
     };
-    const [buffer, setBuffer] = createSignal(allocate(capacity));
+    const [main, setBuffer] = createSignal(allocate(capacity));
+    const buffer = () => {
+      revision();
+      return main();
+    };
+    const buffers = () => {
+      revision();
+      return page ? [main(), page] : [main()];
+    };
     const shader = (x: PipelineBuilder) =>
-      pointPoolWGSL(words) +
-      x.bindVarBuffer('storage', 'pointPool:PointPool', buffer());
+      pointPoolWGSL(words, pageWords) +
+      x.bindVarBuffer('storage', 'pointPool:PointPool', buffer()) +
+      (page
+        ? x.bindVarBuffer('storage', 'pointPoolPage:PointPoolPage', page)
+        : '');
     function dispatch(encoder: GPUCommandEncoder, entryPoint: string) {
       const pipeline = gpu.computePipeline({ shader, entryPoint });
       gpu.computePass(encoder, { label: entryPoint }, (pass) => {
@@ -189,7 +224,17 @@ export function createPointPool(
     const result = {
       words,
       buffer,
+      buffers,
       shader,
+      get byteLength() {
+        return buffers().reduce((n, b) => n + b.size, 0);
+      },
+      readBytes(offset = 0, size = result.byteLength - offset) {
+        return readPoolBytes(gpu.device, buffers(), offset, size);
+      },
+      clearBytes(encoder: GPUCommandEncoder, offset: number, size: number) {
+        clearPoolBytes(encoder, buffers(), offset, size);
+      },
       get capacity() {
         buffer();
         return capacity;
@@ -220,15 +265,179 @@ export function createPointPool(
           freshSources === undefined
             ? metadataFreshReservation
             : Math.max(metadataFreshReservation ?? 0, freshSources);
+        const local = pointPoolGrowth(words, 0, 0, freshReservation, pageLimit);
+        if (page || request > local.maximum || capacity > local.maximum) {
+          if (!page && gpu.pointPoolPagingAvailable?.() === false)
+            throw Error(
+              'Stable cache paging needs another storage-buffer binding; the previous cache is retained.'
+            );
+          if (!page && capacity < local.maximum) {
+            await result.ensure(local.maximum, freshReservation);
+          }
+          const first = buffer(),
+            old = page;
+          const chunk = pageWords ?? (first.size - 16) / 4;
+          const next = pointPoolGrowth(
+            words,
+            capacity,
+            request,
+            freshReservation,
+            first.size + pageLimit
+          );
+          if (
+            next.capacity === capacity &&
+            freshReservation === metadataFreshReservation
+          )
+            return;
+          await gpu.device.queue.onSubmittedWorkDone();
+          if (disposed)
+            throw new DOMException('Point pool was disposed.', 'AbortError');
+          let candidate: GPUBuffer | undefined, scratch: GPUBuffer | undefined;
+          gpu.device.pushErrorScope('out-of-memory');
+          gpu.device.pushErrorScope('validation');
+          let failure: unknown;
+          try {
+            const size =
+              allocationSize(next.capacity, freshReservation) - first.size;
+            candidate =
+              old && old.size >= size
+                ? old
+                : gpu.tagResource(
+                    gpu.device.createBuffer({
+                      label: 'Stable cache point pool page 2',
+                      size,
+                      usage:
+                        GPUBufferUsage.STORAGE |
+                        GPUBufferUsage.COPY_SRC |
+                        GPUBufferUsage.COPY_DST,
+                    }),
+                    'history'
+                  );
+            scratch = gpu.device.createBuffer({
+              label: 'Point pool metadata relocation',
+              size: capacity * 8,
+              usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+            });
+          } catch (error) {
+            failure = error;
+          }
+          const validation = await gpu.device.popErrorScope(),
+            allocation = await gpu.device.popErrorScope();
+          if (failure || validation || allocation || disposed) {
+            if (candidate !== old) candidate?.destroy();
+            scratch?.destroy();
+            if (disposed)
+              throw new DOMException('Point pool was disposed.', 'AbortError');
+            throw Error(
+              'Stable cache page allocation failed; previous cache retained. ' +
+                String(failure ?? validation?.message ?? allocation?.message)
+            );
+          }
+          try {
+            const encoder = gpu.device.createCommandEncoder();
+            copyPoolBytes(
+              encoder,
+              buffers(),
+              16 + capacity * words * 4,
+              scratch!,
+              0,
+              capacity * 8
+            );
+            if (old && candidate !== old)
+              encoder.copyBufferToBuffer(old, 0, candidate!, 0, old.size);
+            const nextBuffers = [first, candidate!];
+            clearPoolBytes(
+              encoder,
+              nextBuffers,
+              16 + next.capacity * words * 4,
+              allocationSize(next.capacity, freshReservation) -
+                (16 + next.capacity * words * 4)
+            );
+            writePoolBytes(
+              encoder,
+              scratch!,
+              0,
+              nextBuffers,
+              16 + next.capacity * words * 4,
+              capacity * 4
+            );
+            writePoolBytes(
+              encoder,
+              scratch!,
+              capacity * 4,
+              nextBuffers,
+              16 + next.capacity * (words + 1) * 4,
+              capacity * 4
+            );
+            gpu.device.queue.submit([encoder.finish()]);
+            await gpu.device.queue.onSubmittedWorkDone();
+            if (disposed)
+              throw new DOMException('Point pool was disposed.', 'AbortError');
+            gpu.device.queue.writeBuffer(
+              first,
+              8,
+              new Uint32Array([next.capacity, 0])
+            );
+            if (old && candidate !== old) old.destroy();
+            page = candidate;
+            pageWords = chunk;
+            capacity = next.capacity;
+            metadataFreshReservation = freshReservation;
+            // The first allocation now contains a different slice of the
+            // logical layout. Keep the Memory tab's per-page parts accurate.
+            const sections = [
+              { name: 'Allocator header', offset: 0, bytes: 16 },
+              {
+                name: 'Unique point records',
+                offset: 16,
+                bytes: capacity * words * 4,
+              },
+              {
+                name: 'Reference marks and free slots',
+                offset: 16 + capacity * words * 4,
+                bytes: capacity * 8,
+              },
+              {
+                name: 'Frame cache destinations and owner states',
+                offset: metadataOffset(capacity),
+                bytes:
+                  allocationSize(capacity, freshReservation) -
+                  metadataOffset(capacity),
+              },
+            ];
+            let pageStart = 0;
+            for (const physical of [first, page!]) {
+              const parts = sections.flatMap((s) => {
+                const start = Math.max(s.offset, pageStart),
+                  end = Math.min(s.offset + s.bytes, pageStart + physical.size);
+                return end > start
+                  ? [
+                      {
+                        name: s.name,
+                        offset: start - pageStart,
+                        bytes: end - start,
+                      },
+                    ]
+                  : [];
+              });
+              gpu.tagResource(physical, 'history', parts);
+              pageStart += physical.size;
+            }
+            setRevision((n) => n + 1);
+          } catch (error) {
+            if (candidate !== old) candidate?.destroy();
+            throw error;
+          } finally {
+            scratch?.destroy();
+          }
+          return;
+        }
         const { capacity: count } = pointPoolGrowth(
           words,
           capacity,
           request,
           freshReservation,
-          Math.min(
-            gpu.device.limits.maxBufferSize,
-            gpu.device.limits.maxStorageBufferBindingSize
-          )
+          pageLimit
         );
         if (count === capacity && freshReservation === metadataFreshReservation)
           return;
@@ -318,8 +527,9 @@ export function createPointPool(
         encoder.clearBuffer(buffer(), 12, 4);
         if (reset) {
           encoder.clearBuffer(buffer(), 0, 8);
-          encoder.clearBuffer(
-            buffer(),
+          clearPoolBytes(
+            encoder,
+            buffers(),
             16 + capacity * words * 4,
             capacity * 4
           );
@@ -334,7 +544,7 @@ export function createPointPool(
       dispose() {
         if (!disposed) {
           disposed = true;
-          buffer().destroy();
+          buffers().forEach((b) => b.destroy());
         }
       },
     };

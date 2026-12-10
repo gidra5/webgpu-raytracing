@@ -26,7 +26,7 @@ export const layerPairPropagationWGSL = /* wgsl */ `
     if saved==0xffffffffu&&giLayerPairLinks[link+2u]==source.birth&&frame.counter-giLayerPairLinks[link+1u]<8u{return;}
     if saved!=0u&&saved!=0xffffffffu&&giLayerPairLinks[link+2u]==source.birth&&pointPoolReferenced(saved-1u){
       let targetPoint=saved-1u;
-      if pointPool.values[targetPoint*POINT_RECORD_WORDS+8u]==giLayerPairLinks[link+1u]{
+      if pointPoolLoad(targetPoint*POINT_RECORD_WORDS+8u)==giLayerPairLinks[link+1u]{
         let factor=bitcast<vec3f>(vec3u(giLayerPairLinks[link+3u],giLayerPairLinks[link+4u],giLayerPairLinks[link+5u]));
         rayPublishLayerTransfer(targetPoint|0x80000000u,factor*correction);return;
       }

@@ -3284,6 +3284,8 @@ function createFramePipeline(
   return {
     renderFrame,
     resize,
+    readPointPool: (offset = 0, size?: number) =>
+      pointPool()?.readBytes(offset, size),
     inspectCache: async (view = 0, plane = 0, layer = 0, x = 0, y = 0) => {
       const s = await secondaryCache.snapshot();
       if (!s) return { capacity: 0, reprojectionCapacity: 0, samples: [] };
@@ -3409,7 +3411,7 @@ function createFramePipeline(
               index * capacity,
               capacity,
               readback,
-              pointPool()?.buffer()
+              pointPool()
             );
           else if (layout.transport)
             encoder.copyBufferToBuffer(
@@ -3749,6 +3751,10 @@ export async function createRenderer(
         captureLinear: (layer?: number) => Promise<CapturedLinearFrame>;
         whenReady: () => Promise<void>;
         restartSampling: () => void;
+        readPointPool: (
+          offset?: number,
+          size?: number
+        ) => Promise<ArrayBuffer> | undefined;
         inspectTransport: () => Promise<TransportMetrics | null>;
         inspectGI: () => Promise<GIMetrics | null>;
         inspectCache: (
@@ -3975,6 +3981,10 @@ export async function createRenderer(
     },
     async readBuffer(label: string, offset = 0, size?: number) {
       return schedule(async () => {
+        if (label === 'Stable cache point pool') {
+          const read = active?.readPointPool(offset, size);
+          if (read) return read;
+        }
         const buffer = [...gpu.resources].find((r) => r.label === label) as
           | GPUBuffer
           | undefined;

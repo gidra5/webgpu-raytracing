@@ -57,6 +57,7 @@ export async function createGPU(context: GPUCanvasContext) {
   let lostReason: string | undefined;
   let memory: ReturnType<typeof createMemoryTracker>;
   let requestedLimits: Record<string, number>;
+  let pointPoolStorageBindings = 0;
   const memoryListeners = new Set<() => void>();
   let memoryNotificationPending = false;
   const memoryChanged = () => {
@@ -819,6 +820,13 @@ export async function createGPU(context: GPUCanvasContext) {
         linkComputeModule(source, x.entryPoint ?? 'main')
       );
     const code = module.code;
+    if (/\bpointPool\s*:\s*PointPool\b/.test(code)) {
+      const count = (code.match(/\bvar\s*<\s*storage\b/g) ?? []).length;
+      pointPoolStorageBindings = Math.max(
+        pointPoolStorageBindings,
+        count - Number(/\bpointPoolPage\s*:/.test(code))
+      );
+    }
     useSymbols(module.symbols);
     const key =
       JSON.stringify([x.entryPoint ?? 'main', x.constants ?? {}, layoutKey()]) +
@@ -1017,6 +1025,9 @@ export async function createGPU(context: GPUCanvasContext) {
       return () => memoryListeners.delete(listener);
     },
     requestedLimits,
+    pointPoolPagingAvailable: () =>
+      pointPoolStorageBindings + 1 <=
+      device.limits.maxStorageBuffersPerShaderStage,
     dispose() {
       computeVariants.clear();
       renderVariants.clear();

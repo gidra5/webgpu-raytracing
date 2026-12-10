@@ -1,4 +1,6 @@
 import { linkComputeModule } from './shaderModule';
+import type { PointPool } from './pointPool';
+import { pointPoolAccessWGSL } from './pointPoolPaging';
 import {
   createMemo,
   createSignal,
@@ -253,7 +255,7 @@ export function gatherSparseSamples(
   first: number,
   count: number,
   destination: GPUBuffer,
-  pool?: GPUBuffer
+  pool?: GPUBuffer | PointPool
 ) {
   const output = gpu.device.createBuffer({
     label: 'Sparse sample inspection',
@@ -275,7 +277,7 @@ export function gatherSparseSamples(
         shader: (x) => /*wgsl*/ `
       struct Words{values:array<u32>}
       ${x.bindVarBuffer('read-only-storage', 'source:Words', source)}
-      ${pool ? `struct Pool{header:vec4u,values:array<u32>} ${x.bindVarBuffer('read-only-storage', 'pointPool:Pool', pool)}` : ''}
+      ${pool ? ('shader' in pool ? pool.shader(x) : `struct Pool{header:vec4u,values:array<u32>} ${x.bindVarBuffer('read-only-storage', 'pointPool:Pool', pool)}${pointPoolAccessWGSL()}`) : ''}
       ${x.bindVarBuffer('storage', 'output:array<u32>', output)}
       ${x.bindVarBuffer('uniform', 'query:vec4u', parameters)}
       ${sparseHistoryWGSL('inspection', layout, 'source', 'source', false)}
@@ -602,7 +604,7 @@ export function sparseHistoryWGSL(
       const isSplit = split[which === 'Current' ? 0 : 1];
       const load = (at: string) => read(source, at, atomic, isSplit);
       const payloadRead = layout.shared
-        ? `pointPool.values[at+word]`
+        ? `pointPoolLoad(at+word)`
         : isSplit
           ? `${source}.values[at-${layout.lookup}u+word]`
           : atomic
@@ -703,7 +705,7 @@ export function sparseHistoryWGSL(
     ${layout.shared ? `if words[8]==0u{${name}SetReference(slot,0u);return;}let allocated=pointPoolAllocate();if allocated==0xffffffffu{atomicAdd(&${metadata}[1],1u);return;}${name}SetReference(slot,allocated+1u);let at=allocated*${layout.recordWords}u;` : `var at=${name}CurrentAddress(slot);`}
     ${layout.shared ? '' : `if at==0xffffffffu {if words[8]==0u{return;}at=${name}Ensure(slot);}`}
     if at==0xffffffffu{return;}
-    for(var k=0u;k<${layout.recordWords}u;k++){${layout.shared ? `pointPool.values[at+k]=words[k];` : split[0] ? `${current}.values[at-${layout.lookup}u+k]=words[k];` : `atomicStore(&${current}.values[at+k],words[k]);`}}
+    for(var k=0u;k<${layout.recordWords}u;k++){${layout.shared ? `pointPoolStore(at+k,words[k]);` : split[0] ? `${current}.values[at-${layout.lookup}u+k]=words[k];` : `atomicStore(&${current}.values[at+k],words[k]);`}}
   }
   `
       : ''

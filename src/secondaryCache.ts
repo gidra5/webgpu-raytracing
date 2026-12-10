@@ -680,7 +680,6 @@ export function createSecondaryCache(
       staging.destroy();
     }
   };
-  const readPool = read;
   /** Explicit inspection only: the normal frame never reads sample payloads. */
   const snapshot = async (): Promise<CacheSnapshot | undefined> => {
     const r = resources(),
@@ -697,8 +696,7 @@ export function createSecondaryCache(
         ),
         read(r.input, r.intervalWord * 4, r.countCells * 8),
         pointPool?.()
-          ? read(
-              pointPool()!.buffer(),
+          ? pointPool()!.readBytes(
               16,
               pointPool()!.capacity * r.recordWords * 4
             )
@@ -906,7 +904,7 @@ export function createSecondaryCache(
             r.input,
             r.parameters,
             r.previousParameters,
-            pointPool?.()?.buffer(),
+            ...(pointPool?.()?.buffers() ?? []),
             giResources()?.buffer,
             giResources()?.pairLinks,
           ]
@@ -962,14 +960,19 @@ export function createSecondaryCache(
         r.freshSlots * r.recordWords * 4
       );
       const pool = pointPool?.();
-      encoder.clearBuffer(
-        r.metadataInPool ? pool!.buffer() : r.input,
-        r.metadataInPool
-          ? pool!.metadataByteOffset +
-              (r.metadataSlots + 1 + r.metadataPrimary) * 4
-          : (r.ownerWord + 1 + r.metadataPrimary + r.metadataAuxiliary) * 4,
-        r.freshSlots * 4
-      );
+      if (r.metadataInPool)
+        pool!.clearBytes(
+          encoder,
+          pool!.metadataByteOffset +
+            (r.metadataSlots + 1 + r.metadataPrimary) * 4,
+          r.freshSlots * 4
+        );
+      else
+        encoder.clearBuffer(
+          r.input,
+          (r.ownerWord + 1 + r.metadataPrimary + r.metadataAuxiliary) * 4,
+          r.freshSlots * 4
+        );
     },
     rayCommitBatch(encoder: GPUCommandEncoder, dispatch: Dispatch) {
       const r = resources(),
@@ -1138,13 +1141,13 @@ export function createSecondaryCache(
           plainMetadata
             ? `fn rescueOfferIndex(i:u32)->u32{return i;}
         fn cacheMetadataBase()->u32{return pointPool.capacity*${r.recordWords + 2}u;}
-        fn rescueValue(i:u32)->u32{return pointPool.values[cacheMetadataBase()+i-4u];}
-        fn rescueSetValue(i:u32,value:u32){pointPool.values[cacheMetadataBase()+i-4u]=value;}
+        fn rescueValue(i:u32)->u32{return pointPoolLoad(cacheMetadataBase()+i-4u);}
+        fn rescueSetValue(i:u32,value:u32){pointPoolStore(cacheMetadataBase()+i-4u,value);}
         fn cacheOwnerWord(metadata:u32)->u32{return cacheMetadataBase()+rescueInput.metadata.z+metadata;}
-        fn cacheOwnerPacked(metadata:u32)->u32{return pointPool.values[cacheOwnerWord(metadata)];}
-        fn cacheSetOwnerPacked(metadata:u32,value:u32){pointPool.values[cacheOwnerWord(metadata)]=value;}
-        fn cacheSetFreshExactMiss(metadata:u32){let word=cacheOwnerWord(metadata);pointPool.values[word]|=CACHE_FRESH_EXACT_MISS;}
-        fn cacheConsumeFreshExactMiss(metadata:u32)->bool{let word=cacheOwnerWord(metadata);let checked=pointPool.values[word];pointPool.values[word]=checked&~CACHE_FRESH_EXACT_MISS;return (checked&CACHE_FRESH_EXACT_MISS)!=0u;}`
+        fn cacheOwnerPacked(metadata:u32)->u32{return pointPoolLoad(cacheOwnerWord(metadata));}
+        fn cacheSetOwnerPacked(metadata:u32,value:u32){pointPoolStore(cacheOwnerWord(metadata),value);}
+        fn cacheSetFreshExactMiss(metadata:u32){let word=cacheOwnerWord(metadata);pointPoolStore(word,pointPoolLoad(word)|(CACHE_FRESH_EXACT_MISS));}
+        fn cacheConsumeFreshExactMiss(metadata:u32)->bool{let word=cacheOwnerWord(metadata);let checked=pointPoolLoad(word);pointPoolStore(word,checked&~CACHE_FRESH_EXACT_MISS);return (checked&CACHE_FRESH_EXACT_MISS)!=0u;}`
             : `fn rescueOfferIndex(i:u32)->u32{return 4u+rescueInput.metadata.z*2u+i;}
         fn rescueValue(i:u32)->u32{return atomicLoad(&rescueInput.transient[i]);}
         fn rescueSetValue(i:u32,value:u32){atomicStore(&rescueInput.transient[i],value);}
@@ -1627,7 +1630,7 @@ export function createSecondaryCache(
         await read.mapAsync(GPUMapMode.READ);
         const u = new Uint32Array(read.getMappedRange());
         const poolBytes = pointPool?.()
-          ? await readPool(pointPool()!.buffer())
+          ? await pointPool()!.readBytes()
           : undefined;
         const payload = poolBytes ? new Uint32Array(poolBytes, 16) : u,
           f = new Float32Array(payload.buffer, payload.byteOffset);

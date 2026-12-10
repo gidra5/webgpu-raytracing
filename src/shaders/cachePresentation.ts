@@ -101,7 +101,7 @@ export function cachePresentationShader(
         multiplicity && stopProbability
           ? `// Uniform packet stopping cannot preserve unequal proposal multiplicities.
       // Reuse the existing full-collection tag, after coverage work has finished.
-      if ${stopProbability}>0.&&pointPool.values[(cacheBoundPoint-1u)*${multiplicity.recordWords}u+${multiplicity.word}u]>1u{atomicOr(&rescueInput.offerCounts[destination],0x80000000u);}`
+      if ${stopProbability}>0.&&pointPoolLoad((cacheBoundPoint-1u)*${multiplicity.recordWords}u+${multiplicity.word}u)>1u{atomicOr(&rescueInput.offerCounts[destination],0x80000000u);}`
           : ''
       }
       let offset=(atomicLoad(&rescueInput.offerCounts[destination])${viewSpecificDirect ? '&0x7fffffffu' : ''})+atomicAdd(&rescueInput.inverse[destination],1u);

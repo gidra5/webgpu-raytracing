@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { defaultSettings, SampleRetention } from '../src/store';
 import { sparseHistoryLayout, sparseHistoryWGSL } from '../src/sparseHistory';
 import secondaryCacheShader from '../src/shaders/secondaryCache';
+import { pointPoolAccessWGSL } from '../src/pointPoolPaging';
 import {
   cacheCellSignatureWGSL,
   cacheCellSignaturesEnabled,
@@ -203,6 +204,7 @@ it('keeps cell signatures conservative across sparse references, collisions and 
       code: `
       struct Input{cellCounts:array<u32,${cells * 2}>}
       struct Pool{values:array<u32,${pointWords.length}>}
+      ${pointPoolAccessWGSL()}
       struct Primary{allocation:array<atomic<u32>,${primary.lookup}>,values:array<u32,${mainHistory.valueWords}>}
       struct Auxiliary{allocation:array<atomic<u32>,${auxiliary.lookup}>,values:array<u32,${auxHistory.valueWords}>}
       struct Parameters{stage:u32,pad0:u32,pad1:u32,pad2:u32}
