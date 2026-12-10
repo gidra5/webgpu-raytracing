@@ -1,5 +1,36 @@
 import { SampleDimension } from '../sampling/types';
 
+export const specularStatisticsWGSL = /*wgsl*/ `
+// The high bit is used only by a staged continuation update, never a retained
+// mass. It addresses its original point without conflating two pending paths.
+const SPECULAR_UPDATE=0x80000000u;
+// xyz is an additive term; w scales a fresh estimate. Conditional expectation
+// is the fresh target for any baseline, including biased finite-cache contents.
+fn specularReusePlan(baseline:vec3f,draw:f32)->vec4f{
+  if draw<.5{return vec4f(baseline,0);}
+  return vec4f(-baseline,2.);
+}
+fn specularSameQuery(a:HistorySample,b:HistorySample)->bool{
+  return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position)&&all(a.directionOutgoing==b.directionOutgoing);
+}
+fn specularComplete(s:HistorySample)->bool{return s.connection.state!=0u&&!connectionPending(s.connection)&&s.directionUpdates>0u;}
+fn specularEquivalent(a:HistorySample,b:HistorySample)->bool{
+  if !specularSameQuery(a,b)||!specularComplete(a)||!specularComplete(b){return false;}
+  // Continuous packets must still support presentation's BRDF reweighting.
+  if (a.directionPDF>0.||b.directionPDF>0.)&&(a.directionPDF!=b.directionPDF||!all(a.direction==b.direction)){return false;}
+  let x=a.connection;let y=b.connection;
+  return all(a.directionTransport==b.directionTransport)&&all(a.directionDirect==b.directionDirect)&&x.state==y.state&&x.face==y.face&&x.object==y.object&&all(x.origin==y.origin)&&all(x.direction==y.direction)&&all(x.weight==y.weight)&&all(x.direct==y.direct);
+}
+fn specularMass(s:HistorySample)->u32{return select(s.directionObservations,0u,(s.directionObservations&SPECULAR_UPDATE)!=0u);}
+fn specularMerge(a:HistorySample,b:HistorySample)->HistorySample{
+  var result=a;let mass=f32(specularMass(a))+f32(specularMass(b));
+  if mass>0.{let alpha=f32(specularMass(b))/mass;result.contribution=mix(a.contribution,b.contribution,alpha);result.directionDirect=mix(a.directionDirect,b.directionDirect,alpha);}
+  result.directionUpdates=a.directionUpdates+min(b.directionUpdates,0x7fffffffu-a.directionUpdates);
+  result.directionObservations=specularMass(a)+min(specularMass(b),0x7fffffffu-specularMass(a));
+  return result;
+}
+`;
+
 /** A transport prefix, not an in-flight path: only its last outgoing ray persists. */
 export const specularConnectionWGSL = /*wgsl*/ `
 const CONNECTION_DEPTH=0x00ffffffu;
@@ -8,6 +39,7 @@ const CONNECTION_CLOSED=0x40000000u;
 const CONNECTION_RESOLVED=0x80000000u;
 fn connectionReflective(face:u32)->bool{let m=materials[faces[face].materialIdx];return m.metallic>0.||m.transmission>0.;}
 fn connectionPending(c:SpecularConnection)->bool{return c.state!=0u&&(c.state&(CONNECTION_CLOSED|CONNECTION_RESOLVED))==0u;}
+${specularStatisticsWGSL}
 fn connectionRay(c:SpecularConnection)->Ray{
   let n=worldNormalForGeometry(Geometry(c.origin,1.,c.face,c.object));
   return Ray(offsetRay(c.origin,select(-n,n,dot(n,c.direction)>=0.)),c.direction);
@@ -72,7 +104,7 @@ fn waveCommit(slot:u32){
       sample.contribution=c.direct+c.weight*suffix;
       c.state|=select(CONNECTION_CLOSED,CONNECTION_RESOLVED,job.stage.w>0u);
     }
-    c.frame=frame.counter+1u;sample.connection=c;sample.directionUpdates=u32(observed);sample.directionObservations=0u;sample.birth=frame.counter+1u;
+    c.frame=frame.counter+1u;sample.connection=c;sample.directionUpdates=u32(observed);sample.directionObservations=SPECULAR_UPDATE|((rayJob.selected&0x7fffffffu)+1u);sample.birth=rayConnectionSource.birth;
     if all(abs(sample.contribution)<vec3f(f32max))&&all(abs(c.direct)<vec3f(f32max))&&all(abs(c.weight)<vec3f(f32max)){rescueWriteFresh(slot,sample);}
   }
   rayReleaseObservation(job.metadata.x,rayJob.serial);

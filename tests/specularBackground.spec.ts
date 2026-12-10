@@ -1,7 +1,13 @@
 import { expect, it } from 'vitest';
 import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
-import { SampleRetention, ShadingModel, SkyboxType } from '../src/store';
+import {
+  cacheRecordWords,
+  SampleRetention,
+  ShadingModel,
+  SkyboxType,
+} from '../src/store';
+import { sparseRecordFields } from '../src/sparseHistory';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
 
@@ -26,9 +32,9 @@ it('keeps the sky radiance when a saved glass chain resumes into a miss', async 
       secondaryDepthResolution: 8,
     },
     gBuffer: {
-      samples: 2,
-      neighborSamples: 1,
-      graceSamples: 1,
+      samples: 1,
+      neighborSamples: 0,
+      graceSamples: 0,
       layers: 3,
       policy: SampleRetention.KeepFirst,
     },
@@ -74,13 +80,63 @@ it('keeps the sky radiance when a saved glass chain resumes into a miss', async 
         },
       ],
     });
+    console.info('Single-slot specular fixture loaded');
     state.setCamera([0, 0, 0], [0, 0, 0, 1]);
     for (let frame = 0; frame < 24; frame++) await renderer.renderFrame(frame);
-    const image = (await renderer.captureLinear()).pixels;
+    console.info('Single-slot specular fixture reached frame 24');
+    let image = (await renderer.captureLinear()).pixels;
+    // A bounded reservoir may pick a newly pending representative. Wait for a
+    // completed frame rather than assuming every chain finishes at frame 24.
+    for (
+      let frame = 24;
+      frame < 80 && image.some((v, i) => i % 4 === 3 && v === 0);
+      frame++
+    ) {
+      await renderer.renderFrame(frame);
+      image = (await renderer.captureLinear()).pixels;
+    }
     for (let p = 0; p < image.length; p += 4) {
       expect(image[p + 3]).toBeGreaterThan(0);
       for (let c = 0; c < 3; c++) expect(image[p + c]).toBeCloseTo(0.2, 3);
     }
+    const words = cacheRecordWords(state.store),
+      fields = sparseRecordFields(words);
+    const mass = async () => {
+      const raw = new Uint32Array(
+        await renderer.readBuffer('Stable cache point pool')
+      );
+      const groups = new Map<string, number>();
+      for (let point = 0; point < Math.min(raw[0], raw[2]); point++)
+        if (
+          (raw[4 + raw[2] * words + point] & 1) !== 0 &&
+          (raw[4 + point * words + 7] & 0x7fffffff) === 0
+        ) {
+          const base = 4 + point * words;
+          const key = [
+            ...raw.slice(base, base + 4),
+            ...raw.slice(
+              base + fields.direction + 8,
+              base + fields.direction + 11
+            ),
+          ].join(',');
+          groups.set(
+            key,
+            (groups.get(key) ?? 0) + raw[base + fields.connection + 16]
+          );
+        }
+      return groups;
+    };
+    const before = await mass();
+    for (let frame = 80; frame < 84; frame++) await renderer.renderFrame(frame);
+    const after = await mass();
+    const oldMass = [...before.values()].reduce((a, b) => a + b, 0),
+      newMass = [...before.keys()].reduce((a, k) => a + (after.get(k) ?? 0), 0);
+    console.info('Occupied Keep-first query mass', {
+      before: oldMass,
+      after: newMass,
+      groups: before.size,
+    });
+    expect(newMass).toBeGreaterThan(oldMass);
     expect(errors).toEqual([]);
     expect(state.runtime.error).toBe('');
   } finally {
@@ -88,4 +144,4 @@ it('keeps the sky radiance when a saved glass chain resumes into a miss', async 
     state.disposeState();
     canvas.remove();
   }
-}, 120000);
+}, 240000);

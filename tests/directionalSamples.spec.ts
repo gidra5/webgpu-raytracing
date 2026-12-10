@@ -3,6 +3,7 @@ import { createGPU } from '../src/gpu';
 import { sampleHistoryTypes } from '../src/shaders/sampleHistory';
 import { radianceGradientShader } from '../src/shaders/radianceGradient';
 import { cacheExactShader } from '../src/shaders/directionalSamples';
+import { specularStatisticsWGSL } from '../src/rays/connections';
 import {
   sparseHistoryLayout,
   sparseRecordFields,
@@ -224,11 +225,11 @@ it.each([false, true])(
       });
     try {
       const p = gpu.computePipeline({
-        shader: (
-          x
-        ) => `struct HistorySample{position:vec3f,faceIdx:u32,direction:vec3f,objectIdx:u32,frontFace:u32,directionOutgoing:vec3f}
+        shader: (x) => `
+      ${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, false, sparseHistoryLayout([{ width: 1, height: 1, layers: 1 }], 1, physical ? 40 : 17, true))}
+      ${physical ? `fn connectionPending(c:SpecularConnection)->bool{return c.state!=0u&&(c.state&0xc0000000u)==0u;}${specularStatisticsWGSL}` : ''}
       ${cacheExactShader(true, physical)}${x.bindVarBuffer('storage', 'output:array<u32>', output)}
-      @compute @workgroup_size(1)fn main(){let a=HistorySample(vec3f(1,2,3),4u,vec3f(0,0,1),5u,1u,vec3f(0,1,0));var b=a;output[0]=u32(cacheExact(a,b));b.direction=normalize(vec3f(.1,0,1));output[1]=u32(cacheExact(a,b));b=a;b.position.x+=.1;output[2]=u32(cacheExact(a,b));b=a;b.frontFace=0u;output[3]=u32(cacheExact(a,b));b=a;b.directionOutgoing=vec3f(1,0,0);output[4]=u32(cacheExact(a,b));b=a;output[5]=u32(cacheExact(a,b));}`,
+      @compute @workgroup_size(1)fn main(){var a:HistorySample;a.position=vec3f(1,2,3);a.faceIdx=4u;a.direction=vec3f(0,0,1);a.objectIdx=5u;a.frontFace=1u;${physical ? 'a.directionOutgoing=vec3f(0,1,0);' : ''}var b=a;output[0]=u32(cacheExact(a,b));b.direction=normalize(vec3f(.1,0,1));output[1]=u32(cacheExact(a,b));b=a;b.position.x+=.1;output[2]=u32(cacheExact(a,b));b=a;b.frontFace=0u;output[3]=u32(cacheExact(a,b));b=a;${physical ? 'b.directionOutgoing=vec3f(1,0,0);' : ''}output[4]=u32(cacheExact(a,b));b=a;output[5]=u32(cacheExact(a,b));}`,
       });
       const encoder = gpu.device.createCommandEncoder();
       gpu.computePass(encoder, {}, (pass) => {

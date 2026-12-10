@@ -157,7 +157,7 @@ fn waveShadeStep(slot:u32){
   var job=rayJob.data;
   sampleContext.vertex=job.stage.y;
   surfaceLod=job.geometric.w;
-  let bounce=job.stage.y;${o.physicalDirectional ? 'rayCachedBSDFReady=false;' : ''}
+  let bounce=job.stage.y;${o.physicalDirectional ? 'rayCacheScale=1.;rayCacheOffset=vec3f(0);' : ''}
   if job.stage.x==0u {
     let hit=BVHIntersectionResult(job.hitIds.z!=0u,job.hit.xyz,job.hitIds.x,job.hitIds.y);
     // Known-fragment targets bypass camera queries altogether.
@@ -220,13 +220,14 @@ fn waveShadeStep(slot:u32){
   }
   job.local+=vec4f(waveEnvironment(&job),0);
   job.local+=vec4f(waveSun(&job),0);
+  ${o.physicalDirectional ? 'job.local=vec4f(job.local.xyz*rayCacheScale+rayCacheOffset,0);' : ''}
   {
     job.vertices[bounce].local=vec4f(job.local.xyz,${o.directional ? 'job.vertices[bounce].local.w' : '0.'});
     job.vertices[bounce].emission=vec4f(job.surface.emission,${o.directional ? 'job.vertices[bounce].emission.w' : '0.'});
     job.vertices[bounce].identity.w=job.hitIds.w;
     job.stage.w=bounce+1u;
     if bounce+1u>=${vertices}u${o.physicalDirectional ? '&&!connectionReflective(job.vertices[bounce].identity.x)' : ''}{rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;}
-    ${o.coherent ? `var uv=sample2D(${SampleDimension.BSDF}u);if bounce==0u{uv=giCoherent2(uv,sampleContext.pixel,job.metadata.z,sampleContext.depthLayer,vec2u(viewport.x,job.metadata.w),0x735a2d97u);}var next=sampleBSDFWithUV(job.surface,-job.ray.dir,uv);` : o.physicalDirectional ? 'var next:BSDFSample;if rayCachedBSDFReady{next=rayCachedBSDF;rayCachedBSDFReady=false;}else{next=sampleBSDF(job.surface,-job.ray.dir);}' : 'var next=sampleBSDF(job.surface,-job.ray.dir);'}
+    ${o.coherent ? `var uv=sample2D(${SampleDimension.BSDF}u);if bounce==0u{uv=giCoherent2(uv,sampleContext.pixel,job.metadata.z,sampleContext.depthLayer,vec2u(viewport.x,job.metadata.w),0x735a2d97u);}var next=sampleBSDFWithUV(job.surface,-job.ray.dir,uv);` : 'var next=sampleBSDF(job.surface,-job.ray.dir);'}
     ${
       o.directional
         ? `if bounce==0u&&rayJob.selected!=0xffffffffu&&abs(job.vertices[0].edge.w)>0.{
@@ -236,10 +237,11 @@ fn waveShadeStep(slot:u32){
     }`
         : ''
     }
+    ${o.physicalDirectional ? 'next.weight*=rayCacheScale;' : ''}
     var edge=next.weight;let throughput=job.throughput.xyz*edge;
     if !(next.pdf>0.)||!all(abs(throughput)<vec3f(f32max))${o.directional ? (o.physicalDirectional ? '||all(next.weight==vec3f(0))' : '') : '||max(throughput.x,max(throughput.y,throughput.z))<1e-8'}{
       ${o.directional ? `let packed=directionalPack(job.geometric.xyz);job.vertices[bounce].edge=vec4f(0,0,0,${o.physicalDirectional ? '-1' : '1'});job.vertices[bounce].local.w=packed.x;job.vertices[bounce].emission.w=packed.y;` : ''}
-      ${o.physicalDirectional ? 'job.vertices[bounce].outgoing=vec4f(select(-job.ray.dir,normalize(viewMatrix[3].xyz-job.vertices[bounce].point.xyz),bounce==0u&&rayJob.selected==0xffffffffu),0);job.vertices[bounce].transport=vec4f(0);' : ''}
+      ${o.physicalDirectional ? 'job.vertices[bounce].outgoing=vec4f(-job.ray.dir,0);job.vertices[bounce].transport=vec4f(0);' : ''}
       rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;
     }
     if bounce>=2u${o.directional ? '&&false' : ''}{
@@ -249,7 +251,7 @@ fn waveShadeStep(slot:u32){
       }edge/=survive;
     }
     job.vertices[bounce].edge=vec4f(edge,${o.directional ? (o.physicalDirectional ? 'select(next.pdf,-next.pdf,next.delta)' : 'next.pdf') : '0.'});
-    ${o.physicalDirectional ? 'job.vertices[bounce].outgoing=vec4f(select(-job.ray.dir,normalize(viewMatrix[3].xyz-job.vertices[bounce].point.xyz),bounce==0u&&rayJob.selected==0xffffffffu),0);job.vertices[bounce].transport=vec4f(next.weight,0);' : ''}
+    ${o.physicalDirectional ? 'job.vertices[bounce].outgoing=vec4f(-job.ray.dir,0);job.vertices[bounce].transport=vec4f(next.weight,0);' : ''}
     ${o.directional ? 'let packedDirection=directionalPack(next.direction);job.vertices[bounce].local.w=packedDirection.x;job.vertices[bounce].emission.w=packedDirection.y;' : ''}
     job.throughput=vec4f(job.throughput.xyz*edge,${o.physicalDirectional ? 'select(next.pdf,-next.pdf,next.delta)' : 'next.pdf'});
     ${o.physicalDirectional ? 'let offsetNormal=select(-job.geometric.xyz,job.geometric.xyz,dot(job.geometric.xyz,next.direction)>=0.);job.point=vec4f(offsetRay(job.vertices[bounce].point.xyz,offsetNormal),0);' : ''}

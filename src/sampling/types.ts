@@ -29,6 +29,7 @@ export enum SampleDimension {
   GISharedBase = 232,
   // Hashed control draw, outside the bounded low-discrepancy dimensions.
   Visibility = 256,
+  CacheReuse = 257,
 }
 export const BOUNCE_DIMENSIONS = 12;
 export const SOBOL_DIMENSIONS = 256;

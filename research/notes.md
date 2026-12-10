@@ -128,3 +128,9 @@ how does layer resolution scaling work? because depth peeling kind of relies on 
 
 
 uv gradient fill disabled with cache fill?
+
+as we reproject, we adjust samples based on taylor terms. but that is an approximation, and to adjust it we can retrace adjusted path and update the values accordingly, then iterate as usual fixing more and more of the path prefix.
+
+whats useful is that we dont really need to keep full paths to identify their contributions. its enough to keep track of outgoing ray, throughput and light contributions and statistical weight. Because even if multiple paths contribute effectively the same light because of same out ray and light path info, the weight of that contribution depends on how many paths share the same parameters. That means we can actually keep the sample representation finite, instead of arbitrarily deep depending on the specific path.
+
+testing on different gpus to see how it scales with more cores and memory (bandwidth)

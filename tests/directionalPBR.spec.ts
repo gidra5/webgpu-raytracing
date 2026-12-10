@@ -69,9 +69,10 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
       ${x.bindVarBuffer('storage', 'output:array<vec4f>', output)}
       fn rayPublishObservation(slot:u32){output[slot]=vec4f(rayJob.data.vertices[1].emission.xyz,rayJob.data.terminal.x);}
       const CACHE_NONE=0xffffffffu;const f32max=3.402823e38;
-      const CONNECTION_DEPTH=0x00ffffffu;const CONNECTION_DELTA=0x20000000u;const CONNECTION_CLOSED=0x40000000u;const CONNECTION_RESOLVED=0x80000000u;
+      const CONNECTION_DEPTH=0x00ffffffu;const CONNECTION_DELTA=0x20000000u;const CONNECTION_CLOSED=0x40000000u;const CONNECTION_RESOLVED=0x80000000u;const SPECULAR_UPDATE=0x80000000u;
+      fn connectionPending(c:SpecularConnection)->bool{return c.state!=0u&&(c.state&0xc0000000u)==0u;}
       struct Frame{counter:u32}var<private> frame:Frame;
-      var<private> rayConnectionActive:bool;struct RayConnectionSource{position:vec3f,face:u32,object:u32,side:u32,priority:u32,value:vec3f,direct:vec3f,direction:vec3f,pdf:f32,outgoing:vec3f,transport:vec3f,connection:SpecularConnection}var<private> rayConnectionSource:RayConnectionSource;var<private> rayCachedConnection:SpecularConnection;
+      var<private> rayConnectionActive:bool;struct RayConnectionSource{position:vec3f,face:u32,object:u32,side:u32,priority:u32,birth:u32,value:vec3f,direct:vec3f,direction:vec3f,pdf:f32,outgoing:vec3f,transport:vec3f,connection:SpecularConnection}var<private> rayConnectionSource:RayConnectionSource;var<private> rayCachedConnection:SpecularConnection;
       var<private> childDirect:vec3f;var<private> rootValue:vec3f;
       fn connectionReflective(face:u32)->bool{return false;}
       fn directionalUnpack(p:vec2f)->vec3f{return vec3f(0,0,1);}

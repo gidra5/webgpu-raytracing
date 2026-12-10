@@ -650,24 +650,52 @@ eight interfaces bounds cycles. These are jobs in the common ray allowance;
 zero allowance freezes the connection. Importance normalization uses allocated
 points, rather than unused pool capacity, through an existing control word.
 
-Presentation weights merged packets by their independent proposal counts.
-Repeated tail refinements do not increase those counts; rare Fresnel branches
-therefore cannot acquire the same weight as frequently drawn branches merely by
-surviving in storage. With stochastic stopping enabled, pixels containing merged
-proposals collect their full list, reusing the existing presentation tag;
-uniform packet stopping would distort unequal multiplicities.
+PBR query groups use exact position, object/triangle/side and the arriving ray
+(the stored direction toward the previous vertex). The selected next direction
+is path state, not the query key. Completed paths merge when their endpoint ray,
+endpoint identity, depth/status, prefix multiplier/local sum and root transport/
+direct term agree. Continuous proposals additionally retain their direction/PDF
+identity for presentation's BRDF reweighting. Pending realizations remain separate.
+
+Presentation weights packets by their represented observation mass. Equivalent
+paths add that mass and combine compatible tail observations; refinement does not
+add new mass. If a group is full, count-weighted reservoir selection combines its
+existing representatives and the new observation into one representative with
+their total mass. Thus Keep first cannot repeatedly count an existing branch
+while rejecting every new branch. Selection ignores RGB, branch type and completion
+status. Other query groups follow the configured retention policy without a
+completed-path preference. Replacement retires the victim query's other members
+in that cell rather than selectively removing one represented branch. Full
+Keep-first buckets still process merge/resampling offers. Directional PBR refreshes
+presentation indexing after admission because merging can remove references;
+the additive-only Keep-first shortcut remains enabled for other shading paths.
+With stochastic stopping enabled, merged packets still
+collect their full list; uniform packet stopping would distort unequal masses.
 
 Unfinished prefixes have accumulation count zero and cannot dilute a completed
-lighting estimate. Primary replacement favors usable completed observations;
-other storage still retains pending paths. Exact PBR identity includes both the
-sampled lighting direction and the generating outgoing/view direction, so
-unrelated mirror/glass paths are not merged. The incoming-ray lookup can reuse a
-resolved compatible packet and its folded endpoint after a discrete event,
-without retracing the intervening interfaces. The BSDF event is chosen first;
-lookup matches both directions, so a cached Fresnel reflection cannot substitute
-for refraction. A miss continues tracing the same proposal. This optional
-intermediate-ray shortcut searches the perspective grids of enabled views,
-with same-surface spatial tolerance and the existing strict directional
-tolerance. Points stored in auxiliary planes still receive continuation jobs.
-Presentation reads all planes' resulting cached radiance; it performs no
-extra path traversal. GI propagation remains disabled for directional samples.
+lighting estimate. Their mass is retained, and current-view pending own points
+count toward scheduling coverage so they can finish. Pending extension jobs claim
+an existing admission-counter hash slot during tracing, avoiding outcome-dependent
+tie-breaking between competing extensions. Claims use existing scratch, cleared
+before admission. Staged continuation updates identify the original handle and
+birth; resampling retains a winning old handle so discarded-path updates cannot
+overwrite another realization. No payload buffers or persistent path queues are
+added.
+
+The intermediate-ray lookup chooses a complete representative by observation
+mass, before choosing a new BSDF event. Position and arriving direction match
+exactly; it searches perspective grids of enabled views. It does not match the
+next direction. To correct finite-cache admission/completion/eviction effects,
+the estimator returns baseline B with probability 1/2, or traces a fresh independent
+BSDF proposal and returns 2\*F-B with probability 1/2. Its conditional mean is F
+for arbitrary B. Signed corrections are retained in linear radiance and folded
+into the path's local sum and transport. Reuse and roulette use distinct random
+dimensions. Missing groups trace normally. Points stored in auxiliary planes
+still receive continuation jobs. Presentation reads all planes' resulting cached
+radiance; it performs no extra path traversal. GI propagation remains disabled
+for directional samples.
+
+These guarantees concern completed observations at a fixed radiance query.
+Budgeted unfinished chains cause transient missing coverage, and optional Taylor
+reconstruction or cross-view BRDF reweighting remain approximations; this change
+does not establish unbiasedness for the entire interactive image pipeline.

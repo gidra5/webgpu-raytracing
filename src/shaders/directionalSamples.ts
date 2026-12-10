@@ -2,6 +2,12 @@ import { replaceShaderFunction } from './directionalDerivatives';
 /** A hemisphere stereographic chart has two coordinates and no azimuth seam.
  * The basis follows the oriented geometric triangle, independently of camera. */
 export function cacheExactShader(directional: boolean, physical = false) {
+  if (physical)
+    return `fn cacheExact(a:HistorySample,b:HistorySample)->bool{
+    if !specularSameQuery(a,b){return false;}
+    if a.connection.state==0u&&b.connection.state==0u{return all(a.direction==b.direction);}
+    return specularEquivalent(a,b);
+  }`;
   return `fn cacheExact(a:HistorySample,b:HistorySample)->bool{return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position)${directional ? '&&all(a.direction==b.direction)' : ''}${physical ? '&&all(a.directionOutgoing==b.directionOutgoing)' : ''};}`;
 }
 export const directionalSamplesWGSL = /*wgsl*/ `
@@ -80,6 +86,9 @@ export function directionalSamplesShader(physical: boolean) {
     return materials[faces[sample.faceIdx].materialIdx].metallic<0.||directionalSameView(sample);
   }
   fn directionalEligible(sample:HistorySample)->bool{
+    // A partial chain has no lighting observation yet. Its reservoir mass is
+    // retained for completion, but cannot dilute completed presentation samples.
+    if connectionPending(sample.connection){return false;}
     let m=materials[faces[sample.faceIdx].materialIdx];
     if sample.directionPDF>0.{
       // Earlier direct-only fallback packets used a continuous PDF. Such a

@@ -24,6 +24,7 @@ import {
   SampleRetention,
   supportsCacheShading,
   usesLegacyGI,
+  usesDirectionalPBR,
   rayLightingDepth,
   usesRadianceDerivativeFit,
   cacheRecordWords,
@@ -947,6 +948,10 @@ export function createSecondaryCache(
     rayBeginBatch(encoder: GPUCommandEncoder) {
       const r = resources();
       if (!r) return;
+      // Reuse the otherwise idle admission counters for bounded pending-path
+      // claims during tracing; retainFresh clears them before admission.
+      if (usesDirectionalPBR(state.store))
+        encoder.clearBuffer(r.input, r.offerCountWord * 4, r.countCells * 4);
       // Clear immediately before the next writers, once per batch. Frames with
       // no jobs do not touch the correction workset.
       const gi = giResources();
@@ -1047,6 +1052,7 @@ export function createSecondaryCache(
         classifiedPresentation &&
         !r.diagnosticCapacity &&
         state.store.gBuffer.policy === SampleRetention.KeepFirst &&
+        !usesDirectionalPBR(state.store) &&
         (!import.meta.env.DEV || incrementalCacheClassification)
       ) {
         dispatch(

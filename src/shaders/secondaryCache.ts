@@ -1,4 +1,5 @@
 import { specularConnectionWGSL } from '../rays/connections';
+import { specularAdmissionWGSL } from './specularAdmission';
 import {
   SampleRetention,
   usesLegacyGI,
@@ -74,6 +75,8 @@ export default (
     primaryCells = P / C,
     total = P + r.slots;
   const recordFields = sparseRecordFields(r.recordWords);
+  const keepFirstVacanciesOnly =
+    s.gBuffer.policy === SampleRetention.KeepFirst && !recordFields.physical;
   // All ordinary retention policies share indexed offers. Policy-specific
   // ordering and admission decide which observations survive a contested cell.
   const directOffers = !r.independentOwners && !r.backwardOnly;
@@ -254,8 +257,10 @@ export default (
       : ''
   }}
   ${cacheExactShader(recordFields.directional, recordFields.physical)}
+  ${recordFields.physical && r.primaryLayout.shared ? specularAdmissionWGSL : ''}
   // Existing cache indices are the spatial lookup; no second point hash table.
   fn cacheFindExact(point:HistorySample)->u32{
+    ${recordFields.physical ? 'var groupFound=CACHE_NONE;' : ''}
     ${cellSignatures ? 'let triangleBit=cacheTriangleBit(point.faceIdx,point.objectIdx);' : ''}
     ${r.nativeLayout ? 'let camera=rescueLocal(point.position);let view=cacheViewOwner(camera,rescueConfig.bounds.xy);let local=cacheViewPoint(camera,view);' : ''}
     for(var plane=0u;plane<rescueConfig.pad.w;plane++){
@@ -268,10 +273,19 @@ export default (
           ${cellSignatures ? 'let packed=cachePackedCounts(cell);let count=cacheCountFromPacked(packed);if count==0u||!cacheSignatureAllows(packed,triangleBit){continue;}' : 'let count=cacheCount(cell);if count==0u{continue;}'}let points=cacheCurrentCellPoints(cell);
           for(var k=0u;k<count;k++){let handle=cacheCurrentCellPoint(points,k);if handle==0u{continue;}let at=(handle-1u)*${r.recordWords}u;
             let packed=pointPool.values[at+7u];if packed!=(point.objectIdx|(point.frontFace<<31u))||pointPool.values[at+3u]!=point.faceIdx{continue;}
-            if all(point.position==bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u])))${recordFields.directional ? `&&all(point.direction==bitcast<vec3f>(vec3u(pointPool.values[at+${recordFields.direction}u],pointPool.values[at+${recordFields.direction + 1}u],pointPool.values[at+${recordFields.direction + 2}u])))` : ''}{return base+k;}}
+            ${
+              recordFields.physical
+                ? `
+            if !all(point.position==bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u]))){continue;}
+            if !all(point.directionOutgoing==bitcast<vec3f>(vec3u(pointPool.values[at+${recordFields.direction + 8}u],pointPool.values[at+${recordFields.direction + 9}u],pointPool.values[at+${recordFields.direction + 10}u]))){continue;}
+            if (point.directionObservations&SPECULAR_UPDATE)!=0u{if (point.directionObservations&0x7fffffffu)==handle&&point.birth==pointPool.values[at+8u]{return base+k;}continue;}
+            var raw:array<u32,${r.recordWords}>;for(var w=0u;w<${recordFields.gradient}u;w++){raw[w]=pointPool.values[at+w];}if cacheExact(point,auxSparseDecode(raw)){return base+k;}if groupFound==CACHE_NONE{groupFound=base+k;}
+            `
+                : `if all(point.position==bitcast<vec3f>(vec3u(pointPool.values[at],pointPool.values[at+1u],pointPool.values[at+2u])))${recordFields.directional ? `&&all(point.direction==bitcast<vec3f>(vec3u(pointPool.values[at+${recordFields.direction}u],pointPool.values[at+${recordFields.direction + 1}u],pointPool.values[at+${recordFields.direction + 2}u])))` : ''}{return base+k;}`
+            }}
         }
       }}
-    }return CACHE_NONE;
+    }return ${recordFields.physical ? 'groupFound' : 'CACHE_NONE'};
   }
   `
       : ''
@@ -313,10 +327,8 @@ export default (
   fn cacheGroupForCounts(source:u32,sample:HistorySample,cell:u32,n:vec3u)->u32{return cacheGroupForCountsCore(source,sample,cell,n,cacheCore(sample,cell));}
   fn cacheAdmissionGroup(source:u32,sample:HistorySample,cell:u32)->u32{return cacheGroupForCounts(source,sample,cell,cacheCounts(cell));}
   fn cacheRoom(source:u32,sample:HistorySample,cell:u32)->bool{return cacheAdmissionGroup(source,sample,cell)!=CACHE_NONE;}
-  // Primary own slots favor observations usable by this camera. Secondary
-  // planes and neighbor/grace slots still retain other directional packets.
+  // Retention ordering must not inspect radiance, branch or completion status.
   fn cacheReplacementBefore(a:HistorySample,b:HistorySample,cell:u32,group:u32)->bool{
-    ${recordFields.physical && s.gBuffer.policy === SampleRetention.ReplaceOldest ? 'if cell<CACHE_PRIMARY_CELLS&&group==0u{let av=directionalEligible(a)&&directionalHasCurrentDirect(a)&&(a.directionUpdates>0u||!connectionPending(a.connection));let bv=directionalEligible(b)&&directionalHasCurrentDirect(b)&&(b.directionUpdates>0u||!connectionPending(b.connection));if av!=bv{return av;}}' : ''}
     return sampleBefore(a,b);
   }
   fn cacheReplacement(sample:HistorySample,cell:u32,group:u32,n:vec3u)->u32{
@@ -330,12 +342,26 @@ export default (
   fn cachePrepareAdmission(source:u32,cell:u32,sample:HistorySample)->CacheAdmission{
     var n=cacheCounts(cell);let count=n.x+n.y+n.z;
     ${
+      recordFields.physical && r.primaryLayout.shared
+        ? `
+    if (sample.directionObservations&SPECULAR_UPDATE)!=0u{
+      for(var k=0u;k<count;k++){if specularUpdateMatches(sample,cacheCurrent(cacheBase(cell)+k),cachePointHandle(cacheBase(cell)+k,true)){return CacheAdmission(CACHE_NONE,CACHE_NONE,k);}}
+      return CacheAdmission(CACHE_NONE,CACHE_NONE,CACHE_NONE);
+    }
+    var querySlot=CACHE_NONE;
+    for(var k=0u;k<count;k++){if specularSameQuery(sample,cacheCurrent(cacheBase(cell)+k)){querySlot=k;break;}}
+    `
+        : ''
+    }
+    ${
       usesLegacyGI(s) || r.primaryLayout.shared
         ? `for(var k=0u;k<count;k++){let previous=cacheCurrent(cacheBase(cell)+k);if ${r.primaryLayout.shared ? 'cacheExact' : 'giSamePoint'}(sample,previous){
       return CacheAdmission(CACHE_NONE,CACHE_NONE,k);}}`
         : ''
     }
-    let group=cacheAdmissionGroup(source,sample,cell);if group==CACHE_NONE{return CacheAdmission(CACHE_NONE,CACHE_NONE,CACHE_NONE);}
+    let group=cacheAdmissionGroup(source,sample,cell);
+    ${recordFields.physical && r.primaryLayout.shared ? 'if source>=CACHE_SOURCE_COUNT&&querySlot!=CACHE_NONE&&(group==CACHE_NONE||cachePointPressure()||n[group]>=select(select(' + r.graceCapacity + 'u,' + r.neighborCapacity + 'u,group==1u),' + s.gBuffer.samples + 'u,group==0u)){return CacheAdmission(3u,CACHE_NONE,querySlot);}' : ''}
+    if group==CACHE_NONE{return CacheAdmission(CACHE_NONE,CACHE_NONE,CACHE_NONE);}
     let limit=select(select(${r.graceCapacity}u,${r.neighborCapacity}u,group==1u),${s.gBuffer.samples}u,group==0u);
     var replacement=CACHE_NONE;if n[group]>=limit||(source>=CACHE_SOURCE_COUNT&&cachePointPressure()){replacement=cacheReplacement(sample,cell,group,n);if replacement==CACHE_NONE{return CacheAdmission(CACHE_NONE,CACHE_NONE,CACHE_NONE);}}
     return CacheAdmission(group,replacement,CACHE_NONE);
@@ -344,7 +370,23 @@ export default (
     var n=cacheCounts(cell);let count=n.x+n.y+n.z;
     if admission.existingSlot!=CACHE_NONE{
       ${
-        recordFields.directional
+        recordFields.physical && r.primaryLayout.shared
+          ? `if source>=CACHE_SOURCE_COUNT{
+        if admission.group==3u{cacheResampleSpecular(cell,admission.existingSlot,sample,source);return true;}
+        let handle=cachePointHandle(cacheBase(cell)+admission.existingSlot,true);if handle==0u{return false;}
+        var previous=cacheCurrent(cacheBase(cell)+admission.existingSlot);
+        if (sample.directionObservations&SPECULAR_UPDATE)!=0u{
+          if !specularUpdateMatches(sample,previous,handle){return false;}
+          if sample.directionUpdates>0u{let alpha=1./f32(previous.directionUpdates+1u);previous.contribution=mix(previous.contribution,sample.contribution,alpha);previous.directionUpdates++;}
+          if connectionNewer(sample.connection,previous.connection){previous.connection=sample.connection;}
+        }else{previous=specularMerge(previous,sample);}
+        pointPoolWrite(handle-1u,auxSparseEncode(previous));pointPoolSetReconstructed(handle-1u,false);cacheMergeSpecularAt(cell,admission.existingSlot);return true;
+      }`
+          : ''
+      }
+      ${
+        recordFields.directional &&
+        !(recordFields.physical && r.primaryLayout.shared)
           ? `if source>=CACHE_SOURCE_COUNT{
         let handle=cachePointHandle(cacheBase(cell)+admission.existingSlot,true);if handle==0u{return false;}
         var previous=cacheCurrent(cacheBase(cell)+admission.existingSlot);let count=previous.directionUpdates;
@@ -368,8 +410,9 @@ export default (
       return true;
     }
     let group=admission.group;if group==CACHE_NONE{return false;}
+    ${recordFields.physical && r.primaryLayout.shared ? 'var retiredQuery:HistorySample;if admission.replacement!=CACHE_NONE{retiredQuery=cacheCurrent(cacheBase(cell)+admission.replacement);}' : ''}
     ${r.primaryLayout.shared ? `var point=0u;if source<CACHE_SOURCE_COUNT{point=cachePointHandle(source,false);}else{point=providedPoint;if point==CACHE_NONE{point=pointPoolAllocate()+1u;}if point==0u{return false;}pointPoolWrite(point-1u,auxSparseEncode(sample));pointPoolSetReconstructed(point-1u,false);${compactSources && raySchedulerActive(s) ? 'cacheSetOwnerPacked(cacheMetadata(source,false),(point<<2u)|1u);' : ''}}` : ''}
-    if admission.replacement!=CACHE_NONE{${r.primaryLayout.shared ? `let evicted=cachePointHandle(cacheBase(cell)+admission.replacement,true);if evicted!=0u&&evicted!=point{pointPoolUnmark(evicted-1u);}cacheReference(cell,admission.replacement,point);` : 'cacheStore(cell,admission.replacement,sample);'}return true;}
+    if admission.replacement!=CACHE_NONE{${r.primaryLayout.shared ? `let evicted=cachePointHandle(cacheBase(cell)+admission.replacement,true);if evicted!=0u&&evicted!=point{pointPoolUnmark(evicted-1u);}cacheReference(cell,admission.replacement,point);` : 'cacheStore(cell,admission.replacement,sample);'}${recordFields.physical && r.primaryLayout.shared ? 'for(var k=count;k>0u;k--){if specularSameQuery(cacheCurrent(cacheBase(cell)+k-1u),retiredQuery){cacheRemoveSpecular(cell,k-1u);}}' : ''}return true;}
     var at=count;if group==0u{at=n.x;}else if group==1u{at=n.x+n.y;}
     let base=cacheBase(cell);var k=count;
     while k>at{${r.primaryLayout.shared ? 'cacheReference(cell,k,cachePointHandle(base+k-1u,true));' : 'cacheStore(cell,k,cacheCurrent(base+k-1u));'}${raySchedulerActive(s) ? '' : 'if cell<CACHE_PRIMARY_CELLS{atomicStore(&rescueInput.inverse[base+k],atomicLoad(&rescueInput.inverse[base+k-1u]));}'}k--;}
@@ -689,7 +732,7 @@ export default (
       cacheSetOwnerState(cacheMetadata(source,false),1u);return;}
     `
       : ''
-  }let cell=cacheChooseOwner(source);rescueSetValue(4u+cacheMetadata(source,false),cell);if cell!=CACHE_NONE{atomicAdd(&rescueInput.offerCounts[cell],1u);}${s.gBuffer.policy === SampleRetention.KeepFirst ? 'else{cacheSetOwnerState(cacheMetadata(source,false),2u);}' : ''}}
+  }${recordFields.physical ? 'if (rescueSource(source).directionObservations&SPECULAR_UPDATE)!=0u{cacheSetOwnerState(cacheMetadata(source,false),2u);return;}' : ''}let cell=cacheChooseOwner(source);rescueSetValue(4u+cacheMetadata(source,false),cell);if cell!=CACHE_NONE{atomicAdd(&rescueInput.offerCounts[cell],1u);}${s.gBuffer.policy === SampleRetention.KeepFirst ? 'else{cacheSetOwnerState(cacheMetadata(source,false),2u);}' : ''}}
   ${r.independentOwners ? `@compute @workgroup_size(64) fn rescueSnapshotCounts(@builtin(global_invocation_id) id:vec3u){let cell=rescueInvocation(id);if cell<CACHE_PRIMARY_CELLS+${r.cells}u{rescueInput.roundCounts[cell]=rescueInput.cellCounts[(1u-rescueConfig.pad.y)*${primaryCells + r.cells}u+cell];}}` : ''}
 
   // Bounded per-cell offers index assigned sources, not orphan payloads. Shared
@@ -697,6 +740,7 @@ export default (
   // Overflowing offers try remaining vacancies in the next placement round.
   fn cacheOfferBefore(a:u32,b:u32,cell:u32)->bool{
     let x=rescueSource(a);let y=rescueSource(b);let xc=cacheCore(x,cell);let yc=cacheCore(y,cell);if xc!=yc{return xc;}
+    ${recordFields.physical ? 'let xu=(x.directionObservations&SPECULAR_UPDATE)!=0u;let yu=(y.directionObservations&SPECULAR_UPDATE)!=0u;if xu!=yu{return xu;}' : ''}
     let ab=sampleBefore(x,y);let ba=sampleBefore(y,x);if ab!=ba{return ab;}return a<b;
   }
 
@@ -714,11 +758,11 @@ export default (
   }
   fn cacheOfferSource(source:u32,cell:u32){
     let base=cacheOfferBase(cell,false);if base==CACHE_NONE{return;}
-    let available=${s.gBuffer.policy === SampleRetention.KeepFirst ? 'cacheStorageLimit(cell)-cacheCount(cell)' : 'cacheStorageLimit(cell)'};
+    let available=${keepFirstVacanciesOnly ? 'cacheStorageLimit(cell)-cacheCount(cell)' : 'cacheStorageLimit(cell)'};
     // Sorting source indices atomically makes contested admission independent
     // of workgroup scheduling. Zero denotes an empty slot; IDs are one-based.
     ${
-      s.gBuffer.policy === SampleRetention.KeepFirst
+      keepFirstVacanciesOnly
         ? `
     let sample=rescueSource(source);var candidate=(source+1u)|select(0u,0x80000000u,cacheCore(sample,cell))|select(0u,0x40000000u,source<CACHE_SOURCE_COUNT);
     for(var k=0u;k<available;k++){
@@ -756,7 +800,7 @@ export default (
     let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+${r.cells}u{return;}
 
     let offered=atomicLoad(&rescueInput.offerCounts[cell]);if offered==0u{return;}
-    let n=min(${s.gBuffer.policy === SampleRetention.KeepFirst ? 'cacheStorageLimit(cell)-cacheCount(cell)' : 'cacheStorageLimit(cell)'},offered);
+    let n=min(${keepFirstVacanciesOnly ? 'cacheStorageLimit(cell)-cacheCount(cell)' : 'cacheStorageLimit(cell)'},offered);
     if n==0u{atomicStore(&rescueInput.offerCounts[cell],0u);return;}
     let base=cacheOfferBase(cell,false);if base==CACHE_NONE{return;}
     for(var k=0u;k<n;k++){
@@ -777,7 +821,7 @@ export default (
     var n=0u;var base=CACHE_NONE;
     if eligible{
       let offered=atomicLoad(&rescueInput.offerCounts[cell]);
-      n=min(${s.gBuffer.policy === SampleRetention.KeepFirst ? 'cacheStorageLimit(cell)-cacheCount(cell)' : 'cacheStorageLimit(cell)'},offered);
+      n=min(${keepFirstVacanciesOnly ? 'cacheStorageLimit(cell)-cacheCount(cell)' : 'cacheStorageLimit(cell)'},offered);
       if n>0u{base=cacheOfferBase(cell,false);if base==CACHE_NONE{n=0u;}}
       if offered>0u&&n==0u{atomicStore(&rescueInput.offerCounts[cell],0u);}
     }
@@ -834,7 +878,7 @@ export default (
   ${
     recordFields.physical
       ? `var<private> cacheDirectSum:vec3f;var<private> cacheDirectWeight:f32;var<private> cacheObservationWeight:f32;
-  fn cacheDirectionalAdd(sample:HistorySample){let observation=directionalObservation(sample);let weight=f32(max(1u,sample.directionObservations));cacheSum+=observation.value*weight;cacheObservationWeight+=weight;cacheWeight+=1.;if observation.hasDirect{cacheDirectSum+=observation.direct*weight;cacheDirectWeight+=weight;}}`
+  fn cacheDirectionalAdd(sample:HistorySample){if !directionalEligible(sample){return;}let observation=directionalObservation(sample);let weight=f32(max(1u,sample.directionObservations));cacheSum+=observation.value*weight;cacheObservationWeight+=weight;cacheWeight+=1.;if observation.hasDirect{cacheDirectSum+=observation.direct*weight;cacheDirectWeight+=weight;}}`
       : ''
   }
   var<private> cacheWeight:f32;
