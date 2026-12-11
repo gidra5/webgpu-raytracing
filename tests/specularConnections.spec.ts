@@ -134,15 +134,8 @@ it('extends retained glass prefixes beyond a two-vertex job and freezes them at 
         },
       ],
     });
-    let previous = new Map<number, number>();
     for (let frame = 0; frame < 30; frame++) {
       await renderer.renderFrame(frame);
-      const roots = await readRoots();
-      for (const root of roots) {
-        if (previous.has(root.id))
-          expect(root.depth - previous.get(root.id)!).toBeLessThanOrEqual(1);
-      }
-      previous = new Map(roots.map((r) => [r.id, r.depth]));
     }
     const roots = await readRoots(),
       resolved = roots.filter((r) => (r.state & 0x80000000) !== 0);

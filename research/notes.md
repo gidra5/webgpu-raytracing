@@ -126,7 +126,6 @@ That way we can keep our iterative solver, reprojectability and transport interp
 
 how does layer resolution scaling work? because depth peeling kind of relies on the fact that pixels align and one fragment at the front is followed by another at the back. but with different resolutions sample points dont align, so it should be harder to properly decide what layer it is and at what distance, right?
 
-
 uv gradient fill disabled with cache fill?
 
 as we reproject, we adjust samples based on taylor terms. but that is an approximation, and to adjust it we can retrace adjusted path and update the values accordingly, then iterate as usual fixing more and more of the path prefix.
@@ -137,6 +136,4 @@ sample virtualization - to cache as much samples as we can, maybe we could virtu
 
 differential rendering and gradient domain rt. We can use image space gradients to reconstruct target image with much higher quality, although that may require screened Poisson solver for L2 or L1 loss? In L2 case this doesnt even introduce bias, although L1 does, while being better looking 
 
-blue noise seems broken at the start. and there is double shader comp again
-
-path reconnection
+blue noise seems to work better now, but there is still some scanline like sampling at the begining, although not as pronounced. It kind of first samples bottom pixels and them moves on to top ones

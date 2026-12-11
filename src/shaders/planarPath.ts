@@ -19,8 +19,8 @@ fn planarSegmentVisible(p:vec3f,n:vec3f,d:vec3f,endpoint:vec3f,targetNormal:vec3
   let end=offsetRay(endpoint,select(targetNormal,-targetNormal,dot(targetNormal,d)>=0.));
   let limit=dot(end-origin,d);return limit>0.&&!sceneAnyHit(Ray(origin,d),limit);
 }
-fn planarVisible(model:OpticalPath,position:vec3f,outgoing:vec3f)->bool{
-  if !opticalIsPlanar(model)||model.data[60]==0u{return false;}
+fn planarPrefixVisible(model:OpticalPath,position:vec3f,outgoing:vec3f)->bool{
+  if !opticalIsPlanar(model){return false;}
   var p=position;var d=-outgoing;var previousNormal=vec3f(0);
   for(var k=0u;k<model.data[0];k++){
     let face=model.data[1u+k*3u];let packed=model.data[2u+k*3u];let object=packed&0x0fffffffu;let side=packed>>31u;let event=(packed>>28u)&7u;
@@ -35,7 +35,7 @@ fn planarVisible(model:OpticalPath,position:vec3f,outgoing:vec3f)->bool{
   }
   // A roulette-terminated observation has no terminal scene segment. Its
   // zero suffix is still a real observation and must not be mistaken for sky.
-  if model.data[60]==3u{return true;}
+  if model.data[60]==0u||model.data[60]==3u{return true;}
   if model.data[60]==2u{return !sceneAnyHit(Ray(offsetRay(p,select(-previousNormal,previousNormal,dot(previousNormal,d)>=0.)),d),f32max);}
   let face=model.data[58];let packed=model.data[59];let object=packed&0x7fffffffu;let n=planarNormal(face,object,packed>>31u);
   let denominator=dot(d,n);if denominator>=-1e-5{return false;}
@@ -43,6 +43,7 @@ fn planarVisible(model:OpticalPath,position:vec3f,outgoing:vec3f)->bool{
   let endpoint=p+travel*d;
   return planarOnFace(endpoint,face,object)&&planarSegmentVisible(p,previousNormal,d,endpoint,n);
 }
+fn planarVisible(model:OpticalPath,position:vec3f,outgoing:vec3f)->bool{return model.data[60]!=0u&&planarPrefixVisible(model,position,outgoing);}
 `;
 export const planarPathWGSL = /*wgsl*/ `
 fn planarNormal(face:u32,object:u32,side:u32)->vec3f{

@@ -336,6 +336,11 @@ async function execute(
       lastInput = persistentInput(command.frame);
       return drawFrame(command.frame);
     case 'start':
+      if (!running) {
+        // Animation resumes from its retained time, not the elapsed pause.
+        state.setRuntime('timings', 'time', 0);
+        state.setRuntime('timings', 'dt', 0);
+      }
       running = true;
       scheduleFrame();
       return;

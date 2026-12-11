@@ -1,5 +1,6 @@
 import { sparseRecordFields } from '../sparseHistory';
 import { planarVisibilityWGSL } from '../shaders/planarPath';
+import { opticalReconnectWGSL } from '../shaders/opticalReconnect';
 
 /** The tracing pass already publishes its complete suffix observations into
  * fresh records. Differentiate these immutable observations in a separate
@@ -12,6 +13,85 @@ export function rayOpticsWGSL(
   const f = sparseRecordFields(words);
   if (!f.optical) return '';
   return /*wgsl*/ `
+${opticalReconnectWGSL}
+fn opticalRetained(handle:u32)->HistorySample{
+  let at=(handle-1u)*${words}u;var raw:array<u32,${words}>;
+  for(var w=0u;w<${f.gradient}u;w++){raw[w]=pointPoolLoad(at+w);}return auxSparseDecode(raw);
+}
+const OPTICAL_SUFFIX_CANDIDATES=4u;
+struct OpticalSuffixCandidates{handles:array<u32,4>,ranks:array<f32,4>}
+fn opticalSuffix(hit:HistorySample,depth:u32,index:u32)->OpticalSuffixCandidates{
+  var selected:OpticalSuffixCandidates;for(var k=0u;k<OPTICAL_SUFFIX_CANDIDATES;k++){selected.ranks[k]=f32max;}
+  let identity=hit.objectIdx|(hit.frontFace<<31u);
+  for(var plane=0u;plane<rescueConfig.pad.w;plane++){
+    let q=cacheCoordinates(hit,plane,false);if !(q.z>0.)||!all(abs(q)<vec3f(f32max)){continue;}
+    for(var layer=0u;layer<cacheGIPlaneLayers(plane);layer++){
+      let size=cacheLayerSize(plane,layer);let mid=vec2i(floor(cacheLayerXY(q.xy,plane,layer)));
+      for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+        let xy=mid+vec2i(x,y);if any(xy<vec2i(0))||any(xy>=vec2i(size)){continue;}
+        let cell=cacheCell(plane,vec2u(xy),layer);let range=cacheCurrentCellPoints(cell);
+        for(var k=0u;k<cacheCount(cell);k++){
+          let handle=cacheCurrentCellPoint(range,k);if handle==0u||!pointPoolReferenced(handle-1u)||pointPoolReconstructed(handle-1u){continue;}
+          let at=(handle-1u)*${words}u;
+          let face=pointPoolLoad(at+3u);let signature=pointPoolLoad(at+${f.optical}u);
+          if pointPoolLoad(at+7u)!=identity||signature==0u{continue;}
+          let planar=(signature&0x80000000u)!=0u&&pointPoolLoad(at+${f.optical + 86}u)==OPTICAL_PLANAR_MAGIC;
+          if face!=hit.faceIdx{
+            if !planar||faces[face].materialIdx!=faces[hit.faceIdx].materialIdx{continue;}
+            let normal=planarNormal(face,hit.objectIdx,hit.frontFace);let targetNormal=planarNormal(hit.faceIdx,hit.objectIdx,hit.frontFace);
+            if dot(normal-targetNormal,normal-targetNormal)>1e-12||abs(dot(hit.position-planarPoint(face,hit.objectIdx),normal))>2e-5*max(1.,length(hit.position)){continue;}
+          }
+          let state=pointPoolLoad(at+${f.connection + 14}u);let length=state&CONNECTION_DEPTH;
+          if length==0u||length>CONNECTION_DEPTH-depth||pointPoolLoad(at+${f.connection + 15}u)>=frame.counter+1u{continue;}
+          let event=pointPoolLoad(at+${f.optical + 2}u)&0xffu;if event!=hit.optical.event{continue;}
+          // Keep the scan to identity/chart words. Decode the coefficient
+          // payload and validate the selected path once, outside these loops.
+          if !planar{
+            var candidate=hit;candidate.position=bitcast<vec3f>(vec3u(pointPoolLoad(at),pointPoolLoad(at+1u),pointPoolLoad(at+2u)));
+            candidate.directionOutgoing=bitcast<vec3f>(vec3u(pointPoolLoad(at+${f.direction + 8}u),pointPoolLoad(at+${f.direction + 9}u),pointPoolLoad(at+${f.direction + 10}u)));
+            let radius=bitcast<f32>(pointPoolLoad(at+${f.optical + 1}u));
+            if any(abs(opticalDelta(candidate,hit.position,hit.directionOutgoing))>vec4f(radius)){continue;}
+          }
+          let weight=f32(pointPoolLoad(at+${f.connection + 16}u));if !(weight>0.)||weight>=2147483648.{continue;}
+          // A weighted exponential race gives repeated references to the same
+          // stable point the same key. Multiple planes cannot multiply its
+          // statistical mass. Selection never favors radiance or path depth.
+          let rank=-log(max(1e-8,rayTargetUnit(index^(handle*0x9e3779b9u)^(frame.counter*0x68bc21ebu))))/weight;
+          var duplicate=false;for(var j=0u;j<OPTICAL_SUFFIX_CANDIDATES;j++){duplicate=duplicate||selected.handles[j]==handle;}if duplicate{continue;}
+          var insertion=OPTICAL_SUFFIX_CANDIDATES;
+          for(var j=0u;j<OPTICAL_SUFFIX_CANDIDATES;j++){if rank<selected.ranks[j]{insertion=j;break;}}
+          if insertion<OPTICAL_SUFFIX_CANDIDATES{
+            for(var j=OPTICAL_SUFFIX_CANDIDATES-1u;j>insertion;j--){selected.handles[j]=selected.handles[j-1u];selected.ranks[j]=selected.ranks[j-1u];}
+            selected.handles[insertion]=handle;selected.ranks[insertion]=rank;
+          }
+        }
+      }}
+    }
+  }return selected;
+}
+fn opticalTransportSuffix(original:HistorySample,hit:HistorySample)->HistorySample{
+  var suffix=original;
+  if opticalIsPlanar(suffix.optical){
+    // Adjacent triangles may belong to the same flat interface. Retarget each
+    // crossed seam to actual mesh geometry, never extend a finite pane.
+    var model=suffix.optical;model.data[1]=hit.faceIdx;
+    model=opticalPlanarFaces(model,hit.position,hit.directionOutgoing);
+    if model.signature==0u{suffix.optical.signature=0u;return suffix;}
+    let mapped=planarRay(model,hit.position,hit.directionOutgoing);
+    if !mapped.valid{suffix.optical.signature=0u;return suffix;}
+    // A changed terminal ray needs a fresh endpoint observation. Its entire
+    // specular prefix is still reusable; do not copy lighting from a different
+    // diffuse point or turn a former environment miss into assumed visibility.
+    if specularComplete(suffix)&&model.data[60]!=3u&&!planarAligned(model,mapped){
+      suffix.connection.state&=~(CONNECTION_CLOSED|CONNECTION_RESOLVED);suffix.directionUpdates=0u;model.data[60]=0u;
+    }
+    if !specularSameQuery(original,hit)&&!planarPrefixVisible(model,hit.position,hit.directionOutgoing){suffix.optical.signature=0u;return suffix;}
+    let last=(model.data[0]-1u)*3u;suffix.connection.face=model.data[1u+last];suffix.connection.object=model.data[2u+last]&0x0fffffffu;suffix.optical=model;
+  }
+  let scatter=opticalScatterValue(suffix,hit.position,hit.directionOutgoing);
+  if !opticalCanTransport(suffix,hit.position,hit.directionOutgoing)||!scatter.valid||distance(scatter.direction,hit.direction)>1e-4{suffix.optical.signature=0u;}
+  return suffix;
+}
 fn opticalFresh(index:u32)->HistorySample{
   if index>=${capacity * vertices}u{var empty:HistorySample;return empty;}
   let base=index*${words}u;var raw:array<u32,${words}>;
@@ -57,6 +137,49 @@ fn opticalPlanarFinish(model:OpticalPath,sample:HistorySample,tail:HistorySample
     }
   }
   if !update&&sample.optical.event==0u{return;}
+  if update&&extend&&connectionPending(sample.connection)&&source.optical.signature!=0u{
+    let hit=opticalFresh(opticalFreshIndex(slot,1u));
+    if hit.birth!=0u&&hit.optical.event>0u&&hit.optical.event<=5u{
+      let candidates=opticalSuffix(hit,source.connection.state&CONNECTION_DEPTH,index);
+      var suffix:HistorySample;
+      for(var attempt=0u;attempt<OPTICAL_SUFFIX_CANDIDATES;attempt++){
+        let handle=candidates.handles[attempt];if handle==0u{break;}
+        suffix=opticalTransportSuffix(opticalRetained(handle),hit);
+        if suffix.optical.signature!=0u{break;}
+      }
+      if suffix.optical.signature!=0u{
+        var factor=vec3f(1);
+        let uncorrected=source.connection.weight*hit.directionTransport;
+        for(var c=0u;c<3u;c++){if abs(uncorrected[c])>1e-12{factor[c]=sample.connection.weight[c]/uncorrected[c];}}
+        var model:OpticalPath;var diagonal:array<vec4f,12>;var packet=sample.connection;
+        for(var mode=0u;mode<10u;mode++){
+          opticalMode(mode);let t=opticalReconnect(source,suffix,hit,factor);opticalCollectConnection(t,&model,&diagonal,mode);
+          if mode==0u{packet.origin=ovValue(t.p);packet.direction=normalize(ovValue(t.d));packet.weight=ovValue(t.w);packet.direct=ovValue(t.a);}
+          if model.signature==0u{break;}
+        }
+        if model.signature!=0u&&all(abs(packet.weight)<vec3f(f32max))&&all(abs(packet.direct)<vec3f(f32max))&&planarOnFace(packet.origin,suffix.connection.face,suffix.connection.object){
+          // Preserve short exact flat lists; larger paths use the composed jet
+          // and are not capped by the inline eighteen-interface list.
+          if opticalIsPlanar(source.optical)&&opticalIsPlanar(suffix.optical)&&source.optical.data[0]+suffix.optical.data[0]<=18u{
+            var flat=source.optical;
+            for(var k=0u;k<suffix.optical.data[0];k++){
+              let packed=suffix.optical.data[2u+3u*k];flat=planarAppend(flat,suffix.optical.data[1u+3u*k],packed&0x0fffffffu,packed>>31u,(packed>>28u)&7u,select(bitcast<f32>(suffix.optical.data[3u+3u*k]),hit.directionPDF,k==0u),select(vec3f(0),hit.directionDirect,k==0u));
+            }
+            if flat.signature!=0u{for(var k=55u;k<=60u;k++){flat.data[k]=suffix.optical.data[k];}model=flat;}
+          }
+          packet.face=suffix.connection.face;packet.object=suffix.connection.object;
+          packet.state=(suffix.connection.state&~CONNECTION_DEPTH)|((source.connection.state&CONNECTION_DEPTH)+(suffix.connection.state&CONNECTION_DEPTH));
+          sample.directionUpdates=u32(specularComplete(suffix));
+          if sample.directionUpdates!=0u{var tail=vec3f(0);for(var c=0u;c<3u;c++){if abs(suffix.connection.weight[c])>1e-12{tail[c]=(suffix.contribution[c]-suffix.connection.direct[c])/suffix.connection.weight[c];}}sample.contribution=packet.direct+packet.weight*tail;}
+          if !all(abs(sample.contribution)<vec3f(f32max)){var invalid:OpticalPath;opticalWriteFresh(index,invalid,true);return;}
+          sample.connection=packet;sample.optical=model;
+          // Only staged roots are rewritten; sibling geometry/event headers
+          // stay immutable for the other optical invocations.
+          rescueWriteFresh(index,sample);return;
+        }
+      }
+    }
+  }
   if update&&opticalIsPlanar(source.optical){
     let next=opticalFresh(opticalFreshIndex(slot,1u));
     result=planarAppend(source.optical,next.faceIdx,next.objectIdx,next.frontFace,next.optical.event,next.directionPDF,next.directionDirect);

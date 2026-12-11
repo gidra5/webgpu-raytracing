@@ -42,6 +42,8 @@ import {
 import { secondaryCacheActive } from './secondaryCache';
 import { sampleHistoryLayout, guideTileCount } from './shaders/sampleHistory';
 export type UIActions = {
+  renderPaused?: () => boolean;
+  toggleRendering?: () => void;
   cacheSnapshot?: () => Promise<CacheSnapshot | undefined>;
   restartSampling?: () => Promise<void>;
   inspectTransport?: () => Promise<unknown>;
@@ -255,17 +257,38 @@ export default function UI(props: { actions: UIActions }) {
         <div>
           <strong>{runtime.sceneTitle}</strong>
           <small>
-            {runtime.loadingTitle ??
-              `${runtime.timings.dt ? (1 / runtime.timings.dt).toFixed(1) : '—'} fps · ${runtime.timings.render.js.toFixed(1)} ms · ${runtime.counter} frames`}
+            {props.actions.renderPaused?.()
+              ? `Paused · ${runtime.loadingTitle ?? `${runtime.counter} frames`}`
+              : (runtime.loadingTitle ??
+                `${runtime.timings.dt ? (1 / runtime.timings.dt).toFixed(1) : '—'} fps · ${runtime.timings.render.js.toFixed(1)} ms · ${runtime.counter} frames`)}
           </small>
         </div>
-        <button
-          aria-label={collapsed() ? 'Expand settings' : 'Collapse settings'}
-          aria-expanded={!collapsed()}
-          onClick={() => setCollapsed(!collapsed())}
-        >
-          {collapsed() ? '+' : '−'}
-        </button>
+        <div class="settings-header-actions">
+          <Show when={props.actions.toggleRendering}>
+            <button
+              aria-label={
+                props.actions.renderPaused?.()
+                  ? 'Resume rendering'
+                  : 'Pause rendering'
+              }
+              title={
+                props.actions.renderPaused?.()
+                  ? 'Resume rendering'
+                  : 'Pause rendering'
+              }
+              onClick={() => props.actions.toggleRendering?.()}
+            >
+              {props.actions.renderPaused?.() ? 'Resume' : 'Pause'}
+            </button>
+          </Show>
+          <button
+            aria-label={collapsed() ? 'Expand settings' : 'Collapse settings'}
+            aria-expanded={!collapsed()}
+            onClick={() => setCollapsed(!collapsed())}
+          >
+            {collapsed() ? '+' : '−'}
+          </button>
+        </div>
       </header>
       <div hidden={collapsed()}>
         <nav role="tablist" aria-label="Settings categories">
@@ -1527,8 +1550,9 @@ export default function UI(props: { actions: UIActions }) {
                   {check('Path reprojection', 'reprojection.pathReprojection')}
                   <p class="hint">
                     Reprojects planar reflections and refractions during camera
-                    movement; other paths use local optical derivatives. Uses
-                    348 bytes per cached point. Disabling releases this storage.
+                    movement; other paths use local optical derivatives. Traced
+                    paths also reconnect to compatible cached prefixes. Uses 348
+                    bytes per cached point. Disabling releases this storage.
                   </p>
                 </Show>
                 {group(

@@ -30,6 +30,17 @@ it('keeps the compiled pool interface across growth and the first page transitio
     const single = pointPoolGrowth(13, 0, 0, 19, 65536).maximum;
     await pool.ensure(single + 1, 19);
     expect(pool.buffers()).toHaveLength(2);
+    for (const buffer of pool.buffers()) {
+      const allocation = gpu.memoryReport.resources.find(
+        (resource) => resource.label === buffer.label
+      )!;
+      const records = allocation.layout!.find(
+        (section) => section.name === 'Unique point records'
+      )!;
+      expect(records.count).toBe(pool.capacity);
+      expect(records.stride).toBe(13 * 4);
+      expect(records.offset + records.bytes).toBeLessThanOrEqual(buffer.size);
+    }
     const paged = await gpu.computePipelineAsync({
       shader: source,
       entryPoint: 'stablePoolInterface',

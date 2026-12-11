@@ -119,8 +119,9 @@ fn waveCommit(slot:u32){
       if firstValid{
         c.weight*=firstEdge;c.origin=v.point.xyz;c.direction=directionalUnpack(vec2f(v.local.w,v.emission.w));c.face=v.identity.x;c.object=v.identity.y;
         c.state=min(CONNECTION_DEPTH,(c.state&CONNECTION_DEPTH)+1u)|select(0u,CONNECTION_DELTA,v.edge.w<0.);observed=false;
-        // Roulette bounds cycles without imposing a fixed maximum chain length.
-        if (c.state&CONNECTION_DEPTH)>8u{let survival=clamp(max(c.weight.x,max(c.weight.y,c.weight.z)),.05,.95);
+        // Attenuated prefixes use roulette without a fixed length limit.
+        // Lossless mirrors survive, so exact cyclic prefixes can reconnect.
+        if (c.state&CONNECTION_DEPTH)>8u{let survival=clamp(max(c.weight.x,max(c.weight.y,c.weight.z)),.05,1.);
           if independent1D(${SampleDimension.Roulette}u)>survival{c.state|=CONNECTION_CLOSED;sample.contribution=c.direct;observed=true;${optical ? 'sample.optical.event=OPTICAL_ROULETTE_TAG;' : ''}}else{c.weight/=survival;}
         }
       }else{c.weight=vec3f(0);c.state|=CONNECTION_CLOSED;sample.contribution=c.direct;}

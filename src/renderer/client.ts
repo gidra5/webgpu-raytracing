@@ -44,6 +44,7 @@ export async function createWorkerRenderer(
       stopped = false,
       failed = false,
       automatic = false,
+      paused = false,
       loading = false,
       activeLoad = 0;
     let settingsVersion = 0,
@@ -271,7 +272,7 @@ export async function createWorkerRenderer(
       ready,
       scene,
       tick() {
-        if (stopped || failed || loading || !scene()) return;
+        if (stopped || paused || failed || loading || !scene()) return;
         const size = viewport(),
           stamp = [
             poseVersion,
@@ -291,9 +292,14 @@ export async function createWorkerRenderer(
         }
       },
       async stop() {
+        paused = true;
         automatic = false;
         frames.clear();
         await request({ method: 'stop' }).promise;
+      },
+      resume() {
+        paused = false;
+        lastInputStamp = '';
       },
       renderFrame: (now = performance.now(), capture = false) =>
         submitFrame(capture, false, now + performance.timeOrigin),
@@ -343,7 +349,7 @@ export async function createWorkerRenderer(
           .promise as Promise<CapturedLinearFrame>,
       restartSampling: () => request({ method: 'restartSampling' }).promise,
       resize() {
-        if (!loading && scene()) frames.offer(0);
+        if (!paused && !loading && scene()) frames.offer(0);
       },
       debugBlock: (milliseconds: number) =>
         request({ method: 'debugBlock', milliseconds }).promise,

@@ -9,6 +9,106 @@ import type {
   SceneSummary,
 } from '../src/renderer/protocol';
 
+it('stays stopped through input, resize and scene loading until explicitly resumed', async () => {
+  let worker: PausingWorker;
+  const state = createTestState();
+  let holdInput = true;
+  class PausingWorker {
+    onmessage: ((event: MessageEvent<WorkerMessage>) => void) | null = null;
+    onerror = null;
+    onmessageerror = null;
+    commands: Extract<WorkerRequest, { command: unknown }>[] = [];
+    constructor() {
+      worker = this;
+    }
+    send(message: WorkerMessage) {
+      this.onmessage?.({ data: message } as MessageEvent<WorkerMessage>);
+    }
+    postMessage(message: WorkerRequest) {
+      if (!('command' in message)) return;
+      this.commands.push(message);
+      if (message.command.method === 'input' && holdInput) return;
+      queueMicrotask(() => {
+        if (message.command.method === 'load') {
+          const camera = {
+            name: 'Reset',
+            position: [0, 0, 2],
+            orientation: [0, 0, 0, 1],
+          };
+          const settings = JSON.parse(JSON.stringify(state.store));
+          this.send({
+            kind: 'scene',
+            request: message.id,
+            scene: {
+              id: message.command.sceneId,
+              name: 'Reference',
+              profile: 'full',
+              camera,
+              cameras: [camera],
+              pose: camera,
+              settings,
+              defaults: settings,
+            },
+          });
+        }
+        this.send({ id: message.id, ok: true, value: undefined });
+      });
+    }
+    terminate() {}
+  }
+  vi.stubGlobal('Worker', PausingWorker);
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'width:8px;height:8px';
+  document.body.append(canvas);
+  let client: Awaited<ReturnType<typeof createWorkerRenderer>> | undefined;
+  try {
+    client = await createWorkerRenderer(canvas, state);
+    await client.loadCatalogScene('reference');
+    state.setRuntime('counter', 42);
+    client.tick();
+    const inFlight = worker!.commands.find(
+      (m) => m.command.method === 'input'
+    )!;
+    client.tick();
+    await client.stop();
+    const stoppedCount = worker!.commands.length;
+    state.setSettings({ exposure: 2 });
+    canvas.style.width = '12px';
+    client.tick();
+    client.resize();
+    client.tick();
+    worker!.send({ id: inFlight.id, ok: true, value: undefined });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(worker!.commands).toHaveLength(stoppedCount);
+    expect(state.runtime.counter).toBe(42);
+    await client.loadCatalogScene('reference');
+    const loadedCount = worker!.commands.length;
+    client.tick();
+    client.resize();
+    expect(worker!.commands).toHaveLength(loadedCount);
+    holdInput = false;
+    client.resume();
+    client.tick();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      worker!.commands.filter((m) => m.command.method === 'start')
+    ).toHaveLength(2);
+    const latest = worker!.commands
+      .filter((m) => m.command.method === 'input')
+      .at(-1)!.command;
+    if (latest.method !== 'input') throw Error('Expected input');
+    expect(latest.frame.viewport.width).toBe(12);
+    expect(latest.frame.settings?.exposure).toBe(2);
+  } finally {
+    await client?.dispose();
+    vi.unstubAllGlobals();
+    state.disposeState();
+    canvas.remove();
+  }
+});
+
 it('ignores retiring worker telemetry and shares one disposal acknowledgement', async () => {
   let worker: RetiringWorker;
   class RetiringWorker {
@@ -329,6 +429,16 @@ it('renders in a worker while UI events remain responsive, and recovers from fai
     }
     await client.stop();
     expect(state.runtime.counter).toBeGreaterThan(beforeBusy + 2);
+    const pausedCounter = state.runtime.counter;
+    client.tick();
+    client.resize();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(state.runtime.counter).toBe(pausedCounter);
+    client.resume();
+    client.tick();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await client.stop();
+    expect(state.runtime.counter).toBeGreaterThan(pausedCounter);
     canvas.style.width = '12px';
     await client.renderFrame(1, true);
     expect(state.runtime.view[0]).toBe(12);

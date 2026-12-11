@@ -20,6 +20,53 @@ import {
   MeshLightSampling,
   VisibilityMode,
 } from '../src/store';
+it('keeps rendering pause and resume available when settings are collapsed', () => {
+  appState.setRuntime({ counter: 12, loadingTitle: null });
+  const [paused, setPaused] = createSignal(false);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const dispose = render(
+    () => (
+      <UI
+        actions={{
+          renderPaused: paused,
+          toggleRendering: () => setPaused(!paused()),
+          selectScene: async () => {},
+          scenes: () => [],
+          resetCamera: () => {},
+          resetSettings: () => {},
+          defaults: () => defaultSettings,
+          cameras: () => [],
+        }}
+      />
+    ),
+    host
+  );
+  try {
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="Pause rendering"]')!
+      .click();
+    expect(paused()).toBe(true);
+    expect(host.querySelector('header small')!.textContent).toBe(
+      'Paused · 12 frames'
+    );
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="Collapse settings"]')!
+      .click();
+    const resume = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Resume rendering"]'
+    )!;
+    expect(resume.closest('[hidden]')).toBeNull();
+    resume.click();
+    expect(paused()).toBe(false);
+    expect(appState.runtime.counter).toBe(12);
+    expect(host.querySelector('[aria-label="Pause rendering"]')).not.toBeNull();
+  } finally {
+    dispose();
+    host.remove();
+    appState.setRuntime('counter', 0);
+  }
+});
 it('allows scene and asset-detail changes during loading and shows the requested scene', () => {
   appState.setRuntime({
     sceneId: 'reference',

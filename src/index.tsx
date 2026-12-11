@@ -38,6 +38,24 @@ function App() {
   const [available, setAvailable] = createSignal(new Set(['reference']));
   const [quality, setQuality] = createSignal<'full' | 'preview'>('full');
   const [selectedScene, setSelectedScene] = createSignal('reference');
+  // Keep a development hot reload from restarting a deliberately paused GPU.
+  const [renderPaused, setRenderPaused] = createSignal(
+    import.meta.hot?.data.renderPaused === true
+  );
+  const toggleRendering = () => {
+    const paused = !renderPaused();
+    setRenderPaused(paused);
+    if (import.meta.hot) import.meta.hot.data.renderPaused = paused;
+    if (paused) {
+      void workerRenderer
+        ?.stop()
+        .catch((error) => appState.setRuntime('error', String(error)));
+    } else {
+      appState.setRuntime('timings', 'time', 0);
+      workerRenderer?.resume();
+      renderer?.resize();
+    }
+  };
   let availabilityRequest = 0;
   const refreshAvailable = async (profile = quality()) => {
     const request = ++availabilityRequest;
@@ -154,10 +172,11 @@ function App() {
   onMount(() => {
     const update = (now: number) => {
       if (stopped) return;
-      if (workerRenderer || !renderBusy) controls.update();
-      if (workerRenderer) workerRenderer.tick();
+      if (!renderPaused() && (workerRenderer || !renderBusy)) controls.update();
+      if (workerRenderer && !renderPaused()) workerRenderer.tick();
       else if (
         renderer &&
+        !renderPaused() &&
         !renderBusy &&
         !sceneRequest?.signal.aborted &&
         !appState.runtime.loadingTitle
@@ -212,7 +231,9 @@ function App() {
         appState.setRuntime({ error: String(e), loadingTitle: null });
     });
   });
-  const resize = () => (workerRenderer ?? renderer)?.resize();
+  const resize = () => {
+    if (!renderPaused()) (workerRenderer ?? renderer)?.resize();
+  };
   window.addEventListener('resize', resize);
   onCleanup(() => {
     stopped = true;
@@ -234,6 +255,8 @@ function App() {
   return (
     <UI
       actions={{
+        renderPaused,
+        toggleRendering,
         inspectTransport: async () =>
           (workerRenderer ?? renderer)?.inspectTransport(),
         inspectGI: async () => (workerRenderer ?? renderer)?.inspectGI(),

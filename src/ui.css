@@ -31,6 +31,15 @@
   margin-top: 3px;
   font-variant-numeric: tabular-nums;
 }
+.settings-panel header > div:first-child {
+  min-width: 0;
+}
+.settings-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .settings-panel header strong {
   font-size: 13px;
 }

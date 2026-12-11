@@ -496,11 +496,15 @@ export function createPointPool(
                 name: 'Unique point records',
                 offset: 16,
                 bytes: capacity * words * 4,
+                count: capacity,
+                stride: words * 4,
               },
               {
                 name: 'Reference marks and free slots',
                 offset: 16 + capacity * words * 4,
                 bytes: capacity * 8,
+                count: capacity,
+                stride: 8,
               },
               {
                 name: 'Frame cache destinations and owner states',
@@ -518,9 +522,13 @@ export function createPointPool(
                 return end > start
                   ? [
                       {
-                        name: s.name,
+                        ...s,
                         offset: start - pageStart,
                         bytes: end - start,
+                        ...(s.count !== undefined &&
+                        (start !== s.offset || end !== s.offset + s.bytes)
+                          ? { type: 'pool-wide record count' }
+                          : {}),
                       },
                     ]
                   : [];
