@@ -105,11 +105,7 @@ it.each([
       )!;
       expect(poolResource).toBeDefined();
       const poolWords = new Uint32Array(
-        await renderer.readBuffer(
-          'Stable cache point pool',
-          0,
-          poolResource.bytes
-        )
+        await renderer.readBuffer('Stable cache point pool')
       );
       const words = policy === SampleRetention.UniformReservoir ? 14 : 13;
       const fields = sparseRecordFields(words);
@@ -165,9 +161,7 @@ it.each([
       const pool = renderer.memoryReport.resources.find(
         (r) => r.label === 'Stable cache point pool'
       )!;
-      const after = new Uint32Array(
-        await renderer.readBuffer(pool.label, 0, pool.bytes)
-      );
+      const after = new Uint32Array(await renderer.readBuffer(pool.label));
       const surviving = new Set<string>();
       for (let point = 0; point < after[0]; point++) {
         const at = 4 + point * words;

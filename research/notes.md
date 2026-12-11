@@ -21,8 +21,8 @@ Transport should move samples towards high frequency areas, while for static sam
 Dithering kind of does exactly the type of transport we need
 
 in general need to review gi handling
-Stochastic gi accumulation. Not every pixel is required to do the accumulation pass
-Higher order, and sidepaths. Maybe even 0 bounce gi? Like we can simply pick new points in the cache and start evaluating their contributions, without explicit bounces. Instead propagation is purely through connecting samples. Also stochastic, but required to pick fixed counts
+
+Higher order gi prop, and sidepaths. Maybe even 0 bounce gi? Like we can simply pick new points in the cache and start evaluating their contributions, without explicit bounces. Instead propagation is purely through connecting samples. Also stochastic, but required to pick fixed counts
 And edge sampling instead of fully connected graphs.
 Extend diffuse gi to general radiance function terms
 
@@ -79,13 +79,6 @@ decouple input processing and presentation from frame rendering and preparation.
 azdo - make sure we have almost zero driver overhead with indiect instanced dispatches. would be great if we move more work to gpu, ideally so that it can work on its own (AZDO approach with indirect calls and stuff)
 lets also consider optimizing execution divergence, maybe try some wavefront rendering.
 
-migrate to ray based pipeline, instead of frame based. Currently we trace one ray for each pixel, but as we now have quite comprehensive scene representation, we can instead choose specific points directly and simply create new samples or improve old ones, prioritizing noisy surfaces directly. Potentially as we converge visible surfaces, we can move on to deeper obstructed layers.
-This also allows us to directly express ray budget instead of scaling it with resolution always. Additionally it allows us to avoid depth layers walking, we can simply pick it directly.
-
-stochastically collect samples during presentation - randomly stop collecting before full count, as few available ones might already be enough
-
-blue noise sampling broke it seems, at least in a few first frmaes. it currently fills pixels in a vertical like manner.
-
 train predicting masked samples?
 
 besides the whole-scene gbuffer structure being large, the scenes themselves are quite big and with $5*6*4$ passes over the whole scene that would addup to something like 100b triangles per sec. This can be amortized though culling, lod, etc.
@@ -95,10 +88,6 @@ besides the whole-scene gbuffer structure being large, the scenes themselves are
 [12/8/2026 6:02 PM] Roman Храновський: multilayer and multiview approach described in a paper offsets them to cover the whole space. but we could instead make use of the gap to construct the maps at different distances and updating them at different rates for example, or making them have different resolutions.
 
 presentation doesnt seem to properly gather samples
-
-add toggle to enable directional samples. that would also extend jacobian and hessian to 4d input coords. Samples with same position but different direction are now distinct, and can be merged only when both are equal. this is not exactly compatible with current GI propagation, so lets implement it gi propagation off
-
-for reflective and refractive samples, add additional transform, that would estimate how directions are transformed into outgoing in the neighborhood.
 
 https://chatgpt.com/c/6b1950ba-6488-83eb-8e2e-96e845642e73
 add jacobian and hessian propagation.

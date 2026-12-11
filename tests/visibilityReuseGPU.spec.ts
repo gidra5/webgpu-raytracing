@@ -400,10 +400,9 @@ it('reuses only proven layer-zero rotation segments and falls back at clipping, 
         camera: { ...testSettings.camera, near: 0.01 },
         gBuffer: { ...testSettings.gBuffer, layers },
       };
-      const visible = extract(
-        sampleResolve(settings, true, true),
-        'visibleSampleLayer'
-      );
+      const visible = ['visibleSampleLayer', 'visibleSampleLayerGeometry']
+        .map((name) => extract(sampleResolve(settings, true, true), name))
+        .join('\n');
       const displaySource = cacheGIShader(settings, {
         primarySlots: 1,
         recordWords: 13,

@@ -12,6 +12,41 @@ import {
   sparseHistoryWGSL,
   sparseHistoryAddress,
 } from '../src/sparseHistory';
+import {
+  cacheRecordWords,
+  defaultSettings,
+  normalizeSettings,
+  SampleRetention,
+  ShadingModel,
+} from '../src/store';
+
+it('preserves the former default optical population within 0.1 percent while reducing residency', () => {
+  const settings = normalizeSettings(defaultSettings, {
+    shadingModel: ShadingModel.MetallicRoughness,
+    directionalSamples: true,
+    gi: { enabled: false, bouncesDepth: 8 },
+    gBuffer: { policy: SampleRetention.ReplaceOldest },
+    reprojection: { pathReprojection: true },
+    reconstructionOptions: { cacheFill: false, uvGradientFill: false },
+  });
+  const fresh = 65536 * 8,
+    MiB = 1048576,
+    previous = pointPoolGrowth(169, 0, 2 ** 24, fresh, 3072 * MiB),
+    current = pointPoolGrowth(
+      cacheRecordWords(settings),
+      0,
+      2 ** 24,
+      fresh,
+      settings.reprojection.pointPoolMiB * MiB
+    );
+  expect(cacheRecordWords(settings)).toBe(127);
+  expect(settings.reprojection.pointPoolMiB).toBe(2328);
+  expect(previous.capacity).toBe(4648888);
+  expect(current.capacity).toBe(4650554);
+  expect(current.capacity).toBeGreaterThanOrEqual(previous.capacity);
+  expect(current.capacity / previous.capacity).toBeLessThan(1.001);
+  expect(current.bytes).toBeLessThan(previous.bytes - 743 * MiB);
+});
 
 it('grows large directional pools without a power-of-two jump past the binding limit', () => {
   const limit = 2 ** 31,

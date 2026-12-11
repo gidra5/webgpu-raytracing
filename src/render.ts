@@ -1,4 +1,4 @@
-import { createPointPool } from './pointPool';
+import { createPointPool, type PointPool } from './pointPool';
 import {
   canReuseRotationVisibility,
   type RotationVisibilityFrame,
@@ -408,6 +408,7 @@ function createFramePipeline(
       // Legacy GI uses additional storage bindings. Keep its existing deferred
       // paging check instead of claiming a spare binding before compilation.
       reservePageBinding: () => !usesLegacyGI(store),
+      splitOptical: true,
     }
   );
   const sparsePrimary = createSparseHistory(gpu, () =>
@@ -430,11 +431,9 @@ function createFramePipeline(
         }
       : undefined
   );
-  const sampleHistoryAccessors = (
-    x: PipelineBuilder,
+  const sampleHistorySource = (
     ...args: Parameters<typeof rawSampleHistoryAccessors>
   ) =>
-    (pointPool()?.shader(x) ?? '') +
     rawSampleHistoryAccessors(
       args[0],
       args[1],
@@ -443,6 +442,10 @@ function createFramePipeline(
       args[4],
       sparsePrimary()?.layout
     );
+  const sampleHistoryAccessors = (
+    x: PipelineBuilder,
+    ...args: Parameters<typeof rawSampleHistoryAccessors>
+  ) => (pointPool()?.shader(x) ?? '') + sampleHistorySource(...args);
   createEffect(() => {
     store.resolutionScale;
     resize();
@@ -1453,14 +1456,16 @@ function createFramePipeline(
   const computeShader = (
     x: PipelineBuilder,
     presentationOnly = false,
-    scheduled = false
+    scheduled = false,
+    poolReadOnly = false
   ) => /* wgsl */ `
     ${structs}
     ${historyTypes()}
     ${x.bindStorageTexture('imageTexture', 'write-only', imageTextureArray(), true)}
     ${x.bindVarBuffer('storage', 'currentHistory:SampleHistory', geometryBuffer())}
     ${x.bindVarBuffer('storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
-    ${sampleHistoryAccessors(x, usesTransportHistory(store), usesLegacyGI(store), store.camera.circleOfConfusion > 0, true, store.gBuffer.policy === SampleRetention.UniformReservoir)}
+    ${pointPool()?.shader(x, poolReadOnly) ?? ''}
+    ${sampleHistorySource(usesTransportHistory(store), usesLegacyGI(store), store.camera.circleOfConfusion > 0, true, store.gBuffer.policy === SampleRetention.UniformReservoir)}
     ${geometryMaps.shader(x)}
     ${additionalViewMaps.shader(x)}
     ${secondaryCache.shader(x, presentationOnly)}
@@ -1668,7 +1673,7 @@ function createFramePipeline(
     }
     allocationRequest = [0, 0];
   };
-  const rayProgram = (x: PipelineBuilder) => {
+  const rayProgram = (x: PipelineBuilder, poolReadOnly = false) => {
     const r = secondaryCache.rayLayout()!;
     const vertices = rayObservationLayout(
       rayLightingDepth(store),
@@ -1676,7 +1681,7 @@ function createFramePipeline(
       usesDirectionalPBR(store)
     ).vertices;
     const options = visibilityOptions(store, true);
-    return `${computeShader(x, false, true)}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
+    return `${computeShader(x, false, true, poolReadOnly)}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
       ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesLegacyGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesLegacyGI(store) && store.gi.coherentSampling, directional: usesDirectionalSamples(store), physicalDirectional: usesDirectionalPBR(store), optical: usesDirectionalPBR(store) && store.reprojection.pathReprojection })}
       ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation)}
       ${
@@ -1738,7 +1743,7 @@ function createFramePipeline(
               : 0,
         },
         (x) => {
-          return `${computeShader(x, false, true)}${rayCacheWGSL(store, r.capacity, layout.vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation)}`;
+          return `${computeShader(x, false, true, usesDirectionalPBR(store) && !usesLegacyGI(store))}${rayCacheWGSL(store, r.capacity, layout.vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation)}`;
         }
       );
       if (previous && rayPriorityKey.split(',')[0] === key.split(',')[0]) {
@@ -1781,7 +1786,8 @@ function createFramePipeline(
         maximumSteps,
         direct,
         allocationGuard: !pointPool(),
-        shader: rayProgram,
+        shader: (x) =>
+          rayProgram(x, usesDirectionalPBR(store) && !usesLegacyGI(store)),
       });
       if (previous) {
         // Only the sampling serial and counters persist. There is no per-job
@@ -1978,7 +1984,12 @@ function createFramePipeline(
     }
     return computeShader(
       x,
-      entry === 'rescueCompose' || entry === 'rescueComposeClassified'
+      entry === 'rescueCompose' || entry === 'rescueComposeClassified',
+      false,
+      usesDirectionalPBR(store) &&
+        !usesLegacyGI(store) &&
+        (entry === 'rescueComposeClassified' ||
+          entry === 'rescuePresentationScatter')
     );
   };
   const prepareCachePipelines = async (
@@ -2680,7 +2691,7 @@ function createFramePipeline(
     // This D3D12 failure reproduces only after the live pool spans buffers.
     // Queue completion boundaries avoid the large-resource residency/UAV hang;
     // ordinary single-buffer frames retain asynchronous submissions.
-    const waitForPagedGPU = (pointPool()?.buffers().length ?? 0) > 1;
+    const waitForPagedGPU = pointPool()?.requiresPageFences ?? false;
     const stageDiagnostics =
       import.meta.env.DEV &&
       new URLSearchParams(location.search).has('gpu-stages');
@@ -2716,10 +2727,7 @@ function createFramePipeline(
       usesDirectionalPBR(store) &&
       store.reprojection.pathReprojection &&
       runtime.counter > 1 &&
-      motion &&
-      (view[12] !== prevView()[12] ||
-        view[13] !== prevView()[13] ||
-        view[14] !== prevView()[14])
+      motion
     )
       dispatchRayExtra(encoder, 'rayReprojectPlanar', pointPool()!.capacity);
     if (secondaryEnabled())
@@ -2982,7 +2990,7 @@ function createFramePipeline(
       if (stageDiagnostics || waitForPagedGPU)
         await finishStage('cache geometry and reprojection');
       const splitRaySubmissions =
-        (pointPool()?.buffers().length ?? 0) > 1 ||
+        pointPool()?.requiresPageFences ||
         (usesDirectionalPBR(store) && store.reprojection.pathReprojection);
       // Large paged optical workloads can hang the D3D12 backend when cache
       // migration, tracing and admission share one command buffer. Queue
@@ -3384,6 +3392,9 @@ function createFramePipeline(
   return {
     renderFrame,
     resize,
+    get debugPointPool() {
+      return import.meta.env.DEV ? pointPool() : undefined;
+    },
     readPointPool: (offset = 0, size?: number) =>
       pointPool()?.readBytes(offset, size),
     inspectCache: async (view = 0, plane = 0, layer = 0, x = 0, y = 0) => {
@@ -3842,6 +3853,7 @@ export async function createRenderer(
   publishMemory();
   let active:
     | {
+        readonly debugPointPool: PointPool | undefined;
         renderFrame: (
           now: number,
           capture?: boolean,
@@ -4055,6 +4067,9 @@ export async function createRenderer(
   return {
     get debugGPU() {
       return import.meta.env.DEV ? gpu : undefined;
+    },
+    get debugPointPool() {
+      return import.meta.env.DEV ? active?.debugPointPool : undefined;
     },
     get deviceLostReason() {
       return gpu.lostReason;

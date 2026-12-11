@@ -27,7 +27,11 @@ it('switches the record layout and disables GI propagation while retaining all o
         gi: { enabled: true },
         reprojection: { secondaryPlanes: true },
         rayBudget: { enabled: true },
-        reconstructionOptions: { storeJacobian: j, storeHessian: h },
+        reconstructionOptions: {
+          cacheFill: true,
+          storeJacobian: j,
+          storeHessian: h,
+        },
       });
       expect(s.gi.enabled).toBe(false);
       expect(usesLegacyGI(s)).toBe(false);

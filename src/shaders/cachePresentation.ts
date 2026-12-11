@@ -53,7 +53,8 @@ export function cachePresentationShader(
   sampleValue = 'sample.contribution',
   sampleAccumulate?: string,
   viewSpecificDirect = false,
-  multiplicity?: { recordWords: number; word: number }
+  multiplicity?: { recordWords: number; word: number },
+  sampleReader = 'cacheCurrent(source)'
 ) {
   return /*wgsl*/ `
   ${stopProbability ? cachePresentationSamplingWGSL(stopProbability, samplingSequence) : ''}
@@ -120,7 +121,7 @@ export function cachePresentationShader(
       for(var k=0u;k<collected;k++){
         ${stopProbability ? 'var index=start+k;if index>=count{index-=count;}' : 'let index=k;'}
         let source=atomicLoad(&rescueInput.transient[rescueOfferIndex(offset+index)]);cacheBindPoint(source,true);
-        let sample=cacheCurrent(source);${sampleAccumulate ?? `cacheSum+=${sampleValue};cacheWeight+=1.;`}cacheRepresentative=min(cacheRepresentative,source);
+        let sample=${sampleReader};${sampleAccumulate ?? `cacheSum+=${sampleValue};cacheWeight+=1.;`}cacheRepresentative=min(cacheRepresentative,source);
       }
       cachePresent(cell);
     }

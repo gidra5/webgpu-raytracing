@@ -22,7 +22,7 @@ async function inventory(renderer: Renderer, recordWords: number) {
   );
   expect(resource, 'the fixture must run the shared ray cache').toBeDefined();
   const words = new Uint32Array(
-      await renderer.readBuffer('Stable cache point pool', 0, resource!.bytes)
+      await renderer.readBuffer('Stable cache point pool')
     ),
     floats = new Float32Array(words.buffer),
     fields = sparseRecordFields(recordWords),

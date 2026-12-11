@@ -13,16 +13,20 @@ fn specularUpdateMatches(update:HistorySample,previous:HistorySample,handle:u32)
   return (update.directionObservations&SPECULAR_UPDATE)!=0u&&(update.directionObservations&0x7fffffffu)==handle&&update.birth==previous.birth&&specularSameQuery(update,previous);
 }
 ${removeSpecularSlotWGSL}
-fn cacheMergeSpecularAt(cell:u32,slot:u32){
+fn cacheMergeSpecularAt(cell:u32,slot:u32,updated:HistorySample){
   var destinationSlot=slot;let base=cacheBase(cell);let handle=cachePointHandle(base+destinationSlot,true);if handle==0u{return;}
-  var value=cacheCurrent(base+destinationSlot);if !specularComplete(value){return;}
-  var k=0u;
-  loop{
-    if k>=cacheCount(cell){break;}if k==destinationSlot{k++;continue;}
-    let other=cacheCurrent(base+k);
-    if !specularEquivalent(value,other){k++;continue;}
-    value=specularMerge(value,other);cacheRemoveSpecular(cell,k);if k<destinationSlot{destinationSlot--;}
+  var value=updated;
+  if specularComplete(value){
+    var k=0u;
+    loop{
+      if k>=cacheCount(cell){break;}if k==destinationSlot{k++;continue;}
+      if !specularSameQuery(value,cacheQuerySample(base+k)){k++;continue;}
+      let other=cacheCurrent(base+k);
+      if !specularEquivalent(value,other){k++;continue;}
+      value=specularMerge(value,other);cacheRemoveSpecular(cell,k);if k<destinationSlot{destinationSlot--;}
+    }
   }
+  // Pending updates still need committing; the caller no longer writes first.
   pointPoolWrite(handle-1u,auxSparseEncode(value));
 }
 fn cacheResampleSpecular(cell:u32,slot:u32,candidate:HistorySample,source:u32){

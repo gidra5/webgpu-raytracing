@@ -96,7 +96,9 @@ export async function checkOpticalCache(options: {
       peakBytes = Math.max(peakBytes, renderer.memoryBytes);
       if (
         [...renderer.debugGPU!.resources].some(
-          (r) => r.label === 'Stable cache point pool page 2'
+          (r) =>
+            r.label === 'Stable cache point pool page 2' ||
+            r.label === 'Stable cache optical pool'
         )
       )
         pages = 2;

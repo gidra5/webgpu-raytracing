@@ -372,6 +372,7 @@ export enum BloomEstimator {
   AperturePair,
 }
 export const defaultSettings = {
+  startPaused: false,
   motionBlur: {
     enabled: false,
     sampleTrue: true,
@@ -421,7 +422,8 @@ export const defaultSettings = {
   reprojection: {
     enabled: true,
     pathReprojection: true,
-    pointPoolMiB: 3072,
+    // Compact RGB-free optical records retain the former 3 GiB population.
+    pointPoolMiB: 2328,
     secondaryPlanes: true,
     secondaryViews: true,
     secondaryDepthResolution: 128,
@@ -613,17 +615,24 @@ export function usesAdaptiveCache(s: RendererSettings) {
     !s.motionBlur.enabled
   );
 }
+// Preserve the requested derivatives while omitting their record payload when
+// no rendering pass consumes them. Optical path gradients are separate data.
+const hasRadianceDerivativeConsumer = (s: RendererSettings) =>
+  usesLegacyGI(s) ||
+  s.reconstructionOptions.cacheFill ||
+  s.reconstructionOptions.uvGradientFill;
 export const usesRadianceJacobian = (s: RendererSettings) =>
-  usesAdaptiveCache(s) && s.reconstructionOptions.storeJacobian;
+  usesAdaptiveCache(s) &&
+  hasRadianceDerivativeConsumer(s) &&
+  s.reconstructionOptions.storeJacobian;
 export const usesRadianceHessian = (s: RendererSettings) =>
-  usesAdaptiveCache(s) && s.reconstructionOptions.storeHessian;
+  usesAdaptiveCache(s) &&
+  hasRadianceDerivativeConsumer(s) &&
+  s.reconstructionOptions.storeHessian;
 export const usesRadianceGradients = (s: RendererSettings) =>
   usesRadianceJacobian(s) || usesRadianceHessian(s);
 export const usesRadianceDerivativeFit = (s: RendererSettings) =>
-  usesRadianceGradients(s) &&
-  (usesLegacyGI(s) ||
-    s.reconstructionOptions.cacheFill ||
-    s.reconstructionOptions.uvGradientFill);
+  usesRadianceGradients(s);
 export const usesDirectionalSamples = (s: RendererSettings) =>
   s.directionalSamples && usesAdaptiveCache(s);
 export const rayLightingDepth = (s: RendererSettings) =>
@@ -819,6 +828,8 @@ export function normalizeSettings(
     }
   }
   validateMultiview(next.multiview);
+  if (typeof next.startPaused !== 'boolean')
+    throw new Error('Invalid setting: startPaused');
   if (typeof next.gi.layerPairPropagation !== 'boolean')
     throw new Error('Invalid GI layer-pair propagation setting');
   if (
@@ -986,6 +997,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
     path.startsWith('bloom.') ||
     path.startsWith('motionBlur.') ||
     [
+      'startPaused',
       'exposure',
       'tonemapping',
       'reconstruction',

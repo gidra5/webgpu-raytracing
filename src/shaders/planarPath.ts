@@ -2,6 +2,7 @@
  * coefficient payload. Curved/continuous events retain the local jet model. */
 export const planarPathTypesWGSL = /*wgsl*/ `
 const OPTICAL_PLANAR_MAGIC=0x504c4e31u;
+const OPTICAL_PLANAR_WEIGHT_MAGIC=0x50575431u;
 // Only fresh scratch event headers carry this immutable escape tag. Stable
 // decode strips it; terminal kind 2 (escape) / 3 (roulette) persists in data.
 const OPTICAL_ENVIRONMENT_TAG=0x100u;
@@ -68,13 +69,22 @@ fn planarPoint(face:u32,object:u32)->vec3f{return (models[object].world*vec4f(fa
 fn planarOnFace(p:vec3f,face:u32,object:u32)->bool{
   return abs(dot(p-planarPoint(face,object),planarNormal(face,object,1u)))<=2e-5*max(1.,length(p))&&all(planarBary(p,face,object)>=vec3f(-2e-6));
 }
+// Derived reference-query throughput occupies unused inline words, outside
+// the path's merge identity (0..62). It excludes the root event and contains
+// no roulette or accumulated-observation compensation.
+fn planarHasReference(model:OpticalPath)->bool{return model.data[82]==OPTICAL_PLANAR_WEIGHT_MAGIC;}
+fn planarCacheReference(model:OpticalPath,weight:vec3f)->OpticalPath{
+  var m=model;m.data[82]=0u;
+  if opticalIsPlanar(m)&&all(abs(weight)<vec3f(3.402823e38)){m.data[64]=bitcast<u32>(weight.x);m.data[65]=bitcast<u32>(weight.y);m.data[66]=bitcast<u32>(weight.z);m.data[82]=OPTICAL_PLANAR_WEIGHT_MAGIC;}
+  return m;
+}
 fn planarRoot(s:HistorySample)->OpticalPath{
   var m:OpticalPath;let event=s.optical.event;if !planarInterface(s.faceIdx,s.objectIdx,event){return m;}
   m.signature=0x80000000u|max(1u,((s.faceIdx*0x9e3779b9u)^(s.objectIdx*0x85ebca6bu)^event)&0x7fffffffu);
-  m.radius=.025;m.event=event;m.data[0]=1u;m.data[1]=s.faceIdx;m.data[2]=s.objectIdx|(event<<28u)|(s.frontFace<<31u);m.data[3]=bitcast<u32>(s.directionPDF);m.data[83]=OPTICAL_PLANAR_MAGIC;return m;
+  m.radius=.025;m.event=event;m.data[0]=1u;m.data[1]=s.faceIdx;m.data[2]=s.objectIdx|(event<<28u)|(s.frontFace<<31u);m.data[3]=bitcast<u32>(s.directionPDF);m.data[83]=OPTICAL_PLANAR_MAGIC;return planarCacheReference(m,vec3f(1));
 }
 fn planarAppend(model:OpticalPath,face:u32,object:u32,side:u32,event:u32,pdf:f32,local:vec3f)->OpticalPath{
-  var m=model;let count=m.data[0];if !opticalIsPlanar(m)||count>=18u||!planarInterface(face,object,event)||any(local!=vec3f(0)){m.signature=0u;return m;}
+  var m=model;m.data[82]=0u;let count=m.data[0];if !opticalIsPlanar(m)||count>=18u||!planarInterface(face,object,event)||any(local!=vec3f(0)){m.signature=0u;return m;}
   m.data[1u+count*3u]=face;m.data[2u+count*3u]=object|(event<<28u)|(side<<31u);m.data[3u+count*3u]=bitcast<u32>(pdf);m.data[0]++;m.data[60]=0u;
   m.signature=0x80000000u|max(1u,((m.signature*0x01000193u)^face^(object*0x9e3779b9u)^(event<<24u))&0x7fffffffu);return m;
 }
@@ -118,8 +128,13 @@ fn planarAligned(model:OpticalPath,ray:PlanarRay)->bool{
   if model.data[60]==0u{return false;}let anchor=bitcast<vec3f>(vec3u(model.data[55],model.data[56],model.data[57]));var d=anchor;if model.data[60]==1u{d-=ray.origin;}
   if dot(d,d)<1e-12{return false;}let delta=normalize(d)-ray.direction;return dot(delta,delta)<1e-8;
 }
+struct PlanarReference{weight:vec3f,valid:bool}
+fn planarReference(s:HistorySample,bounds:bool)->PlanarReference{
+  if planarHasReference(s.optical){return PlanarReference(bitcast<vec3f>(vec3u(s.optical.data[64],s.optical.data[65],s.optical.data[66])),true);}
+  let ray=planarWalk(s.optical,s.position,s.directionOutgoing,vec3f(0),vec3f(0),vec3f(0),vec3f(0),bounds);return PlanarReference(ray.weight,ray.valid);
+}
 fn planarPayloadWeight(s:HistorySample,mapped:PlanarRay)->vec3f{
-  let original=planarRay(s.optical,s.position,s.directionOutgoing);var compensation=vec3f(1);
+  let original=planarReference(s,true);var compensation=vec3f(1);
   for(var c=0u;c<3u;c++){if abs(original.weight[c])>1e-12{compensation[c]=s.connection.weight[c]/original.weight[c];}}
   return mapped.weight*compensation;
 }

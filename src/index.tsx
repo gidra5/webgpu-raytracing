@@ -20,6 +20,7 @@ import {
 } from './scene/catalog';
 import { referenceCameras } from './scene/presets';
 import type { SceneAsset } from './scene/gltf';
+import { initialRenderPaused, persistRenderPaused } from './renderPause';
 
 glMatrix.setMatrixArrayType(Array);
 function App() {
@@ -40,12 +41,15 @@ function App() {
   const [selectedScene, setSelectedScene] = createSignal('reference');
   // Keep a development hot reload from restarting a deliberately paused GPU.
   const [renderPaused, setRenderPaused] = createSignal(
-    import.meta.hot?.data.renderPaused === true
+    initialRenderPaused(
+      appState.store.startPaused,
+      import.meta.hot?.data.renderPaused
+    )
   );
   const toggleRendering = () => {
     const paused = !renderPaused();
     setRenderPaused(paused);
-    if (import.meta.hot) import.meta.hot.data.renderPaused = paused;
+    persistRenderPaused(paused, import.meta.hot?.data);
     if (paused) {
       void workerRenderer
         ?.stop()
@@ -210,6 +214,7 @@ function App() {
           appState,
           lifetime.signal
         );
+        if (renderPaused()) await workerRenderer.stop();
       } else renderer = await (await import('./render')).createRenderer(canvas);
       if (stopped) {
         await (workerRenderer ?? renderer)?.dispose();
@@ -236,6 +241,7 @@ function App() {
   };
   window.addEventListener('resize', resize);
   onCleanup(() => {
+    persistRenderPaused(renderPaused(), import.meta.hot?.data);
     stopped = true;
     lifetime.abort();
     sceneRequest?.abort();

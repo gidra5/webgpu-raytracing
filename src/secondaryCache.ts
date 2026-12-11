@@ -33,7 +33,9 @@ import {
   usesSixViewRescue,
   type AppState,
 } from './store';
-import secondaryShader from './shaders/secondaryCache';
+import secondaryShader, {
+  usesLinearPointClassification,
+} from './shaders/secondaryCache';
 import { cacheLayerResolutionScale, rescueViewLayout } from './cacheViews';
 import { emptyMultiviewMetrics } from './multiview/types';
 import {
@@ -544,6 +546,7 @@ export function createSecondaryCache(
         retentionDiagnostics,
         rebuildCounts: preserved,
         rebuildIntervals: true,
+        resetClassification: false,
         diagnosticCapacity,
         diagnosticCounters,
         diagnosticRecords,
@@ -566,15 +569,27 @@ export function createSecondaryCache(
   });
   // Solid owns each allocation epoch. Camera movement never changes this layout.
   let previous: ReturnType<typeof data>;
+  let previousPoolBuffers: readonly GPUBuffer[] = [];
   const resources = createMemo(() => {
     const next = data();
     const pool = pointPool?.();
+    const poolBuffers = pool?.buffers() ?? [];
+    if (
+      next?.metadataInPool &&
+      (poolBuffers.length !== previousPoolBuffers.length ||
+        poolBuffers.some((buffer, i) => buffer !== previousPoolBuffers[i]))
+    )
+      next.resetClassification = true;
+    previousPoolBuffers = poolBuffers;
     if (
       next?.metadataInPool &&
       pool &&
       next.metadataPrimary !== pool.capacity
     ) {
       next.metadataPrimary = pool.capacity;
+      // Growth relocates frame metadata while preserving point marks. The
+      // destinations were deliberately not copied; refresh them once.
+      next.resetClassification = true;
       next.metadataSlots =
         1 + pool.capacity + next.metadataAuxiliary + next.freshSlots;
       device.queue.writeBuffer(
@@ -696,10 +711,7 @@ export function createSecondaryCache(
         ),
         read(r.input, r.intervalWord * 4, r.countCells * 8),
         pointPool?.()
-          ? pointPool()!.readBytes(
-              16,
-              pointPool()!.capacity * r.recordWords * 4
-            )
+          ? pointPool()!.readRecords(0, pointPool()!.capacity)
           : Promise.resolve(undefined),
       ]);
     const inputCounts = new Uint32Array(countsBytes),
@@ -1083,7 +1095,12 @@ export function createSecondaryCache(
           r.offerWord * 4,
           r.width * r.height * r.layers * 4
         );
-      dispatch('rescueClassifyCoverage', encoder, Math.ceil(r.countCells / 64));
+      const linearPoints = usesLinearPointClassification(state.store, r);
+      dispatch(
+        linearPoints ? 'rescueClassifyPoints' : 'rescueClassifyCoverage',
+        encoder,
+        Math.ceil((linearPoints ? pointPool!()!.capacity : r.countCells) / 64)
+      );
     },
     snapshot,
     presentationGeometry(
@@ -1195,8 +1212,12 @@ export function createSecondaryCache(
       // Bank selection is uniform data: embedding it in WGSL would rebuild
       // every compute pipeline each time the histories swap.
       r.parametersData[13] = bank();
-      r.parametersData[14] = Number(r.rebuildIntervals || changed);
+      // Bit 0 rebuilds geometric intervals; bit 1 only invalidates cached
+      // classification after point-pool metadata relocation.
+      r.parametersData[14] =
+        Number(r.rebuildIntervals || changed) | (r.resetClassification ? 2 : 0);
       r.rebuildIntervals = false;
+      r.resetClassification = false;
       device.queue.writeBuffer(r.parameters, 0, r.parametersData);
       if (r.rebuildCounts) {
         dispatch('rescueRebuildCounts', encoder, Math.ceil(r.countCells / 64));
@@ -1370,7 +1391,11 @@ export function createSecondaryCache(
         'rescueGatherOffers',
         ...(r.primaryLayout.shared ? ['rescueGatherFreshOffers'] : []),
         ...(raySchedulerActive(state.store)
-          ? ['rescueClassifyCoverage']
+          ? [
+              usesLinearPointClassification(state.store, r)
+                ? 'rescueClassifyPoints'
+                : 'rescueClassifyCoverage',
+            ]
           : ['rescueClassifyPresentation']),
         ...(r.presentation &&
         r.primaryLayout.shared &&
@@ -1631,9 +1656,9 @@ export function createSecondaryCache(
         await read.mapAsync(GPUMapMode.READ);
         const u = new Uint32Array(read.getMappedRange());
         const poolBytes = pointPool?.()
-          ? await pointPool()!.readBytes()
+          ? await pointPool()!.readRecords(0, pointPool()!.capacity)
           : undefined;
-        const payload = poolBytes ? new Uint32Array(poolBytes, 16) : u,
+        const payload = poolBytes ? new Uint32Array(poolBytes) : u,
           f = new Float32Array(payload.buffer, payload.byteOffset);
         const result: (RadianceDerivatives & {
           position: number[];

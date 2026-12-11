@@ -66,7 +66,11 @@ it.each([false, true])(
       for (let i = 0; i < 4; i++) await renderer.renderFrame(i);
       expect(
         [...renderer.debugGPU!.resources].some(
-          (r) => r.label === 'Stable cache point pool page 2'
+          (r) =>
+            r.label ===
+            (gi
+              ? 'Stable cache point pool page 2'
+              : 'Stable cache optical pool')
         )
       ).toBe(true);
       const image = (await renderer.captureLinear()).pixels;
@@ -85,5 +89,6 @@ it.each([false, true])(
       setPointPoolPageBytes();
     }
   },
-  240000
+  // Cold optical/overflow variants compile several large retention shaders.
+  600000
 );

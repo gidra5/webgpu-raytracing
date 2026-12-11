@@ -184,15 +184,20 @@ fn opticalScatterValue(sample:HistorySample,position:vec3f,outgoing:vec3f)->Opti
  result.valid=true;return result;
 }
 
-struct OpticalEvaluation{valid:bool,radiance:vec3f,connection:SpecularConnection}
+// Keep the geometric eligibility decision alongside the evaluated value so
+// presentation can preserve its fallback without walking the map a second time.
+struct OpticalEvaluation{valid:bool,eligible:bool,radiance:vec3f,connection:SpecularConnection}
 fn opticalEvaluate(sample:HistorySample,position:vec3f,outgoing:vec3f)->OpticalEvaluation{
   var result:OpticalEvaluation;if sample.optical.signature==0u||!specularComplete(sample){return result;}
   if opticalIsPlanar(sample.optical){
-    if !opticalCanReproject(sample,position,outgoing){return result;}let mapped=planarRay(sample.optical,position,outgoing);let root=opticalScatterValue(sample,position,outgoing);if !root.valid{return result;}
+    let mapped=planarRay(sample.optical,position,outgoing);if !mapped.valid{return result;}
+    let local=all(abs(opticalDelta(sample,position,outgoing))<=vec4f(sample.optical.radius));if !local&&!planarAligned(sample.optical,mapped){return result;}
+    result.eligible=true;
+    let root=opticalScatterValue(sample,position,outgoing);if !root.valid{return result;}
     let weight=planarPayloadWeight(sample,mapped);var tail=vec3f(0);for(var c=0u;c<3u;c++){if abs(sample.connection.weight[c])>1e-12{tail[c]=(sample.contribution[c]-sample.connection.direct[c])/sample.connection.weight[c];}}
     result.radiance=sample.directionDirect+root.weight*(sample.connection.direct+weight*tail);result.connection=sample.connection;result.connection.origin=mapped.origin;result.connection.direction=mapped.direction;result.connection.direct=sample.directionDirect+root.weight*sample.connection.direct;result.connection.weight=root.weight*weight;result.valid=true;return result;
   }
-  let delta=opticalDelta(sample,position,outgoing);if any(abs(delta)>vec4f(sample.optical.radius)){return result;}
+  let delta=opticalDelta(sample,position,outgoing);if !all(abs(delta)<=vec4f(sample.optical.radius)){return result;}result.eligible=true;
   var values=array<vec3f,4>(sample.connection.origin,sample.connection.direction,sample.connection.weight,sample.connection.direct);var features:array<f32,14>;for(var i=0u;i<4u;i++){features[i]=delta[i];}var k=4u;for(var i=0u;i<4u;i++){for(var j=i;j<4u;j++){features[k]=select(1.,.5,i==j)*delta[i]*delta[j];k++;}}
   for(var i=0u;i<4u;i++){for(var c=0u;c<3u;c++){for(var j=0u;j<7u;j++){let coefficient=unpack2x16float(sample.optical.data[(i*3u+c)*7u+j]);values[i][c]+=dot(coefficient,vec2f(features[j*2u],features[j*2u+1u]));}}if !all(abs(values[i])<vec3f(f32max)){return result;}}
   let rootScatter=opticalScatterValue(sample,position,outgoing);if !rootScatter.valid{return result;}

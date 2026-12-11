@@ -238,7 +238,7 @@ export function createRayPriorities(
                 let offset=rayTreeWord(${tree}u,${2 + level * 2}u);
                 let index=id.x+id.y*${gpu.device.limits.maxComputeWorkgroupsPerDimension * 64}u;if index>=count{return;}
                 ${tree === 0 && level === 0 ? `if index==0u{rayPriorities.control.initialDone=u32(atomicLoad(&rayPriorities.control.initialCursor)>=${capacities.pixels}u);}` : ''}
-                ${tree === 1 && level === 0 && capacities.pointRefinement ? 'if index==0u{rayPriorities.control.reserved[0]=min(pointPool.capacity,atomicLoad(&pointPool.highWater));}' : ''}
+                ${tree === 1 && level === 0 && capacities.pointRefinement ? 'if index==0u{rayPriorities.control.reserved[0]=min(pointPool.capacity,pointPoolHighWater());}' : ''}
                 ${level === 0 ? `let weight=${name}(index);rayPriorities.weights[offset+index]=select(0.,min(weight,1e20),weight>=0.&&weight<=3.402823466e38);` : `let previousCount=rayTreeWord(${tree}u,${1 + level * 2}u);let previousOffset=rayTreeWord(${tree}u,${level * 2}u);var sum=0.;for(var c=0u;c<4u;c++){let i=index*4u+c;if i<previousCount{sum+=rayPriorities.weights[previousOffset+i];}}rayPriorities.weights[offset+index]=sum;`}
               }`,
             },

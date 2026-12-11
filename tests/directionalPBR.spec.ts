@@ -61,7 +61,7 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
       var<private> surface:Surface;
       fn directionalSurface(sample:HistorySample)->Surface{return surface;}
       fn brdf(s:Surface,outgoing:vec3f,incoming:vec3f)->vec3f{return vec3f(1);}
-      ${['directionalSameView', 'directionalEligible', 'directionalObservation', 'directionalPresented'].map((n) => fn(directional, n)).join('\n')}
+      ${['directionalSameView', 'directionalEligibility', 'directionalEligible', 'directionalObservation', 'directionalPresented'].map((n) => fn(directional, n)).join('\n')}
       struct Vertex{point:vec4f,identity:vec4u,local:vec4f,edge:vec4f,emission:vec4f,outgoing:vec4f,transport:vec4f}
       struct JobData{vertices:array<Vertex,2>,stage:vec4u,terminal:vec4f,hitIds:vec4u,metadata:vec4u}
       struct Job{data:JobData,selected:u32,serial:u32}
@@ -119,6 +119,112 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
     expect(Array.from(data.slice(16, 20))).toEqual([1, 1, 1, 1]);
     expect(Array.from(data.slice(20, 24))).toEqual([1, 1, 1, 1]);
     expect(Array.from(data.slice(24, 32))).toEqual(Array(8).fill(0));
+  } finally {
+    read.unmap();
+    read.destroy();
+    output.destroy();
+    gpu.dispose();
+  }
+});
+
+it('evaluates changed-view optical observations once and rejects unusable samples before shading', async () => {
+  const directional = directionalSamplesShader(true, true);
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const errors: string[] = [];
+  gpu.device.addEventListener('uncapturederror', (event) =>
+    errors.push(event.error.message)
+  );
+  const cases = 10;
+  // Each case writes value/hasDirect, direct/valid, optical calls, shading calls.
+  const output = gpu.createStorageBuffer(
+    cases * 4 * 16,
+    'Directional optical observation regression',
+    GPUBufferUsage.COPY_SRC
+  );
+  const read = gpu.device.createBuffer({
+    size: output.size,
+    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+  });
+  try {
+    const pipeline = gpu.computePipeline({
+      shader: (x) => `
+      struct SpecularConnection{state:u32}
+      struct HistorySample{connection:SpecularConnection,position:vec3f,direction:vec3f,directionOutgoing:vec3f,directionDirect:vec3f,directionTransport:vec3f,contribution:vec3f,directionPDF:f32,faceIdx:u32}
+      struct Surface{emission:vec3f,normal:vec3f,metallic:f32}
+      struct Face{materialIdx:u32}const faces=array<Face,1>(Face(0u));
+      struct Material{metallic:f32,roughness:f32,transmission:f32,textureLayers:vec4i}
+      var<private> materials:array<Material,1>;
+      ${directional.match(/struct DirectionalObservation\{[^}]*\}/)![0]}
+      struct OpticalEvaluation{radiance:vec3f,valid:bool,eligible:bool}
+      const viewMatrix=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,1,1));
+      var<private> opticalValid:bool;var<private> opticalEligible:bool;
+      var<private> evaluations:u32;var<private> checks:u32;
+      var<private> surfaces:u32;var<private> brdfs:u32;
+      fn connectionPending(c:SpecularConnection)->bool{return c.state==1u;}
+      fn opticalEvaluate(s:HistorySample,p:vec3f,outgoing:vec3f)->OpticalEvaluation{evaluations++;return OpticalEvaluation(vec3f(4,5,6),opticalValid,opticalEligible);}
+      fn opticalCanReproject(s:HistorySample,p:vec3f,outgoing:vec3f)->bool{checks++;return opticalValid;}
+      fn directionalSurface(s:HistorySample)->Surface{surfaces++;return Surface(vec3f(0),vec3f(0,0,1),materials[0].metallic);}
+      fn brdf(s:Surface,outgoing:vec3f,incoming:vec3f)->vec3f{brdfs++;return vec3f(2,3,4);}
+      ${['directionalSameView', 'directionalEligibility', 'directionalObservation'].map((name) => fn(directional, name)).join('\n')}
+      ${x.bindVarBuffer('storage', 'output:array<vec4f>', output)}
+      fn observe(index:u32,s:HistorySample){
+        evaluations=0u;checks=0u;surfaces=0u;brdfs=0u;
+        let observation=directionalObservation(s);
+        output[4u*index]=vec4f(observation.value,f32(observation.hasDirect));
+        output[4u*index+1u]=vec4f(observation.direct,f32(observation.valid));
+        output[4u*index+2u]=vec4f(f32(evaluations),f32(checks),0,0);
+        output[4u*index+3u]=vec4f(f32(surfaces),f32(brdfs),0,0);
+      }
+      @compute @workgroup_size(1)fn main(){
+        materials[0]=Material(1.,0.,0.,vec4i(-1));
+        var s:HistorySample;s.direction=vec3f(0,0,1);s.directionOutgoing=vec3f(1,0,0);s.directionPDF=-2.;
+        s.contribution=vec3f(2,4,6);s.directionTransport=vec3f(.25,.5,1);s.directionDirect=vec3f(.125,.25,.5);
+        opticalValid=true;opticalEligible=true;observe(0u,s); // Changed-view delta, accepted optical map.
+        opticalValid=false;opticalEligible=false;observe(1u,s); // Rejected map cannot count as an observation.
+        materials[0].metallic=.5;materials[0].roughness=.25;s.directionPDF=2.;
+        observe(2u,s); // Continuous proposal falls back to ordinary BRDF reweighting.
+        s.connection.state=1u;opticalValid=true;observe(3u,s);
+        s.connection.state=0u;materials[0].metallic=0.;materials[0].transmission=1.;observe(4u,s);
+        materials[0].metallic=1.;materials[0].transmission=0.;materials[0].roughness=0.;observe(5u,s);
+        s.directionPDF=-2.;s.directionOutgoing=vec3f(0,0,1);observe(6u,s); // Exact view, delta.
+        s.directionPDF=2.;materials[0].metallic=.5;materials[0].roughness=.25;observe(7u,s); // Exact view, continuous.
+        s.directionPDF=0.;observe(8u,s);
+        // Preserve the existing stored-value fallback when the domain is
+        // eligible but radiance evaluation fails, without another map walk.
+        s.directionPDF=-2.;s.directionOutgoing=vec3f(1,0,0);opticalValid=false;opticalEligible=true;observe(9u,s);
+      }`,
+    });
+    const encoder = gpu.device.createCommandEncoder();
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(pipeline.pipeline);
+      pipeline.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+      pass.dispatchWorkgroups(1);
+    });
+    encoder.copyBufferToBuffer(output, read);
+    gpu.device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const data = new Float32Array(read.getMappedRange());
+    const record = (index: number) =>
+      Array.from(data.slice(index * 16, (index + 1) * 16));
+    expect(errors).toEqual([]);
+    expect(record(0)).toEqual([4, 5, 6, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
+    expect(record(1)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+    expect(record(2)).toEqual([
+      2, 6, 12, 0, 0.125, 0.25, 0.5, 1, 1, 0, 0, 0, 1, 1, 0, 0,
+    ]);
+    // Pending chains and impossible positive-PDF delta packets do no optics,
+    // surface lookup or BRDF work, and cannot dilute valid observations.
+    for (const index of [3, 4, 5, 8])
+      expect(record(index)).toEqual(Array(16).fill(0));
+    expect(record(6)).toEqual([
+      0.5, 2, 6, 1, 0.125, 0.25, 0.5, 1, 0, 0, 0, 0, 1, 0, 0, 0,
+    ]);
+    expect(record(7)).toEqual([
+      2, 6, 12, 1, 0.125, 0.25, 0.5, 1, 0, 0, 0, 0, 1, 1, 0, 0,
+    ]);
+    expect(record(9)).toEqual([
+      0.5, 2, 6, 1, 0.125, 0.25, 0.5, 1, 1, 0, 0, 0, 1, 0, 0, 0,
+    ]);
   } finally {
     read.unmap();
     read.destroy();

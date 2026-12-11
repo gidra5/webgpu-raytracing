@@ -1,16 +1,23 @@
 import { createMemo, createSignal, onCleanup } from 'solid-js';
 import type { GPUContext, PipelineBuilder } from './gpu';
+import { sparseRecordFields } from './sparseHistory';
+import { createSplitPointPool } from './pointPoolSplit';
 import {
   clearPoolBytes,
   copyPoolBytes,
   writePoolBytes,
   readPoolBytes,
   pointPoolAccessWGSL,
+  splitPointPoolAccessWGSL,
 } from './pointPoolPaging';
 // Exercise the same device-limit path with small allocations in GPU tests.
 let testPageBytes: number | undefined;
+let testSplitOptical: boolean | undefined;
 export function setPointPoolPageBytes(bytes?: number) {
   if (import.meta.env.DEV) testPageBytes = bytes;
+}
+export function setPointPoolSplitOptical(enabled?: boolean) {
+  if (import.meta.env.DEV) testSplitOptical = enabled;
 }
 
 /** Limit the combined records, allocator and frame metadata, not just payloads.
@@ -44,15 +51,59 @@ export function pointPoolGrowth(
 /** One copy of a point, independent of its previous/current cache-cell owners.
  * Two u32 per slot are allocator metadata: reference mark and free-stack entry.
  * Reclaim runs after all previous-frame readers, never during migration. */
-export function pointPoolWGSL(words: number, pageWords?: number) {
+export function pointPoolWGSL(
+  words: number,
+  pageWords?: number,
+  splitLayout?: {
+    opticalOffset: number;
+    opticalWords: number;
+    overflow?: boolean;
+  },
+  readOnly = false
+) {
   return /*wgsl*/ `
     // One canonical cell owns each point. Payload, marks and free-stack entries
     // have one writer per pass; allocator claims still require atomic headers.
     // Runtime offsets keep the byte ABI and shader source stable during growth.
-    struct PointPool{highWater:atomic<u32>,freeCount:atomic<u32>,capacity:u32,overflow:atomic<u32>,values:array<u32>}
-    ${pointPoolAccessWGSL(pageWords)}
-    fn pointPoolWrite(point:u32,words:array<u32,${words}>){for(var k=0u;k<${words}u;k++){pointPoolStore(point*${words}u+k,words[k]);}}
-    // One existing mark word holds live-reference and prediction provenance.
+    struct PointPool{highWater:${readOnly ? 'u32' : 'atomic<u32>'},freeCount:${readOnly ? 'u32' : 'atomic<u32>'},capacity:u32,overflow:${readOnly ? 'u32' : 'atomic<u32>'},values:array<u32>}
+    fn pointPoolHighWater()->u32{return ${readOnly ? 'pointPool.highWater' : 'atomicLoad(&pointPool.highWater)'};}
+    ${splitLayout ? splitPointPoolAccessWGSL(words, splitLayout.opticalOffset, splitLayout.opticalWords, splitLayout.overflow) : pointPoolAccessWGSL(pageWords)}
+    ${
+      splitLayout
+        ? ''
+        : /*wgsl*/ `
+    fn pointPoolRecordWord(point:u32,field:u32)->u32{return pointPoolLoad(point*${words}u+field);}
+    fn pointPoolRecordStore(point:u32,field:u32,value:u32){pointPoolStore(point*${words}u+field,value);}
+    fn pointPoolReadRecord(point:u32,count:u32)->array<u32,${words}>{
+      let base=point*${words}u;let n=min(count,${words}u);var record:array<u32,${words}>;
+      ${
+        pageWords === undefined
+          ? 'for(var k=0u;k<n;k++){record[k]=pointPool.values[base+k];}'
+          : `let split=${pageWords === 0 ? 'arrayLength(&pointPool.values)' : `${pageWords}u`};
+      if base+n<=split{for(var k=0u;k<n;k++){record[k]=pointPool.values[base+k];}}
+      else if base>=split{let at=base-split;for(var k=0u;k<n;k++){record[k]=pointPoolPage.values[at+k];}}
+      else{for(var k=0u;k<n;k++){record[k]=pointPoolLoad(base+k);}}`
+      }
+      return record;
+    }
+    fn pointPoolWrite(point:u32,words:array<u32,${words}>){
+      let base=point*${words}u;
+      ${
+        pageWords === undefined
+          ? `for(var k=0u;k<${words}u;k++){pointPool.values[base+k]=words[k];}`
+          : `let split=${pageWords === 0 ? 'arrayLength(&pointPool.values)' : `${pageWords}u`};
+      if base+${words}u<=split{for(var k=0u;k<${words}u;k++){pointPool.values[base+k]=words[k];}}
+      else if base>=split{let at=base-split;for(var k=0u;k<${words}u;k++){pointPoolPage.values[at+k]=words[k];}}
+      else{for(var k=0u;k<${words}u;k++){pointPoolStore(base+k,words[k]);}}`
+      }
+      pointPoolInvalidateClassification(point);
+    }
+    `
+    }
+    fn pointPoolInvalidateClassification(point:u32){if point<pointPool.capacity{let at=pointPool.capacity*${words}u+point;pointPoolStore(at,pointPoolLoad(at)&0xfffffff3u);}}
+    // The mark holds live-reference, prediction provenance, classification-valid
+    // and missing-current-direct bits (0, 1, 2 and 3 respectively), followed by
+    // a 28-bit classification-frame stamp.
     // Clearing only bit zero preserves provenance through ordinary reprojection.
     fn pointPoolMark(point:u32){pointPoolStore(pointPool.capacity*${words}u+point,pointPoolLoad(pointPool.capacity*${words}u+point)|(1u));}
     fn pointPoolUnmark(point:u32){pointPoolStore(pointPool.capacity*${words}u+point,pointPoolLoad(pointPool.capacity*${words}u+point)&(0xfffffffeu));}
@@ -137,27 +188,68 @@ export function createPointPool(
     initialCapacity?: number;
     maxBytes?: () => number;
     reservePageBinding?: () => boolean;
+    splitOptical?: boolean;
   } = {}
 ) {
   const configured = createMemo(() => ({
     words: options(),
     maxBytes: paging.maxBytes?.() ?? Infinity,
     reservePageBinding: paging.reservePageBinding?.() ?? true,
+    splitOptical: testSplitOptical ?? paging.splitOptical ?? false,
   }));
   return createMemo((previous: ReturnType<typeof make> | undefined) => {
-    const { words, maxBytes, reservePageBinding } = configured();
+    const { words, maxBytes, reservePageBinding, splitOptical } = configured();
+    const split = !!(
+      splitOptical &&
+      gpu.device.limits.maxStorageBuffersPerShaderStage >= 16 &&
+      words !== undefined &&
+      sparseRecordFields(words).optical
+    );
     if (
       previous?.words === words &&
       previous?.maxBytes === maxBytes &&
-      previous?.reservePageBinding === reservePageBinding
+      previous?.reservePageBinding === reservePageBinding &&
+      previous?.splitOptical === split
     )
       return previous;
     previous?.dispose();
     return words === undefined
       ? undefined
-      : make(words, maxBytes, reservePageBinding);
+      : make(words, maxBytes, reservePageBinding, split);
   });
-  function make(words: number, maxBytes: number, reservePageBinding: boolean) {
+  function make(
+    words: number,
+    maxBytes: number,
+    reservePageBinding: boolean,
+    splitOptical: boolean
+  ) {
+    if (splitOptical) {
+      const fields = sparseRecordFields(words);
+      return createSplitPointPool(gpu, {
+        words,
+        maxBytes,
+        reservePageBinding,
+        opticalOffset: fields.optical,
+        opticalWords: fields.gradient - fields.optical,
+        initialCapacity: paging.initialCapacity ?? 4096,
+        pageLimit: Math.min(
+          paging.pageBytes ?? testPageBytes ?? Infinity,
+          gpu.device.limits.maxBufferSize,
+          gpu.device.limits.maxStorageBufferBindingSize
+        ),
+        source: (readOnly, coldMayOverflow) =>
+          pointPoolWGSL(
+            words,
+            undefined,
+            {
+              opticalOffset: fields.optical,
+              opticalWords: fields.gradient - fields.optical,
+              overflow: coldMayOverflow,
+            },
+            readOnly
+          ),
+      });
+    }
     let page: GPUBuffer | undefined, pageWords: number | undefined;
     const pageLimit = Math.min(
       paging.pageBytes ?? testPageBytes ?? Infinity,
@@ -241,12 +333,21 @@ export function createPointPool(
       revision();
       return page ? [main(), page] : [main()];
     };
-    const shader = (x: PipelineBuilder) =>
-      pointPoolWGSL(words, pagePlaceholder ? 0 : pageWords) +
-      x.bindVarBuffer('storage', 'pointPool:PointPool', buffer()) +
+    const shader = (x: PipelineBuilder, readOnly = false) =>
+      pointPoolWGSL(
+        words,
+        pagePlaceholder ? 0 : pageWords,
+        undefined,
+        readOnly
+      ) +
+      x.bindVarBuffer(
+        readOnly ? 'read-only-storage' : 'storage',
+        'pointPool:PointPool',
+        buffer()
+      ) +
       (page || pagePlaceholder
         ? x.bindVarBuffer(
-            'storage',
+            readOnly ? 'read-only-storage' : 'storage',
             'pointPoolPage:PointPoolPage',
             page ?? pagePlaceholder!
           )
@@ -268,11 +369,37 @@ export function createPointPool(
       words,
       maxBytes,
       reservePageBinding,
+      splitOptical: false,
+      hotWords: words,
+      opticalOffset: 0,
+      opticalWords: 0,
       buffer,
       buffers,
       shader,
       get byteLength() {
         return buffers().reduce((n, b) => n + b.size, 0);
+      },
+      get logicalByteLength() {
+        return result.byteLength;
+      },
+      get requiresPageFences() {
+        return buffers().length > 1;
+      },
+      readRecords(first: number, count: number) {
+        if (
+          !Number.isSafeInteger(first) ||
+          !Number.isSafeInteger(count) ||
+          first < 0 ||
+          count < 0 ||
+          first + count > capacity
+        )
+          throw Error('Point record range is out of bounds.');
+        return readPoolBytes(
+          gpu.device,
+          buffers(),
+          16 + first * words * 4,
+          count * words * 4
+        );
       },
       readBytes(offset = 0, size = result.byteLength - offset) {
         return readPoolBytes(gpu.device, buffers(), offset, size);
@@ -317,6 +444,9 @@ export function createPointPool(
       },
       get metadataByteOffset() {
         buffer();
+        return metadataOffset(capacity);
+      },
+      get physicalMetadataByteOffset() {
         return metadataOffset(capacity);
       },
       /** Explicit freshSources enables frame-local plain metadata after the

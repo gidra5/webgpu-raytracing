@@ -304,8 +304,8 @@ it('matches uncapped finite visibility through peels, transformed grazing edges 
       };
       const bounded = extractFunction(
         sampleResolve(settings, true, true),
-        'visibleSampleLayer'
-      );
+        'visibleSampleLayerGeometry'
+      ).replace('fn visibleSampleLayerGeometry(', 'fn visibleSampleLayer(');
       const reference = bounded
         .replace(
           /\/\/ FINITE_VISIBILITY_BOUND_BEGIN[\s\S]*?\/\/ FINITE_VISIBILITY_BOUND_END/g,

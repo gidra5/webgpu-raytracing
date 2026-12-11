@@ -20,6 +20,9 @@ export default (
 
   fn visibleSampleLayer(s: HistorySample, oldLayer: u32) -> u32 {
     ${usesDirectionalPBR(settings) ? 'if s.objectIdx!=MISS_OBJECT&&!directionalEligible(s){return 0xffffffffu;}' : ''}
+    return visibleSampleLayerGeometry(s,oldLayer);
+  }
+  fn visibleSampleLayerGeometry(s: HistorySample, oldLayer: u32) -> u32 {
     ${
       secondary
         ? `// Only current-frame primary misses participate in AA; none are retained.

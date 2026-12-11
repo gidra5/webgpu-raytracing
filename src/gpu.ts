@@ -824,7 +824,9 @@ export async function createGPU(context: GPUCanvasContext) {
       const count = (code.match(/\bvar\s*<\s*storage\b/g) ?? []).length;
       pointPoolStorageBindings = Math.max(
         pointPoolStorageBindings,
-        count - Number(/\bpointPoolPage\s*:/.test(code))
+        count -
+          Number(/\bpointPoolPage\s*:/.test(code)) -
+          Number(/\bpointPoolOptical\s*:/.test(code))
       );
     }
     useSymbols(module.symbols);

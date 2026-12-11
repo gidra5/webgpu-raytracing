@@ -67,8 +67,140 @@ import {
   cacheRecordWords,
   supportsSixViewRescue,
   usesRadianceGradients,
+  usesRadianceJacobian,
+  usesRadianceHessian,
+  usesRadianceDerivativeFit,
+  SampleRetention,
 } from '../src/store';
 describe('settings changes', () => {
+  it('validates the fresh-session pause default without resetting rendering history', () => {
+    const state = createAppState();
+    try {
+      expect(defaultSettings.startPaused).toBe(false);
+      const revision = state.runtime.historyRevision;
+      state.setRuntime('counter', 12);
+      expect(state.setSettings({ startPaused: true })).toBe('display');
+      expect(state.store.startPaused).toBe(true);
+      expect(state.runtime.counter).toBe(12);
+      expect(state.runtime.historyRevision).toBe(revision);
+      expect(classifySettings({ startPaused: false })).toBe('display');
+      expect(() => state.setSettings({ startPaused: 1 as never })).toThrow(
+        'startPaused'
+      );
+      expect(state.store.startPaused).toBe(true);
+    } finally {
+      state.disposeState();
+    }
+  });
+  it('keeps dormant derivative preferences without reserving their payload or resetting history', () => {
+    const state = createAppState();
+    try {
+      state.setSettings({
+        shadingModel: ShadingModel.MetallicRoughness,
+        directionalSamples: true,
+        gi: { enabled: false },
+        gBuffer: { policy: SampleRetention.ReplaceOldest },
+        reprojection: { pathReprojection: true },
+        reconstructionOptions: { cacheFill: false, uvGradientFill: false },
+      });
+      expect(state.store.reconstructionOptions.storeJacobian).toBe(true);
+      expect(state.store.reconstructionOptions.storeHessian).toBe(true);
+      expect(cacheRecordWords(state.store)).toBe(127);
+      expect(usesRadianceDerivativeFit(state.store)).toBe(false);
+      const revision = state.runtime.historyRevision;
+      state.setRuntime('counter', 12);
+      state.setSettings({ reconstructionOptions: { storeJacobian: false } });
+      state.setSettings({ reconstructionOptions: { storeJacobian: true } });
+      expect(cacheRecordWords(state.store)).toBe(127);
+      expect(state.runtime.counter).toBe(12);
+      expect(state.runtime.historyRevision).toBe(revision);
+      expect(defaultSettings.reconstructionOptions.storeJacobian).toBe(true);
+      expect(defaultSettings.reconstructionOptions.storeHessian).toBe(true);
+    } finally {
+      state.disposeState();
+    }
+  });
+  it.each(['legacyGI', 'cacheFill', 'uvGradientFill'] as const)(
+    'allocates only requested RGB derivative fields for active %s',
+    (consumer) => {
+      const directional = consumer !== 'legacyGI';
+      for (const jacobian of [false, true])
+        for (const hessian of [false, true]) {
+          const settings = normalizeSettings(defaultSettings, {
+            shadingModel: directional
+              ? ShadingModel.MetallicRoughness
+              : ShadingModel.Diffuse,
+            directionalSamples: directional,
+            gi: { enabled: !directional },
+            gBuffer: { policy: SampleRetention.ReplaceOldest },
+            reprojection: { pathReprojection: true },
+            reconstructionOptions: {
+              cacheFill: consumer === 'cacheFill',
+              uvGradientFill: consumer === 'uvGradientFill',
+              storeJacobian: jacobian,
+              storeHessian: hessian,
+            },
+          });
+          expect(cacheRecordWords(settings)).toBe(
+            (directional ? 127 : 13) +
+              (jacobian ? (directional ? 12 : 6) : 0) +
+              (hessian ? (directional ? 30 : 12) : 0)
+          );
+          expect(usesRadianceJacobian(settings)).toBe(jacobian);
+          expect(usesRadianceHessian(settings)).toBe(hessian);
+          expect(usesRadianceDerivativeFit(settings)).toBe(jacobian || hessian);
+        }
+    }
+  );
+  it.each(['legacyGI', 'cacheFill', 'uvGradientFill'] as const)(
+    'rebuilds records and invalidates history when %s activates dormant derivatives',
+    (consumer) => {
+      const state = createAppState(),
+        directional = consumer !== 'legacyGI';
+      try {
+        state.setSettings({
+          shadingModel: directional
+            ? ShadingModel.MetallicRoughness
+            : ShadingModel.Diffuse,
+          directionalSamples: directional,
+          gi: { enabled: false },
+          gBuffer: { policy: SampleRetention.ReplaceOldest },
+          reprojection: { pathReprojection: true },
+          reconstructionOptions: {
+            cacheFill: false,
+            uvGradientFill: false,
+            storeJacobian: true,
+            storeHessian: true,
+          },
+        });
+        const compact = cacheRecordWords(state.store),
+          revision = state.runtime.historyRevision;
+        expect(compact).toBe(directional ? 127 : 9);
+        state.setRuntime('counter', 12);
+        const effect = state.setSettings(
+          consumer === 'legacyGI'
+            ? { gi: { enabled: true } }
+            : { reconstructionOptions: { [consumer]: true } }
+        );
+        expect(effect).toBe('resources');
+        expect(cacheRecordWords(state.store)).toBe(directional ? 169 : 31);
+        expect(state.runtime.counter).toBe(0);
+        expect(state.runtime.historyRevision).toBeGreaterThan(revision);
+        expect(state.store.reconstructionOptions.storeJacobian).toBe(true);
+        expect(state.store.reconstructionOptions.storeHessian).toBe(true);
+        expect(
+          state.setSettings(
+            consumer === 'legacyGI'
+              ? { gi: { enabled: false } }
+              : { reconstructionOptions: { [consumer]: false } }
+          )
+        ).toBe('resources');
+        expect(cacheRecordWords(state.store)).toBe(compact);
+      } finally {
+        state.disposeState();
+      }
+    }
+  );
   it('validates presentation stop probability and preserves cache history', () => {
     expect(defaultSettings.reconstructionOptions.stochasticGather).toBe(false);
     expect(defaultSettings.reconstructionOptions.gatherStopProbability).toBe(
@@ -169,7 +301,7 @@ describe('settings changes', () => {
         camera: { circleOfConfusion: 0 },
         gi: { enabled: false },
       });
-      expect(cacheRecordWords(state.store)).toBe(15);
+      expect(cacheRecordWords(state.store)).toBe(9);
     } finally {
       state.disposeState();
     }

@@ -107,6 +107,7 @@ it('rebuilds only actual record-stride transitions while keeping budget and reco
       rayBudget: { enabled: true },
       reprojection: { enabled: true, secondaryPlanes: true },
       motionBlur: { enabled: false },
+      gi: { enabled: true },
       reconstructionOptions: { storeJacobian: true, storeHessian: false },
       camera: {
         circleOfConfusion: 0,
@@ -167,7 +168,7 @@ it('rebuilds only actual record-stride transitions while keeping budget and reco
   }
 });
 
-it('scopes gradient payloads to the adaptive cache independently of the reconstruction toggle', () => {
+it('scopes gradient payloads to adaptive cache consumers and requested derivative fields', () => {
   const adaptive = normalizeSettings(defaultSettings, {
     rayBudget: { enabled: true },
     reprojection: {
@@ -210,6 +211,7 @@ it('scopes gradient payloads to the adaptive cache independently of the reconstr
           : SampleRetention.KeepFirst,
       },
       reconstructionOptions: {
+        cacheFill: !gi,
         storeJacobian: gradients,
         storeHessian: hessians,
       },
@@ -231,7 +233,7 @@ it('scopes gradient payloads to the adaptive cache independently of the reconstr
   ).toBe(20);
   expect(
     cacheRecordWords(normalizeSettings(adaptive, { gi: { enabled: false } }))
-  ).toBe(15);
+  ).toBe(9);
   for (const patch of [
     { rayBudget: { enabled: false } },
     { reprojection: { secondaryPlanes: false, secondaryViews: false } },

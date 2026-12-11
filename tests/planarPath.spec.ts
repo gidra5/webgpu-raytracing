@@ -76,6 +76,22 @@ it('reprojects flat mirror and glass paths over large translations with exact Sn
         opticalMode(0u);let fallback=planarTrace(glass);result[31]=f32(u32(fallback.signature!=0u));result[32]=length(ovValue(fallback.p)-go.origin)+length(ovValue(fallback.d)-go.direction)+length(ovValue(fallback.w)-go.weight);
         gsky.position=g.position;gsky.directionOutgoing=g.outgoing;gsky.optical=planarAnchor(glass.optical,g.ray.direction,0xffffffffu,0u,0u,2u);let tilted=planarProject(gsky,vec3f(6,1,3));result[33]=f32(u32(tilted.valid));result[34]=length(tilted.position-g.position-vec3f(2,0,0));
         result[44]=f32(planarTerminationKind(1u|OPTICAL_ENVIRONMENT_TAG));result[45]=f32(planarTerminationKind(3u|OPTICAL_ROULETTE_TAG));result[46]=f32(planarTerminationKind(1u));
+        // Reference throughput is derived metadata, not reservoir mass. Root
+        // events are excluded; appending an interface invalidates its cache.
+        let rootModel=planarRoot(glass);var rootSample=glass;rootSample.optical=rootModel;
+        result[47]=f32(u32(planarHasReference(rootModel)));result[48]=length(planarReference(rootSample,true).weight-vec3f(1));
+        result[49]=f32(u32(!planarHasReference(planarAppend(rootModel,1u,0u,0u,3u,-.96,vec3f(0)))));
+        var cached=glass;cached.connection.weight=go.weight*vec3f(2,3,4);cached.optical=planarCacheReference(glass.optical,go.weight);
+        let expectedWeight=g.ray.weight*vec3f(2,3,4);result[50]=length(planarPayloadWeight(cached,g.ray)-expectedWeight);
+        var uncached=cached;uncached.optical.data[82]=0u;result[51]=length(planarPayloadWeight(cached,g.ray)-planarPayloadWeight(uncached,g.ray));
+        // A cached zero or tiny reference channel keeps the old 1e-12 guard.
+        var zero=cached;zero.optical=planarCacheReference(zero.optical,vec3f(0,1e-13,2));zero.connection.weight=vec3f(9,9,8);var zeroMapped=g.ray;zeroMapped.weight=vec3f(3,5,7);
+        result[52]=length(planarPayloadWeight(zero,zeroMapped)-vec3f(3,5,28));
+        result[53]=f32(u32(specularEquivalent(cached,uncached)));let merged=specularMerge(cached,uncached);result[54]=f32(u32(planarHasReference(merged.optical)));
+        // Successful camera reprojection rebases the geometric reference;
+        // the compensated payload remains invariant for subsequent lookups.
+        var moved=cached;moved.position=g.position;moved.directionOutgoing=g.outgoing;moved.connection.weight=planarPayloadWeight(cached,g.ray);moved.optical=planarCacheReference(cached.optical,g.ray.weight);
+        result[55]=length(planarPayloadWeight(moved,g.ray)-expectedWeight);
       }
     `,
     });
@@ -148,6 +164,12 @@ it('reprojects flat mirror and glass paths over large translations with exact Sn
     expect(a[34]).toBeLessThan(1e-5);
     expect(Array.from(a.slice(35, 44))).toEqual([1, 0, 1, 0, 0, 1, 0, 1, 0]);
     expect(Array.from(a.slice(44, 47))).toEqual([2, 3, 0]);
+    expect(a[47]).toBe(1);
+    expect(a[48]).toBeLessThan(1e-6);
+    expect(a[49]).toBe(1);
+    for (const index of [50, 51, 52, 55]) expect(a[index]).toBeLessThan(1e-5);
+    expect(a[53]).toBe(1);
+    expect(a[54]).toBe(1);
     expect(errors).toEqual([]);
   } finally {
     read.destroy();

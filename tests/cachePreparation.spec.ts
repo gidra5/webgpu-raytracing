@@ -61,9 +61,7 @@ it('continues existing GI jobs at a full high-water mark without reserving theor
   };
   const inventory = async () => {
     const pool = poolBuffer();
-    const data = new Uint32Array(
-      await renderer.readBuffer(pool.label, 0, pool.size)
-    );
+    const data = new Uint32Array(await renderer.readBuffer(pool.label));
     const points = new Map<number, number[]>();
     for (let id = 0; id < Math.min(data[0], data[2]); id++) {
       if (data[4 + data[2] * recordWords + id] === 0) continue;
