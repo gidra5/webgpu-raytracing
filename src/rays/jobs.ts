@@ -143,6 +143,7 @@ export function createRayJobs(
   return {
     control,
     indirect,
+    parameters,
     capacity,
     payloadWords,
     async prepare(

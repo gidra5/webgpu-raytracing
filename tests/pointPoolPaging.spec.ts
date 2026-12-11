@@ -1,7 +1,95 @@
 import { expect, it } from 'vitest';
-import { createRoot } from 'solid-js';
+import { createRoot, createSignal } from 'solid-js';
 import { createGPU } from '../src/gpu';
 import { createPointPool, pointPoolGrowth } from '../src/pointPool';
+
+it('keeps the compiled pool interface across growth and the first page transition', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let stop = () => {};
+  const pool = createRoot((dispose) => {
+    stop = dispose;
+    return createPointPool(gpu, () => 13, {
+      pageBytes: 65536,
+      initialCapacity: 8,
+      maxBytes: () => 131072,
+    });
+  })()!;
+  try {
+    const source = (x: Parameters<typeof pool.shader>[0]) => `${pool.shader(x)}
+      @compute @workgroup_size(1)fn stablePoolInterface(){pointPoolStore(0u,pointPoolLoad(0u)+1u);}`;
+    const initial = await gpu.computePipelineAsync({
+      shader: source,
+      entryPoint: 'stablePoolInterface',
+    });
+    await pool.ensure(64, 19);
+    const grown = await gpu.computePipelineAsync({
+      shader: source,
+      entryPoint: 'stablePoolInterface',
+    });
+    expect(grown.pipeline).toBe(initial.pipeline);
+    const single = pointPoolGrowth(13, 0, 0, 19, 65536).maximum;
+    await pool.ensure(single + 1, 19);
+    expect(pool.buffers()).toHaveLength(2);
+    const paged = await gpu.computePipelineAsync({
+      shader: source,
+      entryPoint: 'stablePoolInterface',
+    });
+    expect(paged.pipeline === initial.pipeline).toBe(
+      gpu.device.limits.maxStorageBuffersPerShaderStage >= 16
+    );
+  } finally {
+    stop();
+    gpu.dispose();
+  }
+});
+
+it.each([0.75, 1.5])(
+  'bounds the complete pool to %s pages and rebuilds when the budget changes',
+  async (fraction) => {
+    const gpu = await createGPU(
+      new OffscreenCanvas(1, 1).getContext('webgpu')!
+    );
+    const pageBytes = 65536,
+      fresh = 19,
+      words = 169;
+    let stop = () => {};
+    const [budget, setBudget] = createSignal(pageBytes * fraction);
+    const current = createRoot((dispose) => {
+      stop = dispose;
+      return createPointPool(gpu, () => words, {
+        pageBytes,
+        initialCapacity: 8,
+        maxBytes: budget,
+      });
+    });
+    try {
+      const pool = current()!;
+      expect(pool.atLimit).toBe(false);
+      await pool.ensure(1000000, fresh);
+      expect(pool.atLimit).toBe(true);
+      expect(pool.buffers()).toHaveLength(fraction > 1 ? 2 : 1);
+      expect(pool.byteLength).toBeLessThanOrEqual(budget());
+      expect(budget() - pool.byteLength).toBeLessThan((words + 4) * 4);
+      const capacity = pool.capacity,
+        buffers = pool.buffers();
+      // Exhaustion is a retained-cache state, not another allocation/error.
+      await pool.ensure(2000000, fresh);
+      expect(pool.capacity).toBe(capacity);
+      expect(pool.buffers()).toEqual(buffers);
+      gpu.device.queue.writeBuffer(pool.buffer(), 16, new Uint32Array([123]));
+      expect(new Uint32Array(await pool.readBytes(16, 4))[0]).toBe(123);
+      setBudget(pageBytes * 0.5);
+      expect(current()).not.toBe(pool);
+      expect(current()!.byteLength).toBeLessThanOrEqual(budget());
+      await current()!.ensure(1000000, fresh);
+      expect(current()!.buffers()).toHaveLength(1);
+      expect(current()!.byteLength).toBeLessThanOrEqual(budget());
+    } finally {
+      stop();
+      gpu.dispose();
+    }
+  }
+);
 
 it('grows past a page limit without moving existing pages or changing handles', async () => {
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);

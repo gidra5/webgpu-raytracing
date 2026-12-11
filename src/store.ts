@@ -2,6 +2,7 @@ import { mat4, quat, vec2, vec3 } from 'gl-matrix';
 import { batch, createRoot, createMemo, type Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import type { GPUMemoryReport } from './gpuMemory';
+import { OPTICAL_PATH_WORDS } from './shaders/opticalPath';
 import {
   defaultMultiviewSettings,
   validateMultiview,
@@ -419,6 +420,8 @@ export const defaultSettings = {
   sunDirection: [1, 1, 1] as number[],
   reprojection: {
     enabled: true,
+    pathReprojection: true,
+    pointPoolMiB: 3072,
     secondaryPlanes: true,
     secondaryViews: true,
     secondaryDepthResolution: 128,
@@ -634,7 +637,10 @@ export function cacheRecordWords(s: RendererSettings) {
     (usesLegacyGI(s) ? 4 : 0) +
     (usesDirectionalSamples(s) ? (usesDirectionalPBR(s) ? 31 : 8) : 0) +
     (usesRadianceJacobian(s) ? (usesDirectionalSamples(s) ? 12 : 6) : 0) +
-    (usesRadianceHessian(s) ? (usesDirectionalSamples(s) ? 30 : 12) : 0)
+    (usesRadianceHessian(s) ? (usesDirectionalSamples(s) ? 30 : 12) : 0) +
+    (usesDirectionalPBR(s) && s.reprojection.pathReprojection
+      ? OPTICAL_PATH_WORDS
+      : 0)
   );
 }
 /** Accept old capture JSON at the boundary; application state only uses nested settings. */
@@ -755,6 +761,7 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'camera.speed': [0.001, 10000],
   'camera.runSpeed': [1, 100],
   'reprojection.pointAccuracy': [1e-8, 1],
+  'reprojection.pointPoolMiB': [64, 65536, true],
   'reprojection.searchRadius': [0, 4],
   'reprojection.secondaryDepthResolution': [4, 4096, true],
   'reprojection.layerResolutionScale': [0.01, 1],
@@ -830,6 +837,8 @@ export function normalizeSettings(
       throw Error('Invalid gBuffer.' + key);
   }
   if (
+    typeof next.reprojection.pathReprojection !== 'boolean' ||
+    typeof next.reprojection.pointPoolMiB !== 'number' ||
     typeof next.reprojection.secondaryPlanes !== 'boolean' ||
     typeof next.reprojection.secondaryViews !== 'boolean' ||
     typeof next.reprojection.secondaryDepthResolution !== 'number' ||

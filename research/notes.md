@@ -131,11 +131,12 @@ uv gradient fill disabled with cache fill?
 
 as we reproject, we adjust samples based on taylor terms. but that is an approximation, and to adjust it we can retrace adjusted path and update the values accordingly, then iterate as usual fixing more and more of the path prefix.
 
-whats useful is that we dont really need to keep full paths to identify their contributions. its enough to keep track of outgoing ray, throughput and light contributions and statistical weight. Because even if multiple paths contribute effectively the same light because of same out ray and light path info, the weight of that contribution depends on how many paths share the same parameters. That means we can actually keep the sample representation finite, instead of arbitrarily deep depending on the specific path.
-
 testing on different gpus to see how it scales with more cores and memory (bandwidth). testing multigpu setups
 
-
-now lets optionally also track path sample end ray jacobian and hessian, similar to how we added them for radiance. Then use them for reprojection - as we move, directions change smoothly, we can apply taylor to compute their corresponding ray
-
 sample virtualization - to cache as much samples as we can, maybe we could virtualize them in some sense.
+
+differential rendering and gradient domain rt. We can use image space gradients to reconstruct target image with much higher quality, although that may require screened Poisson solver for L2 or L1 loss? In L2 case this doesnt even introduce bias, although L1 does, while being better looking 
+
+blue noise seems broken at the start. and there is double shader comp again
+
+path reconnection

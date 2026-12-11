@@ -52,7 +52,7 @@ export const directionalSamplesWGSL = /*wgsl*/ `
 /** A negative proposal PDF marks a discrete mirror/transmission event. Its
  * cached transport packet is usable only for the outgoing direction sampled.
  * Continuous proposals retain their original PDF when reweighted for a new view. */
-export function directionalSamplesShader(physical: boolean) {
+export function directionalSamplesShader(physical: boolean, optical = false) {
   if (!physical) return directionalSamplesWGSL;
   let source = directionalSamplesWGSL
     .replace(
@@ -66,6 +66,7 @@ export function directionalSamplesShader(physical: boolean) {
     `fn directionalObservation(sample:HistorySample)->DirectionalObservation{
     if !directionalEligible(sample){return DirectionalObservation(vec3f(0),vec3f(0),false);}
     let surface=directionalSurface(sample);let outgoing=normalize(viewMatrix[3].xyz-sample.position);
+    ${optical ? 'if !directionalSameView(sample){let shifted=opticalEvaluate(sample,sample.position,outgoing);if shifted.valid{return DirectionalObservation(shifted.radiance,vec3f(0),true);}}' : ''}
     if sample.directionPDF<0.{return DirectionalObservation(surface.emission+sample.directionTransport*sample.contribution,sample.directionDirect-surface.emission,true);}
     // NEE at glossy points is view dependent too. Preserve exact emission;
     // use the stored direct observation only for its original outgoing ray.
@@ -96,7 +97,7 @@ export function directionalSamplesShader(physical: boolean) {
       if m.metallic>=0.&&(m.transmission>=1.||(m.metallic>=1.&&m.roughness<=.001&&m.textureLayers.z<0)){return false;}
       return true;
     }
-    return sample.directionPDF<0.&&(m.metallic<0.||directionalSameView(sample));
+    return sample.directionPDF<0.&&(m.metallic<0.||directionalSameView(sample)${optical ? '||opticalCanReproject(sample,sample.position,normalize(viewMatrix[3].xyz-sample.position))' : ''});
   }
   // Used by optional Taylor cache fill: choose a current-view BSDF event,
   // then reconstruct its incoming radiance from a compatible direction chart.

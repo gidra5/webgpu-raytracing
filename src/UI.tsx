@@ -1518,6 +1518,19 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Reprojection',
               <>
+                <Show
+                  when={
+                    store.directionalSamples &&
+                    store.shadingModel === ShadingModel.MetallicRoughness
+                  }
+                >
+                  {check('Path reprojection', 'reprojection.pathReprojection')}
+                  <p class="hint">
+                    Reprojects planar reflections and refractions during camera
+                    movement; other paths use local optical derivatives. Uses
+                    348 bytes per cached point. Disabling releases this storage.
+                  </p>
+                </Show>
                 {group(
                   'Viewport observations and sample retention',
                   <>
@@ -1728,6 +1741,7 @@ export default function UI(props: { actions: UIActions }) {
               false,
               [
                 'reprojection.enabled',
+                'reprojection.pathReprojection',
                 'reprojection.searchRadius',
                 'reprojection.visibilityCheck',
                 'reprojection.pointAccuracy',
@@ -1746,6 +1760,26 @@ export default function UI(props: { actions: UIActions }) {
             aria-labelledby="tab-Memory"
             hidden={tab() !== 'Memory'}
           >
+            {group(
+              'Memory limits',
+              <>
+                {number(
+                  'Stable point pool limit (MiB)',
+                  'reprojection.pointPoolMiB',
+                  64,
+                  65536,
+                  64
+                )}
+                <p class="hint">
+                  Limits point records and their allocator metadata. Full pools
+                  use the selected retention policy. Other renderer buffers and
+                  textures are additional allocations.
+                </p>
+              </>,
+              true,
+              ['reprojection.pointPoolMiB'],
+              false
+            )}
             <MemoryReport report={runtime.memory} />
           </section>
           <section

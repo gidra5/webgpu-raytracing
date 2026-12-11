@@ -382,3 +382,6 @@ A more useful representation of neighborhood seems to be **optical matrices**. W
 Whats useful is that we have exact nonlinear transformations for certain cases, which allows to get better results than purely jacobian based
 
 
+
+
+whats useful is that we dont really need to keep full paths to identify their contributions. its enough to keep track of outgoing ray, throughput and light contributions and statistical weight. Because even if multiple paths contribute effectively the same light because of same out ray and light path info, the weight of that contribution depends on how many paths share the same parameters. That means we can actually keep the sample representation finite, instead of arbitrarily deep depending on the specific path.

@@ -62,6 +62,12 @@ export function pointPoolWGSL(words: number, pageWords?: number) {
     // Every unused slot has a zero mark (including after reset and growth).
     // The live mark proves allocation without contending on the global high-water atomic.
     fn pointPoolReferenced(point:u32)->bool{return point<pointPool.capacity&&(pointPoolLoad(pointPool.capacity*${words}u+point)&1u)!=0u;}
+    // Only a cell's owner may release its record. A pass boundary separates
+    // these pushes from allocation, so publishing the stack head first is safe.
+    fn pointPoolRelease(point:u32){
+      pointPoolUnmark(point);pointPoolStore(point*${words}u+8u,0u);
+      let slot=atomicAdd(&pointPool.freeCount,1u);pointPoolStore(pointPool.capacity*${words + 1}u+slot,point);
+    }
     fn pointPoolAllocate()->u32{
       var count=atomicLoad(&pointPool.freeCount);
       loop{if count==0u{break;}let claim=atomicCompareExchangeWeak(&pointPool.freeCount,count,count-1u);
@@ -126,22 +132,55 @@ export function pointPoolWGSL(words: number, pageWords?: number) {
 export function createPointPool(
   gpu: GPUContext,
   options: () => number | undefined,
-  paging: { pageBytes?: number; initialCapacity?: number } = {}
+  paging: {
+    pageBytes?: number;
+    initialCapacity?: number;
+    maxBytes?: () => number;
+    reservePageBinding?: () => boolean;
+  } = {}
 ) {
-  const configured = createMemo(options);
+  const configured = createMemo(() => ({
+    words: options(),
+    maxBytes: paging.maxBytes?.() ?? Infinity,
+    reservePageBinding: paging.reservePageBinding?.() ?? true,
+  }));
   return createMemo((previous: ReturnType<typeof make> | undefined) => {
-    const words = configured();
-    if (previous?.words === words) return previous;
+    const { words, maxBytes, reservePageBinding } = configured();
+    if (
+      previous?.words === words &&
+      previous?.maxBytes === maxBytes &&
+      previous?.reservePageBinding === reservePageBinding
+    )
+      return previous;
     previous?.dispose();
-    return words === undefined ? undefined : make(words);
+    return words === undefined
+      ? undefined
+      : make(words, maxBytes, reservePageBinding);
   });
-  function make(words: number) {
+  function make(words: number, maxBytes: number, reservePageBinding: boolean) {
     let page: GPUBuffer | undefined, pageWords: number | undefined;
     const pageLimit = Math.min(
       paging.pageBytes ?? testPageBytes ?? Infinity,
+      maxBytes,
       gpu.device.limits.maxBufferSize,
       gpu.device.limits.maxStorageBufferBindingSize
     );
+    // Keep the shader ABI fixed across the first page transition. The second
+    // binding starts as four words, not a reservation of another large arena.
+    // Low-binding-limit devices retain the existing single-page fallback.
+    const pagePlaceholder =
+      reservePageBinding &&
+      maxBytes > pageLimit &&
+      gpu.device.limits.maxStorageBuffersPerShaderStage >= 16
+        ? gpu.tagResource(
+            gpu.device.createBuffer({
+              label: 'Stable cache page binding placeholder',
+              size: 16,
+              usage: GPUBufferUsage.STORAGE,
+            }),
+            'history'
+          )
+        : undefined;
     let capacity = Math.min(
       paging.initialCapacity ?? 4096,
       pointPoolGrowth(words, 0, 0, undefined, pageLimit).maximum
@@ -203,10 +242,14 @@ export function createPointPool(
       return page ? [main(), page] : [main()];
     };
     const shader = (x: PipelineBuilder) =>
-      pointPoolWGSL(words, pageWords) +
+      pointPoolWGSL(words, pagePlaceholder ? 0 : pageWords) +
       x.bindVarBuffer('storage', 'pointPool:PointPool', buffer()) +
-      (page
-        ? x.bindVarBuffer('storage', 'pointPoolPage:PointPoolPage', page)
+      (page || pagePlaceholder
+        ? x.bindVarBuffer(
+            'storage',
+            'pointPoolPage:PointPoolPage',
+            page ?? pagePlaceholder!
+          )
         : '');
     function dispatch(encoder: GPUCommandEncoder, entryPoint: string) {
       const pipeline = gpu.computePipeline({ shader, entryPoint });
@@ -223,6 +266,8 @@ export function createPointPool(
     let disposed = false;
     const result = {
       words,
+      maxBytes,
+      reservePageBinding,
       buffer,
       buffers,
       shader,
@@ -239,6 +284,33 @@ export function createPointPool(
         buffer();
         return capacity;
       },
+      get atLimit() {
+        buffer();
+        const single = pointPoolGrowth(
+          words,
+          0,
+          0,
+          metadataFreshReservation,
+          pageLimit
+        );
+        const firstBytes = page
+          ? main().size
+          : pointPoolGrowth(
+              words,
+              0,
+              single.maximum,
+              metadataFreshReservation,
+              pageLimit
+            ).bytes;
+        const limit =
+          !page && gpu.pointPoolPagingAvailable?.() === false
+            ? pageLimit
+            : Math.min(maxBytes, firstBytes + pageLimit);
+        return (
+          capacity >=
+          pointPoolGrowth(words, 0, 0, metadataFreshReservation, limit).maximum
+        );
+      },
       get metadataFreshReservation() {
         buffer();
         return metadataFreshReservation;
@@ -252,6 +324,21 @@ export function createPointPool(
        * Resize only between frames: scratch metadata is rebuilt rather than
        * copied, while retained points, marks and free handles remain intact. */
       async ensure(request: number, freshSources?: number) {
+        const traceGrowth =
+          import.meta.env.DEV &&
+          typeof location !== 'undefined' &&
+          new URLSearchParams(location.search).has('gpu-stages');
+        if (traceGrowth && request > capacity)
+          console.log(
+            '[pool] Requested growth',
+            JSON.stringify({
+              capacity,
+              request,
+              words,
+              bytes: result.byteLength,
+              paged: !!page,
+            })
+          );
         if (disposed)
           throw new DOMException('Point pool was disposed.', 'AbortError');
         if (
@@ -266,7 +353,14 @@ export function createPointPool(
             ? metadataFreshReservation
             : Math.max(metadataFreshReservation ?? 0, freshSources);
         const local = pointPoolGrowth(words, 0, 0, freshReservation, pageLimit);
-        if (page || request > local.maximum || capacity > local.maximum) {
+        // Exhaustion is normal: admission reuses victims rather than growing
+        // beyond the configured residency budget. Do not promote a full pool
+        // to a second binding when that budget already fits in the first one.
+        if (
+          page ||
+          (pageLimit < maxBytes &&
+            (request > local.maximum || capacity > local.maximum))
+        ) {
           if (!page && gpu.pointPoolPagingAvailable?.() === false)
             throw Error(
               'Stable cache paging needs another storage-buffer binding; the previous cache is retained.'
@@ -282,7 +376,7 @@ export function createPointPool(
             capacity,
             request,
             freshReservation,
-            first.size + pageLimit
+            Math.min(maxBytes, first.size + pageLimit)
           );
           if (
             next.capacity === capacity &&
@@ -334,6 +428,16 @@ export function createPointPool(
             );
           }
           try {
+            if (traceGrowth)
+              console.log(
+                '[pool] Relocating paged metadata',
+                JSON.stringify({
+                  capacity,
+                  next: next.capacity,
+                  first: first.size,
+                  second: candidate!.size,
+                })
+              );
             const encoder = gpu.device.createCommandEncoder();
             copyPoolBytes(
               encoder,
@@ -371,6 +475,7 @@ export function createPointPool(
             );
             gpu.device.queue.submit([encoder.finish()]);
             await gpu.device.queue.onSubmittedWorkDone();
+            if (traceGrowth) console.log('[pool] Paged relocation completed');
             if (disposed)
               throw new DOMException('Point pool was disposed.', 'AbortError');
             gpu.device.queue.writeBuffer(
@@ -545,6 +650,7 @@ export function createPointPool(
         if (!disposed) {
           disposed = true;
           buffers().forEach((b) => b.destroy());
+          pagePlaceholder?.destroy();
         }
       },
     };

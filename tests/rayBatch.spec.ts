@@ -1,5 +1,27 @@
 import { expect, it } from 'vitest';
-import { resolveRayBatchCapacity } from '../src/rays/settings';
+import {
+  resolveRayBatchCapacity,
+  rayBatchCapacity,
+} from '../src/rays/settings';
+import { defaultSettings, ShadingModel } from '../src/store';
+
+it('bounds optical dispatches and suffix storage without reducing the frame budget', () => {
+  const settings = structuredClone(defaultSettings);
+  settings.shadingModel = ShadingModel.MetallicRoughness;
+  settings.directionalSamples = true;
+  settings.rayBudget.enabled = true;
+  settings.rayBudget.scaling = 'fixed';
+  settings.rayBudget.fixed = 262144;
+  settings.reprojection.pathReprojection = true;
+  const capacity = rayBatchCapacity(2560 * 1440, settings);
+  expect(capacity).toBe(65536);
+  expect(Math.ceil(settings.rayBudget.fixed / capacity) * capacity).toBe(
+    262144
+  );
+  settings.reprojection.pathReprojection = false;
+  expect(rayBatchCapacity(2560 * 1440, settings)).toBe(262144);
+  expect(rayBatchCapacity(100)).toBe(100);
+});
 
 it('bounds the initial observation reservation by the actual frame allowance', () => {
   expect(resolveRayBatchCapacity(2097152, 1048576, 140, undefined, 2048)).toBe(

@@ -1,6 +1,7 @@
 import { linkComputeModule } from './shaderModule';
 import type { PointPool } from './pointPool';
 import { pointPoolAccessWGSL } from './pointPoolPaging';
+import { OPTICAL_PATH_WORDS } from './shaders/opticalPath';
 import {
   createMemo,
   createSignal,
@@ -314,14 +315,19 @@ export function gatherSparseSamples(
 }
 
 export function sparseRecordFields(words: number) {
-  const physical = [40, 41, 52, 53, 70, 71, 82, 83].includes(words);
+  const optical = [40, 41, 52, 53, 70, 71, 82, 83].includes(
+    words - OPTICAL_PATH_WORDS
+  );
+  const physical = optical || [40, 41, 52, 53, 70, 71, 82, 83].includes(words);
   if (physical || [17, 18, 29, 30, 47, 48, 59, 60].includes(words)) {
-    const size = words - (physical ? 23 : 0);
+    const size =
+      words - (physical ? 23 : 0) - (optical ? OPTICAL_PATH_WORDS : 0);
     const priority = [18, 30, 48, 60].includes(size),
       gradients = [29, 30, 59, 60].includes(size),
       hessians = size >= 47;
     const direction = 9 + Number(priority),
-      base = direction + (physical ? 31 : 8);
+      base =
+        direction + (physical ? 31 : 8) + (optical ? OPTICAL_PATH_WORDS : 0);
     return {
       gi: false,
       priority,
@@ -337,6 +343,7 @@ export function sparseRecordFields(words: number) {
       physical,
       direction,
       connection: physical ? direction + 14 : 0,
+      optical: optical ? direction + 31 : 0,
       dimensions: 4,
     };
   }
@@ -363,6 +370,7 @@ export function sparseRecordFields(words: number) {
     physical: false,
     direction: 0,
     connection: 0,
+    optical: 0,
     dimensions: 2,
   };
 }
@@ -470,6 +478,14 @@ function directionalSampleCodec(prefix: string, words: number) {
           's.directionObservations',
         ]
       : []),
+    ...(f.optical
+      ? [
+          's.optical.signature',
+          'bitcast<u32>(s.optical.radius)',
+          's.optical.event',
+          ...Array.from({ length: 84 }, (_, i) => `s.optical.data[${i}]`),
+        ]
+      : []),
     ...vectors
       .filter((v) => !f.physical || v.at >= f.gradient)
       .flatMap((v) =>
@@ -483,6 +499,7 @@ function directionalSampleCodec(prefix: string, words: number) {
     var s:HistorySample;s.position=bitcast<vec3f>(vec3u(w[0],w[1],w[2]));s.faceIdx=w[3];s.contribution=bitcast<vec3f>(vec3u(w[4],w[5],w[6]));s.objectIdx=select(w[7]&0x7fffffffu,0xffffffffu,w[7]==0xffffffffu);s.frontFace=select(w[7]>>31u,0u,w[7]==0xffffffffu);s.birth=w[8];s.weight=1.;s.priority=${f.priority ? 'w[9]' : '0u'};
     s.direction=bitcast<vec3f>(vec3u(w[${d}],w[${d + 1}],w[${d + 2}]));s.directionPDF=bitcast<f32>(w[${d + 3}]);s.directionDirect=bitcast<vec3f>(vec3u(w[${d + 4}],w[${d + 5}],w[${d + 6}]));s.directionUpdates=w[${d + 7}];
     ${f.physical ? `s.directionObservations=w[${f.connection + 16}];s.connection=SpecularConnection(bitcast<vec3f>(vec3u(w[${f.connection}],w[${f.connection + 1}],w[${f.connection + 2}])),bitcast<vec3f>(vec3u(w[${f.connection + 3}],w[${f.connection + 4}],w[${f.connection + 5}])),bitcast<vec3f>(vec3u(w[${f.connection + 6}],w[${f.connection + 7}],w[${f.connection + 8}])),bitcast<vec3f>(vec3u(w[${f.connection + 9}],w[${f.connection + 10}],w[${f.connection + 11}])),w[${f.connection + 12}],w[${f.connection + 13}],w[${f.connection + 14}],w[${f.connection + 15}]);` : ''}
+    ${f.optical ? `s.optical.signature=w[${f.optical}];s.optical.radius=bitcast<f32>(w[${f.optical + 1}]);s.optical.event=w[${f.optical + 2}]&0xffu;for(var k=0u;k<84u;k++){s.optical.data[k]=w[${f.optical + 3}u+k];}` : ''}
     ${vectors.map((v) => `s.${v.name}=bitcast<vec3f>(vec3u(w[${v.at}],w[${v.at + 1}],w[${v.at + 2}]));${'mirror' in v && v.mirror ? `s.${v.mirror}=s.${v.name};` : ''}`).join('')}return s;}
     fn ${prefix}Encode(s:HistorySample)->array<u32,${words}>{let p=bitcast<vec3u>(s.position);let c=bitcast<vec3u>(s.contribution);return array<u32,${words}>(${values.join(',')});}`;
 }

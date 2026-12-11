@@ -90,7 +90,21 @@ export const rayBatchCapacity = (
           pixels
         )
       : pixels);
-  return resolveRayBatchCapacity(pixels, requested, words, limits, budget);
+  const capacity = resolveRayBatchCapacity(
+    pixels,
+    requested,
+    words,
+    limits,
+    budget
+  );
+  // Differentiate after tracing, so ordinary budgets fit in one batch without
+  // rebuilding the importance index four times. Bound very large optical
+  // batches to limit their fresh suffix reservation and individual submissions.
+  return settings &&
+    usesDirectionalPBR(settings) &&
+    settings.reprojection.pathReprojection
+    ? Math.min(capacity, 65536)
+    : capacity;
 };
 export function raySchedulerInactiveReason(s: RendererSettings) {
   if (!s.rayBudget.enabled)

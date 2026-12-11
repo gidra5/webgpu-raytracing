@@ -202,9 +202,8 @@ https://mediatech.aalto.fi/publications/graphics/GPT/
 https://mediatech.aalto.fi/publications/graphics/GMLT/
 https://diglib.eg.org/server/api/core/bitstreams/a365c243-3d09-4939-a185-3af4b4b531f1/content
 https://files.is.tue.mpg.de/black/papers/OpenDR.pdf
-https://www.semanticscholar.org/paper/Lossless-Basis-Expansion-for-Gradient%E2%80%90Domain-Fang-Hachisuka/3a6618b2b68f8b7f3a7ae3bfc70126ee761ed297
-https://cs.uwaterloo.ca/~thachisu/lbegdr.pdf
-https://www.cs.umd.edu/~zwicker/publications/GradientDomainRenderingSTAR-CGF2019.pdf
+https://www.semanticscholar.org/paper/A-Survey-on-Gradient%E2%80%90Domain-Rendering-Hua-Gruson/99f169fba16e94f6bbdd1e12f50cc7d56ce344ac
+[Lossless Basis Expansion for Gradient-Domain Rendering](https://cs.uwaterloo.ca/~thachisu/lbegdr.pdf)
 https://www.semanticscholar.org/paper/Lossless-Basis-Expansion-for-Gradient%E2%80%90Domain-Fang-Hachisuka/3a6618b2b68f8b7f3a7ae3bfc70126ee761ed297
 
 metropolis
@@ -242,6 +241,10 @@ https://shuangz.com/projects/psdr-pixel-sa22/psdr-pixel-sa22.pdf
 https://shuangz.com/projects/psdr-sdf-sg24/psdr-sdf-sg24.pdf
 https://imaging.cs.cmu.edu/path_sampling_differentiable_rendering/index_files/paper.pdf
 https://graphics.stanford.edu/papers/trd/
+https://www.semanticscholar.org/paper/Stochastic-Gradient-Estimation-for-Higher-Order-Wang-Fischer/f8c931552bdce192bd8380db97018350b4a73e94
+https://www.semanticscholar.org/paper/Constant-Memory-Differentiable-Light-Tracing-Beresna-Fiume/8347c87aecc055146b4247c9f88c5eb065e0722e
+https://www.semanticscholar.org/paper/A-differential-theory-of-radiative-transfer-Zhang-Wu/aed48de6676210c8a0bbb67cc50babd6e5f54940
+https://rgl.epfl.ch/publications/NimierDavid2020Radiative
 
 https://www.semanticscholar.org/paper/Real-time-bidirectional-path-tracing-via-Tokuyoshi-Ogaki/85a69602409499fc9fd3ee15cfec8f451e24c866
 

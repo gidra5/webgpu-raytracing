@@ -1,4 +1,5 @@
 import { SampleRetention } from '../store';
+import { opticalPathTypeWGSL } from './opticalPath';
 import {
   sparseSampleAccessors,
   sparseRecordFields,
@@ -250,7 +251,7 @@ export function sampleHistoryTypes(
   struct PackedSampleVector {x:f32,y:f32,z:f32}
   // Logical register-local record, also used by the transport experiment.
   // Ordinary GPU storage uses columns below: weight is implicit and side is one bit.
-  ${sparse && sparseRecordFields(sparse.recordWords).physical ? 'struct SpecularConnection{origin:vec3f,direction:vec3f,weight:vec3f,direct:vec3f,face:u32,object:u32,state:u32,frame:u32}' : ''}
+  ${sparse && sparseRecordFields(sparse.recordWords).physical ? opticalPathTypeWGSL + 'struct SpecularConnection{origin:vec3f,direction:vec3f,weight:vec3f,direct:vec3f,face:u32,object:u32,state:u32,frame:u32}' : ''}
   struct HistorySample {
     position: vec3f,
     faceIdx: u32,
@@ -263,7 +264,7 @@ export function sampleHistoryTypes(
     ${transport ? 'transport: TransportState,' : ''}
     ${gi ? 'gi:GIState,' : ''}
     ${gi && sparse ? 'giError:f32,' : ''}
-    ${sparse && sparseRecordFields(sparse.recordWords).physical ? 'directionOutgoing:vec3f,directionTransport:vec3f,directionObservations:u32,connection:SpecularConnection,' : ''}
+    ${sparse && sparseRecordFields(sparse.recordWords).physical ? 'directionOutgoing:vec3f,directionTransport:vec3f,directionObservations:u32,connection:SpecularConnection,optical:OpticalPath,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).directional ? 'direction:vec3f,directionPDF:f32,directionDirect:vec3f,directionUpdates:u32,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).gradients ? 'radianceGradientU:vec3f,radianceGradientV:vec3f,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).hessians ? 'radianceHessianUU:vec3f,radianceHessianUV:vec3f,radianceHessianVU:vec3f,radianceHessianVV:vec3f,' : ''}

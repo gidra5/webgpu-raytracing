@@ -477,6 +477,22 @@ https://journals.aps.org/prab/pdf/10.1103/PhysRevSTAB.11.012801
 
 https://www.reddit.com/r/GraphicsProgramming/s/e2jXE4amob
 
+## Radiance differential
+https://cseweb.ucsd.edu/~ravir/diff_rendering.pdf
+It is useful to also have a derivative of radiance relative to some parameter $\pi$, which could represent things like time, animation state, camera movement, light changes, position or direction of the ray, etc. 
+
+Generally, as some parameter changes, if boundaries also depend on it, we must differentiate both the integrand and the boundaries. That complicates things, as these boundaries may represent visibility boundaries, which are much harder to evaluate. fortunately, we can differentiate RTE directly, and treat it as another quantity to transport, just with different equations. This effectively computes chainrule with backpropagation, and can even be done in constant space.
+
+Lets say that the radiance, besides $x$ also depends on some parameter $\pi$ (or they could coincide). Recall RTE with the auxillary parameter:
+$$\begin{aligned}
+\partial_\pi L\left(x,\pi\right)&=\partial_\pi T\left(x\to x_{surf}\right)\left(L_{e}+\sigma_{r}\intop\nolimits_{\Omega}p_{surf}(x_{i} \to x)L(x_{i}, \pi)\mathrm{d}x_{i}\right)\\
+&+T\left(x\to x_{surf}\right)\partial_\pi L_{e}\\
+&+T\left(x\to x_{surf}\right)\partial_\pi \sigma_{r}\intop\nolimits_{\Omega}p_{surf}(x_{i} \to x)L(x_{i}, \pi)\mathrm{d}x_{i}\\
+&+T\left(x\to x_{surf}\right)\left(\partial_\pi \sigma_{r}\intop\nolimits_{\Omega}p_{surf}(x_{i} \to x)L(x_{i}, \pi)\mathrm{d}x_{i}+\sigma_{r}\partial_\pi \intop\nolimits_{\Omega}p_{surf}(x_{i} \to x)L(x_{i}, \pi)\mathrm{d}x_{i}\right)\\
+&+\partial_\pi \int_{0}^{t_{surf}}T\left(x\to x_{t}\right)[L_e+\sigma_sS_{in}]( x_t, \pi)\mathrm{d}t\end{aligned}$$
+If we differentiate it we get 
+$$\begin{aligned}
+L\left(x,\pi\right)&=T\left(x\to x_{surf}\right)\left(L_{e}+\sigma_{r}\intop\nolimits_{\Omega}p_{surf}(x_{i} \to x)L(x_{i}, \pi)\mathrm{d}x_{i}\right)\\&+\int_{0}^{t_{surf}}T\left(x\to x_{t}\right)[L_e+\sigma_sS_{in}]( x_t, \pi)\mathrm{d}t\end{aligned}$$
 # BSDF
 https://blog.demofox.org/2020/05/25/casual-shadertoy-path-tracing-1-basic-camera-diffuse-emissive/
 

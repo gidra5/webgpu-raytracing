@@ -1,3 +1,4 @@
+import { opticalCompactWGSL } from './opticalCompact';
 import { specularConnectionWGSL } from '../rays/connections';
 import { specularAdmissionWGSL } from './specularAdmission';
 import {
@@ -104,7 +105,8 @@ export default (
   );
   return /*wgsl*/ `
   ${recordFields.physical ? specularConnectionWGSL : ''}
-  ${recordFields.directional ? directionalSamplesShader(recordFields.physical) : ''}
+  ${recordFields.optical ? opticalCompactWGSL : ''}
+  ${recordFields.directional ? directionalSamplesShader(recordFields.physical, !!recordFields.optical) : ''}
   const CACHE_PLANE_COUNT=${r.nativeLayout ? r.nativeLayout.planes.length + 1 : 5}u;
   const CACHE_AUX_CELLS=${r.cells}u;
   const CACHE_PRIMARY_CELLS=${primaryCells}u;
@@ -378,7 +380,7 @@ export default (
         if (sample.directionObservations&SPECULAR_UPDATE)!=0u{
           if !specularUpdateMatches(sample,previous,handle){return false;}
           if sample.directionUpdates>0u{let alpha=1./f32(previous.directionUpdates+1u);previous.contribution=mix(previous.contribution,sample.contribution,alpha);previous.directionUpdates++;}
-          if connectionNewer(sample.connection,previous.connection){previous.connection=sample.connection;}
+          if connectionNewer(sample.connection,previous.connection){previous.connection=sample.connection;previous.optical=sample.optical;}
         }else{previous=specularMerge(previous,sample);}
         pointPoolWrite(handle-1u,auxSparseEncode(previous));pointPoolSetReconstructed(handle-1u,false);cacheMergeSpecularAt(cell,admission.existingSlot);return true;
       }`

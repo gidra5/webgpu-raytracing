@@ -397,10 +397,18 @@ function createFramePipeline(
     setView(vec2.fromValues(canvas.width, canvas.height));
   };
   resize();
-  const pointPool = createPointPool(gpu, () =>
-    raySchedulerActive(store) && secondaryCacheActive(store)
-      ? cacheRecordWords(store)
-      : undefined
+  const pointPool = createPointPool(
+    gpu,
+    () =>
+      raySchedulerActive(store) && secondaryCacheActive(store)
+        ? cacheRecordWords(store)
+        : undefined,
+    {
+      maxBytes: () => store.reprojection.pointPoolMiB * 1048576,
+      // Legacy GI uses additional storage bindings. Keep its existing deferred
+      // paging check instead of claiming a spare binding before compilation.
+      reservePageBinding: () => !usesLegacyGI(store),
+    }
   );
   const sparsePrimary = createSparseHistory(gpu, () =>
     secondaryCacheActive(store)
@@ -1669,7 +1677,7 @@ function createFramePipeline(
     ).vertices;
     const options = visibilityOptions(store, true);
     return `${computeShader(x, false, true)}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
-      ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesLegacyGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesLegacyGI(store) && store.gi.coherentSampling, directional: usesDirectionalSamples(store), physicalDirectional: usesDirectionalPBR(store) })}
+      ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesLegacyGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesLegacyGI(store) && store.gi.coherentSampling, directional: usesDirectionalSamples(store), physicalDirectional: usesDirectionalPBR(store), optical: usesDirectionalPBR(store) && store.reprojection.pathReprojection })}
       ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation)}
       ${
         pointPool()
@@ -1711,6 +1719,7 @@ function createFramePipeline(
       usesDirectionalPBR(store),
       r.cells,
       store.gBuffer.samples,
+      store.gBuffer.policy,
     ]);
     if (key !== rayPriorityKey) {
       const previous = rayPriorities;
@@ -1722,6 +1731,11 @@ function createFramePipeline(
           pointRefinement: usesDirectionalPBR(store),
           discovery: r.cells,
           samples: store.gBuffer.samples,
+          cameraRefresh:
+            usesDirectionalPBR(store) &&
+            store.gBuffer.policy === SampleRetention.ReplaceOldest
+              ? 0.05
+              : 0,
         },
         (x) => {
           return `${computeShader(x, false, true)}${rayCacheWGSL(store, r.capacity, layout.vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation)}`;
@@ -1821,12 +1835,33 @@ function createFramePipeline(
         setRuntime('rays', 'active', true);
         return;
       }
-      for (const entryPoint of ['rayAccumulateFresh', 'rayComposeFresh']) {
+      for (const entryPoint of [
+        ...(usesDirectionalPBR(store) &&
+        store.gBuffer.policy !== SampleRetention.KeepFirst
+          ? ['rayPreparePressure', 'rayReleasePressure']
+          : []),
+        ...(usesDirectionalPBR(store) && store.reprojection.pathReprojection
+          ? ['rayBuildOptics', 'rayReprojectPlanar']
+          : []),
+        'rayAccumulateFresh',
+        'rayComposeFresh',
+      ]) {
         check();
         rayExtraPipelines.set(
           entryPoint,
           await gpu.computePipelineAsync(
-            { shader: rayProgram, entryPoint },
+            {
+              shader: (x) =>
+                rayProgram(x) +
+                (entryPoint === 'rayPreparePressure'
+                  ? x.bindVarBuffer(
+                      'uniform',
+                      'pressureBudget:vec4u',
+                      rayJobs!.parameters
+                    )
+                  : ''),
+              entryPoint,
+            },
             rayExtraPipelines.get(entryPoint)?.pipeline,
             () => reportCompile(entryPoint),
             signal
@@ -1845,12 +1880,21 @@ function createFramePipeline(
   const dispatchRayExtra = (
     encoder: GPUCommandEncoder,
     entry: string,
-    count: number
+    count: number | { buffer: GPUBuffer; offset: number }
   ) => {
     const p = rayExtraPipelines.get(entry)!;
+    const indirect =
+      typeof count !== 'number'
+        ? prepareCacheIndirect(encoder, count)
+        : undefined;
     const pass = encoder.beginComputePass({ label: entry });
     pass.setPipeline(p.pipeline);
     p.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
+    if (typeof count !== 'number') {
+      pass.dispatchWorkgroupsIndirect(indirect!, 0);
+      pass.end();
+      return;
+    }
     const groups = Math.ceil(count / 64);
     const maximum = Math.min(
       256,
@@ -2028,6 +2072,27 @@ function createFramePipeline(
   };
   let cacheIndirectArguments: GPUBuffer | undefined;
   onCleanup(() => cacheIndirectArguments?.destroy());
+  function prepareCacheIndirect(
+    encoder: GPUCommandEncoder,
+    source: { buffer: GPUBuffer; offset: number }
+  ) {
+    cacheIndirectArguments ??= gpu.tagResource(
+      device.createBuffer({
+        label: 'Cache indirect dispatch arguments',
+        size: 16,
+        usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+      }),
+      'multiview'
+    );
+    encoder.copyBufferToBuffer(
+      source.buffer,
+      source.offset,
+      cacheIndirectArguments,
+      0,
+      12
+    );
+    return cacheIndirectArguments;
+  }
   createEffect(() => {
     if (!secondaryEnabled()) {
       cacheIndirectArguments?.destroy();
@@ -2046,21 +2111,7 @@ function createFramePipeline(
     if (!next) throw Error('Unprepared cache pass: ' + entryPoint);
     endBindings();
     if (typeof groups !== 'number') {
-      cacheIndirectArguments ??= gpu.tagResource(
-        device.createBuffer({
-          label: 'Cache indirect dispatch arguments',
-          size: 16,
-          usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
-        }),
-        'multiview'
-      );
-      encoder.copyBufferToBuffer(
-        groups.buffer,
-        groups.offset,
-        cacheIndirectArguments,
-        0,
-        12
-      );
+      prepareCacheIndirect(encoder, groups);
     }
     computePass(encoder, { label }, (pass) => {
       pass.setPipeline(next.pipeline);
@@ -2626,6 +2677,10 @@ function createFramePipeline(
     );
     pointPool()?.begin(encoder, runtime.counter <= 1);
     sparsePrimary()?.begin(encoder, submittedIndex, runtime.counter <= 1);
+    // This D3D12 failure reproduces only after the live pool spans buffers.
+    // Queue completion boundaries avoid the large-resource residency/UAV hang;
+    // ordinary single-buffer frames retain asynchronous submissions.
+    const waitForPagedGPU = (pointPool()?.buffers().length ?? 0) > 1;
     const stageDiagnostics =
       import.meta.env.DEV &&
       new URLSearchParams(location.search).has('gpu-stages');
@@ -2644,10 +2699,10 @@ function createFramePipeline(
       encoder = device.createCommandEncoder();
     };
     const finishStage = async (label: string) => {
-      if (!stageDiagnostics) return;
-      console.log('[capture] Submitting ' + label);
+      if (!stageDiagnostics && !waitForPagedGPU) return;
+      if (stageDiagnostics) console.log('[capture] Submitting ' + label);
       await submitIntermediate();
-      console.log('[capture] Completed ' + label);
+      if (stageDiagnostics) console.log('[capture] Completed ' + label);
     };
     // Transport uses forward lists; rescue stores only assigned cell samples.
     // Assigned ordinary/rescue records gather from the previous cache arrays.
@@ -2656,6 +2711,17 @@ function createFramePipeline(
     const otherGeometryChanged = additionalViewMaps.encode(encoder);
     const geometryChanged =
       primaryGeometryChanged || otherGeometryChanged || retryGeometry;
+    if (
+      scheduled &&
+      usesDirectionalPBR(store) &&
+      store.reprojection.pathReprojection &&
+      runtime.counter > 1 &&
+      motion &&
+      (view[12] !== prevView()[12] ||
+        view[13] !== prevView()[13] ||
+        view[14] !== prevView()[14])
+    )
+      dispatchRayExtra(encoder, 'rayReprojectPlanar', pointPool()!.capacity);
     if (secondaryEnabled())
       secondaryCache.begin(encoder, dispatchRescue, geometryChanged);
     if (usesLegacyGI(store) && !secondaryEnabled()) {
@@ -2908,6 +2974,21 @@ function createFramePipeline(
       }
       await finishStage('path tracing');
     } else {
+      // Migration has finished reading previous owners and marking the current
+      // ones. Recycle its discarded points before jobs need slots for newly
+      // revealed cells, rather than leaving that space unavailable until the
+      // following frame. Later admission retirements are reclaimed next frame.
+      pointPool()?.reclaim(encoder);
+      if (stageDiagnostics || waitForPagedGPU)
+        await finishStage('cache geometry and reprojection');
+      const splitRaySubmissions =
+        (pointPool()?.buffers().length ?? 0) > 1 ||
+        (usesDirectionalPBR(store) && store.reprojection.pathReprojection);
+      // Large paged optical workloads can hang the D3D12 backend when cache
+      // migration, tracing and admission share one command buffer. Queue
+      // submissions preserve GPU ordering without a CPU/GPU round trip.
+      if (splitRaySubmissions && !stageDiagnostics && !waitForPagedGPU)
+        await submitIntermediate(false);
       const rayEncodeEnd = gpu.profiling.scope('rays.encode');
       if (canTimestamp)
         computePass(
@@ -2932,6 +3013,8 @@ function createFramePipeline(
       encoder.clearBuffer(p.buffer, p.layout.outputWord * 4, pixels * 40);
       secondaryCache.rayClassify(encoder, dispatchRescue);
       secondaryCache.rayPrepareIndex(encoder, dispatchRescue);
+      if (stageDiagnostics || waitForPagedGPU)
+        await finishStage('ray importance index');
       q.begin(
         encoder,
         allowance,
@@ -2943,10 +3026,28 @@ function createFramePipeline(
       for (let batch = 0; batch < batches; batch++) {
         secondaryCache.rayBeginBatch(encoder);
         p.encode(encoder);
+        if (
+          batch === 0 &&
+          pointPool()?.atLimit &&
+          usesDirectionalPBR(store) &&
+          store.gBuffer.policy !== SampleRetention.KeepFirst
+        ) {
+          dispatchRayExtra(encoder, 'rayPreparePressure', 1);
+          dispatchRayExtra(encoder, 'rayReleasePressure', r.pressureArguments);
+        }
         q.encode(encoder);
+        if (stageDiagnostics || waitForPagedGPU)
+          await finishStage('ray tracing batch ' + batch);
+        else if (splitRaySubmissions) await submitIntermediate(false);
+        if (usesDirectionalPBR(store) && store.reprojection.pathReprojection)
+          dispatchRayExtra(encoder, 'rayBuildOptics', r.freshSlots);
         secondaryCache.rayCommitBatch(encoder, dispatchRescue);
+        if (stageDiagnostics || waitForPagedGPU)
+          await finishStage('sample admission batch ' + batch);
         secondaryCache.rayClassify(encoder, dispatchRescue, true);
         dispatchRayExtra(encoder, 'rayAccumulateFresh', r.freshSlots);
+        if (splitRaySubmissions && !stageDiagnostics)
+          await submitIntermediate(false);
       }
       gpu.profiling.count('rays.batches', batches);
       gpu.profiling.count('rays.allowance', allowance);
@@ -3105,7 +3206,6 @@ function createFramePipeline(
         }
       }
     );
-    pointPool()?.reclaim(encoder);
     if (!scheduled) {
       sparsePrimary()?.encodeStatus(encoder, submittedIndex);
       secondaryCache.encodeStatus(encoder);

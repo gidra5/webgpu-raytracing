@@ -931,6 +931,7 @@ export function createSecondaryCache(
         metadataInPool: r.metadataInPool,
         classifiedPresentation:
           !!r.presentation && !r.independentOwners && !r.backwardOnly,
+        pressureArguments: { buffer: r.input, offset: r.transientWord * 4 },
       };
     },
     rayPrepareIndex(encoder: GPUCommandEncoder, dispatch: Dispatch) {

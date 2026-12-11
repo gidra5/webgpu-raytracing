@@ -14,6 +14,7 @@ export type WaveIntegratorOptions = {
   coherent?: boolean;
   directional?: boolean;
   physicalDirectional?: boolean;
+  optical?: boolean;
 };
 
 export function rayObservationLayout(
@@ -89,6 +90,7 @@ struct WavePathVertex {
   point:vec4f,identity:vec4u,local:vec4f,edge:vec4f,emission:vec4f,
   ${o.physicalDirectional ? 'outgoing:vec4f,transport:vec4f,' : ''}
 }
+${o.optical ? 'fn opticalVertexTag(job:WaveObservation,index:u32)->OpticalPath{var result:OpticalPath;if job.stage.z==0u{result.event=u32(job.vertices[index].outgoing.w)|select(0u,OPTICAL_ENVIRONMENT_TAG,job.stage.x==0u&&job.hitIds.z==0u);}return result;}' : ''}
 struct WaveObservation {
   ray:Ray,interval:vec4f,
   hit:vec4f,hitIds:vec4u,surface:Surface,point:vec4f,geometric:vec4f,
@@ -251,7 +253,7 @@ fn waveShadeStep(slot:u32){
       }edge/=survive;
     }
     job.vertices[bounce].edge=vec4f(edge,${o.directional ? (o.physicalDirectional ? 'select(next.pdf,-next.pdf,next.delta)' : 'next.pdf') : '0.'});
-    ${o.physicalDirectional ? 'job.vertices[bounce].outgoing=vec4f(-job.ray.dir,0);job.vertices[bounce].transport=vec4f(next.weight,0);' : ''}
+    ${o.physicalDirectional ? `job.vertices[bounce].outgoing=vec4f(-job.ray.dir,0);job.vertices[bounce].transport=vec4f(next.weight,0);${o.optical ? `let lobe=independent1D(${SampleDimension.Lobe}u);let material=job.surface;var event=select(5u,4u,(lobe-material.transmission)/max(1e-8,1.-material.transmission)<select(.5,1.,material.metallic>=1.));if next.delta{event=select(select(1u,2u,material.transmission>0.),3u,dot(material.normal,next.direction)<0.);}job.vertices[bounce].outgoing.w=f32(event);` : ''}` : ''}
     ${o.directional ? 'let packedDirection=directionalPack(next.direction);job.vertices[bounce].local.w=packedDirection.x;job.vertices[bounce].emission.w=packedDirection.y;' : ''}
     job.throughput=vec4f(job.throughput.xyz*edge,${o.physicalDirectional ? 'select(next.pdf,-next.pdf,next.delta)' : 'next.pdf'});
     ${o.physicalDirectional ? 'let offsetNormal=select(-job.geometric.xyz,job.geometric.xyz,dot(job.geometric.xyz,next.direction)>=0.);job.point=vec4f(offsetRay(job.vertices[bounce].point.xyz,offsetNormal),0);' : ''}
@@ -266,7 +268,7 @@ fn waveShade(slot:u32){
 }
 ${
   o.physicalDirectional
-    ? specularCommitWGSL(vertices, o.emitterCount)
+    ? specularCommitWGSL(vertices, o.emitterCount, o.optical)
     : o.directional
       ? `fn waveCommit(slot:u32){
   var job=rayJob.data;var suffix=job.terminal.xyz;

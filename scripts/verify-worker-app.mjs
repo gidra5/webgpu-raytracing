@@ -6,6 +6,10 @@ import { chromium } from 'playwright';
 // Exercise the real startup route, including the compositor. GPU-test flags and
 // tiny manual captures can conceal cold native pipeline compilation failures.
 const output = process.env.WORKER_OUTPUT ?? '.cache/worker-startup';
+const width = Number(process.env.WORKER_WIDTH ?? 1920),
+  height = Number(process.env.WORKER_HEIGHT ?? 1080);
+const targetFrames = Number(process.env.WORKER_FRAMES ?? 10),
+  timeout = Number(process.env.WORKER_TIMEOUT ?? 180000);
 await mkdir(output, { recursive: true });
 const server = await createServer({
   server: { host: '127.0.0.1', port: 3138, strictPort: true, hmr: false },
@@ -19,7 +23,7 @@ try {
     headless: process.env.WORKER_HEADLESS === '1',
   });
   const page = await browser.newPage({
-    viewport: { width: 1920, height: 1080 },
+    viewport: { width, height },
   });
   page.on('pageerror', (error) => report.errors.push(error.message));
   await page.addInitScript(() => {
@@ -58,7 +62,7 @@ try {
   const start = performance.now();
   let previousTitle,
     clicked = false;
-  while (performance.now() - start < 180000) {
+  while (performance.now() - start < timeout) {
     await page.waitForTimeout(500);
     const status = await page.evaluate(() => ({
       timeMs: performance.now(),
@@ -81,9 +85,12 @@ try {
       report.tabClickMs = performance.now() - before;
       clicked = true;
     }
-    if (status.runtime.counter >= 10) break;
+    if (status.runtime.counter >= targetFrames) break;
   }
-  assert(report.final.runtime.counter >= 10, 'Desktop startup did not finish');
+  assert(
+    report.final.runtime.counter >= targetFrames,
+    'Desktop startup did not finish'
+  );
   assert(report.final.messages > 0, 'Renderer worker did not publish status');
   assert(report.final.maxGap < 2000, 'UI event loop stalled for two seconds');
   assert(clicked, 'UI interaction was not exercised during loading');
@@ -104,9 +111,9 @@ try {
   await scale.fill('1');
   await scale.press('Tab');
   await page.waitForFunction(
-    () => window.startupProbe.runtime.view?.[0] === 1920,
-    undefined,
-    { timeout: 180000 }
+    (width) => window.startupProbe.runtime.view?.[0] === width,
+    width,
+    { timeout }
   );
   const interact = performance.now();
   await page
@@ -117,14 +124,15 @@ try {
   await page.screenshot({ path: `${output}/during-resize.png`, timeout: 5000 });
   report.resizePaintMs = performance.now() - paint;
   await page.waitForFunction(
-    () => {
+    ({ width, targetFrames }) => {
       const r = window.startupProbe.runtime;
       return (
-        r.error || (r.view?.[0] === 1920 && !r.loadingTitle && r.counter >= 10)
+        r.error ||
+        (r.view?.[0] === width && !r.loadingTitle && r.counter >= targetFrames)
       );
     },
-    undefined,
-    { timeout: 180000 }
+    { width, targetFrames },
+    { timeout }
   );
   report.resized = await page.evaluate(() => ({ ...window.startupProbe }));
   assert(!report.resized.runtime.error, report.resized.runtime.error);

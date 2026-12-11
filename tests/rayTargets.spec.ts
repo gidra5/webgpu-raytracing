@@ -4,6 +4,127 @@ import { createGPU } from '../src/gpu';
 import { createRayJobs } from '../src/rays/jobs';
 import { createRayPriorities, rayTargetWGSL } from '../src/rays/targets';
 
+it('distributes a cold-start prefix over rows and columns at power-of-two widths', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const histogram = gpu.createStorageBuffer(
+    512 * 4,
+    'Cold-start spatial distribution',
+    GPUBufferUsage.COPY_SRC
+  );
+  const read = gpu.device.createBuffer({
+    size: histogram.size,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  try {
+    const p = await gpu.computePipelineAsync({
+      shader: (
+        x
+      ) => `${rayTargetWGSL({ pixels: 256 * 256, refinement: 1, discovery: 1, samples: 1 })}
+      ${x.bindVarBuffer('storage', 'histogram:array<atomic<u32>>', histogram)}
+      @compute @workgroup_size(64)fn main(@builtin(global_invocation_id)id:vec3u){if id.x>=4096u{return;}let pixel=rayInitialPixel(id.x);atomicAdd(&histogram[pixel%256u],1u);atomicAdd(&histogram[256u+pixel/256u],1u);}`,
+    });
+    const e = gpu.device.createCommandEncoder();
+    gpu.computePass(e, {}, (pass) => {
+      pass.setPipeline(p.pipeline);
+      p.bindGroups.forEach((b, i) => pass.setBindGroup(i, b));
+      pass.dispatchWorkgroups(64);
+    });
+    e.copyBufferToBuffer(histogram, read);
+    gpu.device.queue.submit([e.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const data = new Uint32Array(read.getMappedRange());
+    for (const bins of [data.slice(0, 256), data.slice(256)]) {
+      expect(bins.filter(Boolean).length).toBeGreaterThanOrEqual(250);
+      expect(Math.max(...bins)).toBeLessThan(64);
+      expect(bins.reduce((a, b) => a + b, 0)).toBe(4096);
+    }
+  } finally {
+    read.destroy();
+    histogram.destroy();
+    gpu.dispose();
+  }
+});
+
+it('keeps camera refresh sampling separate from the missing-coverage total', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const mode = gpu.createUniformBuffer(16, 'Coverage fixture'),
+    audit = gpu.createStorageBuffer(
+      40,
+      'Refresh audit',
+      GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+    );
+  const p = createRayPriorities(
+    gpu,
+    { pixels: 8, refinement: 1, discovery: 1, samples: 1, cameraRefresh: 0.05 },
+    (x) => `
+    ${x.bindVarBuffer('uniform', 'mode:vec4u', mode)}
+    fn rayCoverageWeight(index:u32)->f32{return select(0.,2.,mode.x==1u&&index==3u);}
+    fn rayRefinementWeight(index:u32)->f32{return 0.;}
+    fn rayDiscoveryWeight(index:u32)->f32{return 0.;}
+  `
+  );
+  const errors: string[] = [];
+  gpu.device.addEventListener('uncapturederror', (e) =>
+    errors.push(e.error.message)
+  );
+  try {
+    await p.prepare();
+    const sampling = await gpu.computePipelineAsync({
+      shader: (x) => `
+      ${p.shader}${p.bindings(x)}${x.bindVarBuffer('storage', 'audit:array<atomic<u32>,10>', audit)}
+      @compute @workgroup_size(64)fn main(@builtin(global_invocation_id)id:vec3u){
+        if id.x>=4096u{return;}let pixel=rayCoveragePick((f32(id.x)+.5)/4096.);
+        atomicAdd(&audit[pixel],1u);if id.x==0u{atomicStore(&audit[8],bitcast<u32>(rayCoverageTotal()));atomicStore(&audit[9],bitcast<u32>(rayCoverageSamplingTotal()));}
+      }`,
+    });
+    for (const missing of [0, 1]) {
+      gpu.device.queue.writeBuffer(
+        mode,
+        0,
+        new Uint32Array([missing, 0, 0, 0])
+      );
+      const e = gpu.device.createCommandEncoder();
+      e.clearBuffer(audit);
+      p.reset(e);
+      p.encode(e);
+      gpu.computePass(e, {}, (pass) => {
+        pass.setPipeline(sampling.pipeline);
+        sampling.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
+        pass.dispatchWorkgroups(64);
+      });
+      const read = gpu.device.createBuffer({
+        size: 40,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      try {
+        e.copyBufferToBuffer(audit, 0, read, 0, 40);
+        gpu.device.queue.submit([e.finish()]);
+        await read.mapAsync(GPUMapMode.READ);
+        const counts = new Uint32Array(read.getMappedRange()),
+          values = new Float32Array(counts.buffer);
+        expect(values[8]).toBe(missing * 2);
+        expect(values[9]).toBeCloseTo(missing * 2 + 0.4, 5);
+        for (let pixel = 0; pixel < 8; pixel++) {
+          const expected = missing
+            ? pixel === 3
+              ? (4096 * 2.05) / 2.4
+              : (4096 * 0.05) / 2.4
+            : 512;
+          expect(Math.abs(counts[pixel] - expected)).toBeLessThan(2);
+        }
+      } finally {
+        read.destroy();
+      }
+    }
+    expect(errors).toEqual([]);
+  } finally {
+    p.dispose();
+    mode.destroy();
+    audit.destroy();
+    gpu.dispose();
+  }
+});
+
 it('keeps native sampling shader source stable when occupied populations grow', () => {
   const before = { pixels: 1024, refinement: 256, discovery: 2048, samples: 1 };
   expect(rayTargetWGSL({ ...before, refinement: 65536, discovery: 8192 })).toBe(

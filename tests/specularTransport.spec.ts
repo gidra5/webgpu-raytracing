@@ -32,6 +32,8 @@ it.each([false, true])(
       gi: { enabled: false, bouncesDepth: cache ? 4 : 8, samplesPerBounce: 16 },
       rayBudget: { enabled: cache, scaling: 'per-pixel', perPixel: 4 },
       reprojection: {
+        // Exact-view baseline: optical reuse has its own moving-camera regression.
+        pathReprojection: false,
         secondaryPlanes: true,
         secondaryViews: true,
         secondaryDepthResolution: 8,

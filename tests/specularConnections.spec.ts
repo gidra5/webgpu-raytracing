@@ -82,6 +82,7 @@ it('extends retained glass prefixes beyond a two-vertex job and freezes them at 
       origin: number;
       object: number;
       rgb: number[];
+      optical: number;
     }[] = [];
     for (let p = 0; p < Math.min(raw[0], raw[2]); p++) {
       if (!(raw[4 + raw[2] * words + p] & 1)) continue;
@@ -100,6 +101,7 @@ it('extends retained glass prefixes beyond a two-vertex job and freezes them at 
         origin: f[base + at + 2],
         object: raw[base + at + 13],
         rgb: Array.from(f.slice(base + 4, base + 7)),
+        optical: fields.optical ? raw[base + fields.optical] : 0,
       });
     }
     return roots;
@@ -147,6 +149,7 @@ it('extends retained glass prefixes beyond a two-vertex job and freezes them at 
     console.info('Resolved glass connections', {
       roots: roots.length,
       resolved: resolved.length,
+      optical: resolved.filter((r) => r.optical !== 0).length,
       maximumError: Math.max(
         ...resolved.flatMap((r) =>
           r.rgb.map((v, c) =>
@@ -156,6 +159,7 @@ it('extends retained glass prefixes beyond a two-vertex job and freezes them at 
       ),
     });
     expect(resolved.length).toBeGreaterThan(4);
+    expect(resolved.filter((r) => r.optical !== 0).length).toBeGreaterThan(0);
     for (const r of resolved) {
       expect(r.depth).toBe(4);
       expect(r.object).toBe(3);
@@ -175,6 +179,15 @@ it('extends retained glass prefixes beyond a two-vertex job and freezes them at 
     const frozen = await readRoots();
     for (let frame = 31; frame < 34; frame++) await renderer.renderFrame(frame);
     expect(await readRoots()).toEqual(frozen);
+    state.setRuntime('position', [0.001, 0, 0]);
+    state.cameraMoved();
+    await renderer.renderFrame(34);
+    const moved = (await renderer.captureLinear()).pixels;
+    let retained = 0;
+    for (let p = 0; p < moved.length; p += 4) {
+      if (moved[p + 3] > 0 && moved[p] > 0.1) retained++;
+    }
+    expect(retained).toBeGreaterThan(0);
     expect(state.store.gi.enabled).toBe(false);
     expect(errors).toEqual([]);
     expect(state.runtime.error).toBe('');
@@ -183,4 +196,4 @@ it('extends retained glass prefixes beyond a two-vertex job and freezes them at 
     state.disposeState();
     canvas.remove();
   }
-}, 240000);
+}, 480000);

@@ -302,7 +302,32 @@ The stable point pool includes records, reference marks, free handles and frame
 metadata in one logical address space. Small pools use one storage binding.
 When that reaches the smaller of `maxBufferSize` and
 `maxStorageBufferBindingSize`, a second page can be allocated on demand. On the
-2 GiB-per-binding device this raises the logical ceiling to approximately 4 GiB.
+2 GiB-per-binding device this raises the device ceiling to approximately 4 GiB.
+`reprojection.pointPoolMiB` separately limits the complete logical pool, including
+allocator and frame metadata. Its default is 3072 MiB; changing it rebuilds the
+cache. Exhaustion uses the existing retention/replacement rules rather than
+requesting another page beyond this limit. Scene textures, geometry and other
+renderer buffers are additional allocations.
+The control lives under Memory → Memory limits.
+
+Migration's unreferenced records are reclaimed before lighting jobs, so newly
+revealed cells can use their slots in the same frame. At the physical pool limit,
+directional PBR replacement policies also recycle records from other cells when
+the camera-deficit pyramid reports missing visible coverage. Per-cell replacement
+alone cannot admit into an empty cell when all physical slots live elsewhere.
+Eviction prefers the policy's least-preferred query in each eligible cell, protects
+current-view pending paths, and atomically preserves at least N visible records
+per pixel. Complete position/incoming-ray groups are retired together rather
+than selectively deleting reflection/refraction branches. Keep-first does not
+perform this global replacement.
+
+Recycling is GPU-only and bounded by the current batch capacity. The deficit
+pyramid excludes the separate uniform camera-refresh proposal, so a fully covered
+image does not continuously evict records. A previously unused priority-control
+word and the existing migration/indirect scratch hold the release budget; no new
+point pool, worklist or readback is introduced. Cell owners return retired handles
+directly to the existing free stack before the tracing pass.
+
 Point handles and record layout do not change. Shader word access routes to the
 appropriate page, including records or metadata spanning the boundary. Paging
 needs one additional storage binding; the prepared pipelines' binding budget is
@@ -628,7 +653,9 @@ Directional Hessians store the ten unique RGB coefficients of their symmetric
 4×4 tensor, rather than sixteen triples. Decoding exposes the full tensor;
 encoding averages transposed coefficients, preserving the Taylor quadratic even
 for nonsymmetric inputs. Including the specular connection below, the PBR record
-with Jacobian and Hessian is 82 words (328 bytes), with no half-float quantization.
+with RGB Jacobian and Hessian is 82 words (328 bytes), with no half-float
+quantization of those RGB coefficients. Optional optical coefficients described
+below extend this record separately.
 Fitting is dispatched and its kernel prepared only while GI propagation, cache
 fill or presentation Taylor fill consumes derivatives. The storage toggles keep
 their layout independently, so enabling a consumer preserves retained points;
@@ -671,6 +698,106 @@ endpoint identity, depth/status, prefix multiplier/local sum and root transport/
 direct term agree. Continuous proposals additionally retain their direction/PDF
 identity for presentation's BRDF reweighting. Pending realizations remain separate.
 
+Render → Reprojection → Path reprojection controls both storage and use of an
+optical model. It adds 87 words (348 bytes) per PBR point; turning it off removes
+those words and uses exact-query specular reuse. The model is independent of the
+RGB Jacobian/Hessian switches under Sampling. With both RGB derivatives and path
+reprojection enabled, a non-reservoir PBR record is 169 words (676 bytes).
+
+The optical input is root mesh UV (barycentric coordinates for collapsed UVs)
+plus a fixed two-coordinate stereographic chart around the original arriving
+direction. Outputs are the last specular interface's world-space outgoing ray
+origin/direction and the prefix RGB multiplier W and local sum A. First and
+symmetric second derivatives are computed by forward automatic differentiation
+through triangle intersections, interpolated-normal normalization, reflection,
+Snell refraction and transport, and composed when a retained chain extends.
+
+Flat delta chains instead retain up to eighteen interface identities, event
+choices and original sampling probabilities in the same optical payload. Their
+terminal anchor is a finite hit or an environment direction. Camera translation
+unfolds mirror paths exactly; finite refractive paths solve Snell's law with
+analytic ray differentials and a bounded Newton solve. Retained points move to
+the new root position before cache assignment, including when the ray budget is
+zero. Root and prefix transport are reevaluated, preserving observation mass and
+the cached terminal lighting estimate. Crossed triangle seams use short normal
+probes within the same object and material; paths leaving the actual pane,
+changing surface side or crossing a critical refraction boundary are rejected.
+Changed segments are checked against scene geometry, including the segment to
+the finite terminal hit or the environment. Both endpoints use ray offsets, so
+nearby blockers cannot hide inside a distance-proportional exclusion margin.
+Failed validation disables the sample's optical model as well as rejecting its
+move; the local presentation fallback cannot revive the rejected path. The
+camera segment remains covered by normal presentation visibility tests. Trace
+lookups may still use approximate cached baselines with independent residual
+correction; borrowing a suffix does not certify its geometry for later transport.
+
+Fresh scratch event tags distinguish actual environment escapes from roulette
+termination. A killed path has no final scene segment to validate; its zero
+observation and mass remain valid. Absorption/backface termination without an
+endpoint and stochastic cache shortcuts cannot advertise a complete analytic
+path. Scratch-only flags are stripped on stable record decode. No new buffer is
+needed. Terminal lighting is still a cached zeroth-order estimate. Curved/glossy events,
+emissive intermediate interfaces and longer chains retain the local Taylor
+model. No extra point or path buffer is reserved. Pure camera rotation needs no
+point transport; translation skips unreferenced pool slots before decoding.
+
+An optical-construction pass reads the already published fresh suffix records
+before admission. Tracing does not carry the derivative calculation alongside
+BVH and lighting state; no additional path buffer is allocated. The optical
+kernel evaluates ten scalar directional jets: four axes give
+gradients and diagonal Hessians, and six paired axes recover mixed derivatives
+by polarization. It avoids keeping twelve full derivative matrices live per
+tracing invocation. Cached stochastic shortcuts reject analytic construction
+before doing this work. Optical dispatches are capped at 65,536 jobs, consuming
+the same frame allowance through successive indirect batches and reducing the
+fresh suffix reservation. There is no derivative fit or additional work queue.
+Continuation tracing carries only its existing source handle and transport
+payload. The optical pass reads the old model directly from the stable pool,
+copies it for tail-only refinement, or extends it for another specular interface.
+Optical frames submit migration, tracing and admission in separate command
+buffers. Single-buffer frames keep asynchronous GPU ordering. Once the pool
+spans buffers, queue completion boundaries between stages avoid the reproduced
+D3D12 device hang; this synchronization is restricted to the large paged path.
+For the ordinary cache path on devices with at least sixteen storage bindings,
+the second pool binding is present from startup as a sixteen-byte placeholder.
+Its split point comes from the first buffer's runtime array length. Growing or
+activating the second physical page therefore only rebinds resources, without
+changing shader source or recompiling the tracing/cache kernels. Legacy GI and
+lower binding limits retain deferred paging/binding-limit checks.
+The frame's job allowance is unchanged. Fourteen coefficients per
+scalar output are paired into f16 storage; all arithmetic uses f32. Nonfinite or
+unrepresentable coefficients disable reprojection for that realization.
+
+`node scripts/verify-optical-cache.mjs` explicitly exercises 100 stationary
+2560×1440 reference frames, including growth into the second pool buffer. This
+allocates several GiB; `--smoke` checks only the runner at a small resolution.
+The report is saved to `.cache/optical-cache-check.json`.
+`--move` runs 160 frames, moves the camera after frame 80, then holds it still
+after frame 112. It also records the camera-deficit pyramid's root to distinguish
+continued coverage recovery from a full-pool admission stall. This is explicit
+test readback; ordinary rendering does not read the deficit back to the CPU.
+
+Mirror, dielectric reflection/transmission and untextured GGX/cosine proposals
+are supported. Glossy paths hold the sampled local half-vector/direction fixed.
+Dielectric paths hold the selected branch and its original proposal probability
+fixed; changed Fresnel factors enter W. Textured materials currently use the
+ordinary path rather than estimating texture derivatives. Triangle margins,
+grazing incidence, chart seams and critical refraction angles limit a conservative
+local input radius. Topology/event signatures and stored geometric/throughput
+coefficients must match when completed paths merge; noisy lighting derivatives
+are not merge identifiers. Merging intersects valid radii, averages the local
+lighting derivative payload by represented mass, and preserves that mass.
+
+Presentation evaluates eligible retained paths at the new viewing direction;
+intermediate trace lookup also accepts nearby root points within the model's
+radius. It adjusts the endpoint ray, W and A without mutating the original
+expansion point or accumulating Taylor drift. Endpoint lighting and sampled local
+lighting are held constant while their transport changes. This is a local
+second-order approximation: unrelated occluders and new lighting discontinuities
+are not certified by the derivatives. Intermediate trace reuse keeps the existing
+independent fresh residual correction. A path obtained through that stochastic
+shortcut does not advertise an analytically differentiated optical model.
+
 Presentation weights packets by their represented observation mass. Equivalent
 paths add that mass and combine compatible tail observations; refinement does not
 add new mass. If a group is full, count-weighted reservoir selection combines its
@@ -697,9 +824,10 @@ overwrite another realization. No payload buffers or persistent path queues are
 added.
 
 The intermediate-ray lookup chooses a complete representative by observation
-mass, before choosing a new BSDF event. Position and arriving direction match
-exactly; it searches perspective grids of enabled views. It does not match the
-next direction. To correct finite-cache admission/completion/eviction effects,
+mass, before choosing a new BSDF event. Without a usable optical model, position
+and arriving direction must match exactly; it searches perspective grids of
+enabled views. It does not match the next direction. To correct finite-cache
+admission/completion/eviction effects,
 the estimator returns baseline B with probability 1/2, or traces a fresh independent
 BSDF proposal and returns 2\*F-B with probability 1/2. Its conditional mean is F
 for arbitrary B. Signed corrections are retained in linear radiance and folded

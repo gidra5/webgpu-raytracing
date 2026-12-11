@@ -40,7 +40,10 @@ it('switches the record layout and disables GI propagation while retaining all o
     }
 });
 
-it.each([17, 18, 29, 30, 47, 48, 59, 60, 40, 41, 52, 53, 70, 71, 82, 83])(
+it.each([
+  17, 18, 29, 30, 47, 48, 59, 60, 40, 41, 52, 53, 70, 71, 82, 83, 127, 128, 139,
+  140, 157, 158, 169, 170,
+])(
   'round trips all directed record words without merging directions (%i)',
   async (words) => {
     const gpu = await createGPU(

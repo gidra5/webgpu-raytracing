@@ -121,7 +121,7 @@ export function pointPoolAccessWGSL(pageWords?: number) {
 `
     : /*wgsl*/ `
   struct PointPoolPage{values:array<u32>}
-  fn pointPoolLoad(index:u32)->u32{if index<${pageWords}u{return pointPool.values[index];}return pointPoolPage.values[index-${pageWords}u];}
-  fn pointPoolStore(index:u32,value:u32){if index<${pageWords}u{pointPool.values[index]=value;}else{pointPoolPage.values[index-${pageWords}u]=value;}}
+  fn pointPoolLoad(index:u32)->u32{let split=${pageWords === 0 ? 'arrayLength(&pointPool.values)' : `${pageWords}u`};if index<split{return pointPool.values[index];}return pointPoolPage.values[index-split];}
+  fn pointPoolStore(index:u32,value:u32){let split=${pageWords === 0 ? 'arrayLength(&pointPool.values)' : `${pageWords}u`};if index<split{pointPool.values[index]=value;}else{pointPoolPage.values[index-split]=value;}}
 `;
 }

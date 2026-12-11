@@ -1,8 +1,4 @@
-/** Single cell-writer operations. No point payloads or queues are added. */
-export const specularAdmissionWGSL = /*wgsl*/ `
-fn specularUpdateMatches(update:HistorySample,previous:HistorySample,handle:u32)->bool{
-  return (update.directionObservations&SPECULAR_UPDATE)!=0u&&(update.directionObservations&0x7fffffffu)==handle&&update.birth==previous.birth&&specularSameQuery(update,previous);
-}
+export const removeSpecularSlotWGSL = /*wgsl*/ `
 fn cacheRemoveSpecular(cell:u32,slot:u32){
   let base=cacheBase(cell);var n=cacheCounts(cell);let count=n.x+n.y+n.z;
   let retired=cachePointHandle(base+slot,true);if retired!=0u{pointPoolUnmark(retired-1u);}
@@ -10,6 +6,13 @@ fn cacheRemoveSpecular(cell:u32,slot:u32){
   cacheReference(cell,count-1u,0u);
   let group=select(select(2u,1u,slot<n.x+n.y),0u,slot<n.x);n[group]--;cacheSetCounts(cell,n);
 }
+`;
+/** Single cell-writer operations. No point payloads or queues are added. */
+export const specularAdmissionWGSL = /*wgsl*/ `
+fn specularUpdateMatches(update:HistorySample,previous:HistorySample,handle:u32)->bool{
+  return (update.directionObservations&SPECULAR_UPDATE)!=0u&&(update.directionObservations&0x7fffffffu)==handle&&update.birth==previous.birth&&specularSameQuery(update,previous);
+}
+${removeSpecularSlotWGSL}
 fn cacheMergeSpecularAt(cell:u32,slot:u32){
   var destinationSlot=slot;let base=cacheBase(cell);let handle=cachePointHandle(base+destinationSlot,true);if handle==0u{return;}
   var value=cacheCurrent(base+destinationSlot);if !specularComplete(value){return;}

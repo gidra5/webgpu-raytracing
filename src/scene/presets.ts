@@ -1,6 +1,11 @@
 import { loadModels } from './reference';
 import { createReflectiveRoom, reflectiveRoomObjects } from './reflectiveRoom';
 import {
+  createTorusProp,
+  torusPropObjects,
+  torusPropCamera,
+} from './torusProp';
+import {
   defaultSettings,
   ShadingModel,
   SampleRetention,
@@ -19,8 +24,13 @@ export const referenceObjects = [
   'Dodecahedron',
   'Teapot',
   ...reflectiveRoomObjects,
+  ...torusPropObjects,
 ];
-export const referenceCameras = [
+export const referenceCameras: {
+  name: string;
+  position: number[];
+  orientation?: number[];
+}[] = [
   { name: 'Overview', position: [0, 0, 3] },
   { name: 'Original close view', position: [0, 0, 0] },
   {
@@ -29,6 +39,7 @@ export const referenceCameras = [
     orientation: [0, -0.12, 0, 0.99277],
   },
   { name: 'Reflective room', position: [8.408539, 0, -0.9] },
+  torusPropCamera,
 ];
 export const referencePreset = {
   id: 'reference',
@@ -55,6 +66,9 @@ export async function loadReferenceScene() {
   const room = createReflectiveRoom(scene.materials.length);
   scene.materials.push(...room.materials);
   scene.models.push(...room.models);
+  const torus = createTorusProp(scene.materials.length);
+  scene.materials.push(...torus.materials);
+  scene.models.push(...torus.models);
   const suzanne = scene.materials.find((m) => m.name === 'Suzanne');
   if (suzanne) {
     suzanne.color.fill(1);
