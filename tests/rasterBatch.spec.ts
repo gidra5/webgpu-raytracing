@@ -1,3 +1,4 @@
+import { createStackRaster } from '../src/geometryRaster';
 import { adaptiveExperiment } from '../scripts/support/adaptive';
 import { expect, it, vi } from 'vitest';
 import { createRoot } from 'solid-js';
@@ -7,10 +8,9 @@ import { createAppState } from '../src/store';
 import { createSceneUploader } from '../src/scene/upload';
 import { createGeometryMaps } from '../src/geometryMaps';
 import { createAdditionalViewMaps } from '../src/additionalViewMaps';
-import { packRasterAtlas, setRasterBatchingEnabled } from '../src/rasterAtlas';
+import { packRasterAtlas } from '../src/rasterAtlas';
 import { snapshotRasterVisibility } from '../src/visibility/rasterMaps';
 import { wall } from './support/secondaryScene';
-import { setPeelStencilEnabled } from '../src/peelStencil';
 import { setRasterGeometryMode } from '../src/rasterWork';
 
 it('packs projection rectangles without overlap or exceeding the texture limit', () => {
@@ -38,7 +38,7 @@ it.each([
   [true, 2],
   [true, 8],
 ] as const)(
-  'batches and stencil-masks unchanged geometry and peel models (auxiliary %s, layers %s)',
+  'collects geometry and visibility models in one pass per atlas (auxiliary %s, layers %s)',
   async (auxiliary, layers) => {
     const gpu = await createGPU(
       new OffscreenCanvas(32, 24).getContext('webgpu')!
@@ -112,21 +112,21 @@ it.each([
       const snapshots = [];
       const passes = vi.spyOn(GPUCommandEncoder.prototype, 'beginRenderPass');
       try {
-        for (const [mask, batching, mode] of [
-          [false, false],
-          [false, true],
-          [true, true],
-          ['copy', true],
+        for (const [culled, mode, strips] of [
+          [false],
+          [true],
+          [true, undefined, true],
           ...(auxiliary
-            ? (['A1', 'A2', 'B1', 'B2'] as const).map(
-                (m) => [false, true, m] as const
-              )
+            ? (['A1', 'A2', 'B1', 'B2'] as const).map((m) => [true, m] as const)
             : []),
         ] as const) {
-          setRasterGeometryMode(batching ? 'depth' : 'legacy');
-          setRasterBatchingEnabled(batching);
-          setPeelStencilEnabled(mask);
+          setRasterGeometryMode(culled ? 'depth' : 'legacy');
           const exp = mode ? adaptiveExperiment(mode, true) : undefined;
+          const raster = createStackRaster(
+            'Stack',
+            undefined,
+            strips ? 128 * 1024 : Infinity
+          );
           const maps = createRoot((d) => {
             dispose = d;
             return {
@@ -136,14 +136,16 @@ it.each([
                 scene,
                 inverse,
                 () => auxiliary,
-                exp?.attach
+                exp?.attach,
+                raster
               ),
               other: createAdditionalViewMaps(
                 gpu,
                 state,
                 scene,
                 inverse,
-                exp?.attach
+                exp?.attach,
+                raster
               ),
             };
           });
@@ -180,7 +182,7 @@ it.each([
           exp?.inspections.add(encoder);
           maps.forward.encode(encoder);
           maps.other.encode(encoder);
-          if (!mask && !mode) {
+          if (!mode) {
             for (const [descriptor] of passes.mock.calls) {
               expect(
                 descriptor.depthStencilAttachment?.stencilLoadOp
@@ -194,10 +196,12 @@ it.each([
           await gpu.device.queue.onSubmittedWorkDone();
           expect(errors.slice(0, 2)).toEqual([]);
           expect(exp?.fallback ?? []).toEqual([]);
-          if (!mode)
-            expect(passes.mock.calls.length).toBe(
-              layers * (batching ? (auxiliary ? 3 : 2) : auxiliary ? 30 : 6)
-            );
+          if (!mode) {
+            const atlases = auxiliary ? 3 : 2;
+            if (strips)
+              expect(passes.mock.calls.length).toBeGreaterThan(atlases);
+            else expect(passes.mock.calls.length).toBe(atlases);
+          }
           if (mode && layers === 2) {
             const two = await snapshotRasterVisibility(
               gpu,
@@ -254,8 +258,6 @@ it.each([
       expect(errors).toEqual([]);
     } finally {
       setRasterGeometryMode('auto');
-      setRasterBatchingEnabled(true);
-      setPeelStencilEnabled(false);
       dispose();
       inverse.destroy();
       texture.destroy();

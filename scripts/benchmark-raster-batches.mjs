@@ -2,9 +2,6 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { mkdir, writeFile, appendFile } from 'node:fs/promises';
 const sceneId = process.env.RASTER_SCENE ?? 'reference';
-const geometryModes = (process.env.RASTER_MODES ?? '')
-  .split(',')
-  .filter(Boolean);
 const output = process.env.RASTER_OUTPUT ?? '.cache/raster-batches';
 const frames = process.env.BIN_FRAMES === '1';
 const port = Number(process.env.RASTER_PORT ?? (frames ? 3184 : 3182));
@@ -32,9 +29,6 @@ const options = {
     process.env.RASTER_LOCAL === undefined
       ? undefined
       : [process.env.RASTER_LOCAL === '1'],
-  inspect: process.env.RASTER_INSPECT === '1',
-  motion: process.env.RASTER_MOTION === '1',
-  compareStencilCopy: process.env.RASTER_STENCIL_COPY === '1',
 };
 const peelLayers = (process.env.PEEL_LAYERS ?? '')
   .split(',')
@@ -50,7 +44,7 @@ if (options.adaptive) {
     steps.some((n) => !Number.isInteger(n) || n < 2 || n > 256) ||
     variants.some(
       (v) =>
-        !/^(local|neighbors|upper|compactScaled|compactGuard|compactUpper|anchored|anchoredUpper|(?:full|chunks|triangles|compact)(?:Fast|Stats|Gather|Planes|Cull|Focus|Fine)?|hybrid)[1-8]$/.test(
+        !/^(?:compact(?:Stack|Wide)1|(?:local|neighbors|upper|compactScaled|compactGuard|compactUpper|anchored|anchoredUpper|(?:full|chunks|triangles|compact)(?:Fast|Stats|Gather|Planes|Cull|Focus|Fine)?|hybrid)[1-8])$/.test(
           v
         )
     )
@@ -59,8 +53,10 @@ if (options.adaptive) {
       'Expected distinct BIN_STEPS in 2–256 and e.g. BIN_VARIANTS=local2,neighbors2,neighbors3'
     );
   if (
-    variants.some((v) =>
-      /^(compact|anchored|full|chunks|triangles|hybrid)/.test(v)
+    variants.some(
+      (v) =>
+        !/^compact(?:Wide|Stack)1$/.test(v) &&
+        /^(compact|anchored|full|chunks|triangles|hybrid)/.test(v)
     ) &&
     (options.local?.[0] !== false ||
       modes.some((m) => m !== 'baseline' && m !== 'A1'))
@@ -79,7 +75,19 @@ if (options.adaptive) {
     !(maxMiB > 0)
   )
     throw Error('Invalid adaptive benchmark settings');
-  if (modes.some((m) => !['baseline', 'A1', 'A2', 'B1', 'B2'].includes(m)))
+  if (
+    modes.some(
+      (m) =>
+        ![
+          'baseline',
+          'A1',
+          'A2',
+          'B1',
+          'B2',
+          ...(frames ? ['stack'] : []),
+        ].includes(m)
+    )
+  )
     throw Error('Unknown BIN_MODES entry');
   if ((frames || metrics) && modes[0] !== 'baseline')
     throw Error('Put baseline first for image and recall comparisons');
@@ -125,10 +133,7 @@ const server = await createServer({
               );
               if (transformed === code)
                 throw Error('Benchmark injection failed for ' + id);
-              return transformed.replace(
-                /if\s*\(adaptive\)\s*\{/,
-                'if(adaptive && (globalThis as any).adaptiveActive){'
-              );
+              return transformed;
             },
           },
         ]
@@ -177,7 +182,7 @@ try {
     });
   await page.goto('http://127.0.0.1:' + port + '/raster-workbench');
   const result = await page.evaluate(
-    async ({ peelLayers, sceneId, geometryModes, options, frames }) => {
+    async ({ peelLayers, sceneId, options, frames }) => {
       if (frames) {
         const { compareFrames } = await import(
           '/webgpu-raytracing/scripts/support/adaptive-frames.ts'
@@ -200,11 +205,10 @@ try {
         createGpuPassProfiler,
         peelLayers,
         sceneId,
-        geometryModes,
         options
       );
     },
-    { peelLayers, sceneId, geometryModes, options, frames }
+    { peelLayers, sceneId, options, frames }
   );
   await writeFile(
     `${output}/results.json`,

@@ -1,3 +1,5 @@
+import { sequentialReference } from './sequential-reference';
+import { createStackRaster } from '../../src/geometryRaster';
 import { glMatrix, quat, vec3 } from 'gl-matrix';
 import { createRenderer } from '../../src/render';
 import { createAppState, ShadingModel } from '../../src/store';
@@ -44,7 +46,13 @@ export async function compareFrames(
   progress: (v: unknown) => Promise<void>,
   sceneId: string,
   layersList: number[],
-  options: { adaptive: Options; widths: number[]; local?: boolean[] }
+  options: {
+    adaptive: Omit<Options, 'modes'> & {
+      modes: (Options['modes'][number] | 'stack')[];
+    };
+    widths: number[];
+    local?: boolean[];
+  }
 ) {
   glMatrix.setMatrixArrayType(Array);
   const scene =
@@ -74,15 +82,25 @@ export async function compareFrames(
         const baseline: Float32Array[] = [];
         const scope = globalThis as typeof globalThis & {
           benchmarkGeometry?: RasterExperiment;
-          adaptiveActive?: boolean;
         };
         const contexts: Parameters<RasterExperiment>[0][] = [];
         const encoders: ReturnType<RasterExperiment>[] = [];
         const scratch = new Set<GPUBuffer | GPUTexture>();
+        let useStack = false;
+        const stack = createStackRaster();
         scope.benchmarkGeometry = (ctx) => {
           const index =
             contexts.push({ ...ctx, own: (r) => scratch.add(r) }) - 1;
-          return (e, pose, rev) => encoders[index]!(e, pose, rev);
+          const reference = sequentialReference(ctx)!;
+          const current = options.adaptive.modes.includes('stack')
+            ? stack(ctx)
+            : undefined;
+          return (e, pose, rev) =>
+            (encoders[index] ?? (useStack ? current! : reference))(
+              e,
+              pose,
+              rev
+            );
         };
         const canvas = document.createElement('canvas');
         canvas.style.cssText =
@@ -133,10 +151,10 @@ export async function compareFrames(
           await device.queue.onSubmittedWorkDone();
           for (const mode of options.adaptive.modes) {
             const experiment =
-              mode === 'baseline' || layers === 1
+              mode === 'baseline' || mode === 'stack' || layers === 1
                 ? undefined
                 : adaptiveExperiment(mode, false, options.adaptive.rows);
-            scope.adaptiveActive = !!experiment;
+            useStack = mode === 'stack';
             encoders.length = 0;
             for (const r of scratch) r.destroy();
             scratch.clear();
@@ -270,7 +288,6 @@ export async function compareFrames(
           state.disposeState();
           canvas.remove();
           delete scope.benchmarkGeometry;
-          delete scope.adaptiveActive;
         }
       }
   return { errors, results };

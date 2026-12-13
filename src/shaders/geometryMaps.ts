@@ -33,6 +33,8 @@ export const geometryMapShader = (
     accepted: string;
     rowOffset?: string;
     chunkToken?: boolean;
+    direct?: boolean;
+    acceptDepth?: string;
     markedDraw?: 'chunks' | 'triangles';
     output?: string;
     result?: string;
@@ -49,7 +51,6 @@ export const geometryMapShader = (
         @group(0) @binding(3) var<storage,read> materials:array<Material>;
         @group(0) @binding(4) var<uniform> config:Config;
         @group(0) @binding(5) var<uniform> cameraInverse:mat4x4f;
-        @group(0) @binding(6) var previousLayer:texture_2d<${packed ? 'u32' : 'f32'}>;
         @group(0) @binding(7) var materialSampler:sampler;
         @group(0) @binding(8) var<uniform> raster:PassConfig;
         ${Array.from({ length: textureCount }, (_, i) => `@group(0) @binding(${9 + i}) var materialTextures${i || ''}:texture_2d_array<f32>;`).join('\n')}
@@ -61,7 +62,7 @@ export const geometryMapShader = (
         @group(0) @binding(${11 + textureCount})var<storage,read> rasterCandidates:array<u32>;`
             : ''
         }
-        ${textureSamplingModule(textureCount)}
+        ${textureCount ? textureSamplingModule(textureCount) : ''}
         struct Vertex { @builtin(position) clip:vec4f,@location(0) world:vec3f,@location(1) uv:vec2f,@location(2) @interpolate(flat) face:u32,@location(3) @interpolate(flat) object:u32 ${extension?.chunkToken ? ',@location(5) @interpolate(flat) token:u32' : ''}${localModels ? ',@location(4) bary:vec3f' : ''} }
         ${localModels ? rasterVisibilityWGSL : ''}
         ${packed ? viewBasisWGSL : ''}
@@ -77,7 +78,7 @@ export const geometryMapShader = (
           if instance>=0x80000000u{token=(instance-0x80000000u)*${RASTER_CHUNK_TRIANGLES}u+i/3u;}
           else{token=${extension.markedDraw === 'triangles' ? 'rasterCandidates[instance+i/3u]' : `rasterCandidates[instance]*${RASTER_CHUNK_TRIANGLES}u+i/3u`};}
           let chunkId=token/${RASTER_CHUNK_TRIANGLES}u;let offset=token%${RASTER_CHUNK_TRIANGLES}u;`
-                    : `let chunkId=rasterCandidates[instance];let offset=i/3u;${extension?.chunkToken ? `let token=chunkId*${RASTER_CHUNK_TRIANGLES}u+offset;` : ''}`
+                    : `let chunkId=${extension?.direct ? 'instance' : 'rasterCandidates[instance]'};let offset=i/3u;${extension?.chunkToken ? `let token=chunkId*${RASTER_CHUNK_TRIANGLES}u+offset;` : ''}`
                 }
           let pair=rasterInstances[chunkId];let chunk=rasterChunks[pair.x];let object=pair.y;
           if offset>=chunk.count{var empty:Vertex;empty.clip=vec4f(2,2,2,1);return empty;}
@@ -104,27 +105,10 @@ export const geometryMapShader = (
           ${packed ? 'let base=(cameraInverse*vec4f(v.world,1)).xyz;if cacheViewOwner(vec3f(base.xy,-base.z),config.domain.xy)!=config.pad.x{discard;}' : ''}
           let sign=select(-1.0,1.0,raster.plane%2u==0u);var depth=p.z;
           if raster.plane!=4u{depth=sign*select(p.x,p.y,raster.plane<2u)/p.z;if depth<0.0{discard;}}
-          // The spare component of the packed atlas carries the winner's
-          // threshold. Reject before fetching any prior triangle or material.
-          ${
-            packed
-              ? `if raster.layer>0u{
-            let stored=textureLoad(previousLayer,vec2i(v.clip.xy),0);
-            if stored.z==0xffffffffu || depth<=bitcast<f32>(stored.w){discard;}
-          }`
-              : ''
-          }
           let face=faces[v.face];let material=materials[face.materialIdx];
-          if material.alphaCutoff>=0.0&&material.opacity*materialTexture(material,0u,v.uv).a<material.alphaCutoff{discard;}
+          if material.alphaCutoff>=0.0&&material.opacity${textureCount ? '*materialTexture(material,0u,v.uv).a' : ''}<material.alphaCutoff{discard;}
           let m=models[v.object].inverseWorld;let normal=normalize(transpose(mat3x3f(m[0].xyz,m[1].xyz,m[2].xyz))*face.plane.xyz);
-          ${
-            packed
-              ? ''
-              : `if raster.layer>0u{
-            let previous=textureLoad(previousLayer,vec2i(v.clip.xy),0);
-            if dot(previous.xyz,previous.xyz)<=0.0 || depth<=peelLimit(pixel,previous.w,previous.xyz){discard;}
-          }`
-          }
+          ${extension?.acceptDepth ?? ''}
           // VR_COMMIT
           ${
             packed

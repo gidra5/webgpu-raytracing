@@ -1,5 +1,5 @@
 import type { GPUContext } from '../gpu';
-import type { TextureData } from './geometry';
+import type { Material, TextureData } from './geometry';
 import {
   fetchVerifiedBytes,
   parseBlockDDS,
@@ -14,7 +14,8 @@ export function planTextureArrays(
     | 'maxTextureDimension2D'
     | 'maxTextureArrayLayers'
     | 'maxSampledTexturesPerShaderStage'
-  >
+  >,
+  cutouts: ReadonlySet<number> = new Set()
 ) {
   const buckets = new Map<
     string,
@@ -54,16 +55,39 @@ export function planTextureArrays(
     groups[to].indices.push(...groups[from].indices);
     groups.splice(from, 1);
   }
-  const arrays = groups.flatMap((group) =>
-    Array.from(
-      { length: Math.max(1, Math.ceil(group.indices.length / maxLayers)) },
-      (_, i) => ({
-        size: group.size,
-        ...(group.format ? { format: group.format } : {}),
-        indices: group.indices.slice(i * maxLayers, (i + 1) * maxLayers),
-      })
-    )
-  );
+  // Give the largest mixed buckets first choice of spare bindings. Packing
+  // cutouts first still works when the device requires a shared last array.
+  const layers = (count: number) => Math.ceil(count / maxLayers);
+  let spare = maxArrays - arrayCount();
+  const raster: typeof groups = [],
+    shading: typeof groups = [];
+  const batches = groups.map((group) => ({
+    group,
+    masked: group.indices.filter((i) => cutouts.has(i)),
+    rest: group.indices.filter((i) => !cutouts.has(i)),
+  }));
+  for (const { group, masked, rest } of [...batches].reverse()) {
+    const extra =
+      layers(masked.length) +
+      layers(rest.length) -
+      layers(group.indices.length);
+    if (extra && spare <= 0) {
+      const room = layers(masked.length) * maxLayers - masked.length;
+      masked.push(...rest.splice(0, room));
+    } else spare -= extra;
+  }
+  for (const { group, masked, rest } of batches) {
+    if (!group.indices.length) shading.push(group);
+    for (const [indices, dest] of [
+      [masked, raster],
+      [rest, shading],
+    ] as const)
+      for (let i = 0; i < indices.length; i += maxLayers)
+        dest.push({ ...group, indices: indices.slice(i, i + maxLayers) });
+  }
+  // Geometry binds only this prefix. Both pipelines use the same material
+  // addresses, including images shared across material roles.
+  const arrays = raster.concat(shading);
   if (arrays.length > maxArrays)
     throw new Error(
       `Scene needs ${arrays.length} material texture arrays; this GPU supports ${maxArrays} alongside the environment. Select Reduced preview.`
@@ -82,7 +106,8 @@ export async function uploadTextures(
   gpu: GPUContext,
   images: TextureData[] = [],
   progress?: (message: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  materials: readonly Material[] = []
 ) {
   const dimensions: {
     width: number;
@@ -108,10 +133,16 @@ export async function uploadTextures(
       bitmap.close();
     }
   }
-  const plan = planTextureArrays(dimensions, gpu.device.limits);
+  const cutouts = new Set<number>();
+  for (const m of materials) {
+    if ((m.alphaCutoff ?? -1) >= 0 && m.baseColorTexture)
+      cutouts.add(m.baseColorTexture.index);
+  }
+  const plan = planTextureArrays(dimensions, gpu.device.limits, cutouts);
   const textures: GPUTexture[] = [];
   const addresses = new Array<number>(images.length);
   const pending = [...plan.arrays];
+  let uploaded = 0;
   try {
     while (pending.length) {
       const array = pending.shift()!;
@@ -176,9 +207,10 @@ export async function uploadTextures(
           image = images[imageIndex];
         addresses[imageIndex] = (textures.length - 1) * 65536 + layer;
         signal?.throwIfAborted();
+        uploaded++;
         if (image.native) {
           progress?.(
-            `Uploading BC7 texture ${imageIndex + 1}/${images.length} · ${size} px`
+            `Uploading BC7 texture ${uploaded}/${images.length} · ${size} px`
           );
           const source = parseBlockDDS(
             await fetchVerifiedBytes(
@@ -214,7 +246,7 @@ export async function uploadTextures(
         });
         progress?.(
           'Uploading texture ' +
-            (imageIndex + 1) +
+            uploaded +
             '/' +
             images.length +
             ' · ' +
@@ -293,8 +325,14 @@ export async function uploadTextures(
           [1, 1, 1]
         );
     }
+    // Allocation retries can split a planned array. Use final addresses.
+    let rasterCount = 0;
+    for (const index of cutouts)
+      if (addresses[index] !== undefined)
+        rasterCount = Math.max(rasterCount, (addresses[index] >>> 16) + 1);
     return {
       textures,
+      rasterTextures: textures.slice(0, rasterCount),
       addresses,
       resolution: Math.max(...textures.map((texture) => texture.width)),
     };

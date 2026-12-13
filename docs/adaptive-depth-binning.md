@@ -1,8 +1,40 @@
 # Adaptive depth binning experiment
 
-The app still uses sequential peeling. The alternative encoders live under `scripts/support`. They are passed only to the geometry benchmarks. A separate benchmark server can inject the same encoder into a full frame for image comparisons. No interactive settings or saved scene formats change.
+The interactive renderer uses the smaller fragment stack across all enabled views and projection planes. Single-layer maps use ordinary hardware rasterization without stack storage. Sequential peeling now lives only in the benchmark tools as an independent reference in `scripts/support/sequential-reference.ts`. The benchmark server can inject it into a full frame for image comparisons.
 
-## 1080p and 1440p depth discovery
+## Single-pass fragment stacks on Emerald Square
+
+The production stack keeps the Fine chunk filter and submits each surviving chunk once per projection. The hardware depth buffer still selects the exact first surface. Every eligible fragment reserves an independent slot containing the depth bits and a chunk-instance/triangle token. Compute sorts the nearest distinct depths, breaks equal-depth ties by the smaller token, reconstructs normals from the original geometry and applies the existing separation test. There is no history prediction, refinement draw or attribute replay. Stationary geometry still reuses its maps.
+
+- `compactStack1` reserves K eight-byte hits per pixel and shares seven extra twelve-byte linked hits per pixel on average.
+- `compactWide1` reserves 2K hits and shares five extras per pixel on average. More inline storage reduces allocator contention and linked reads.
+- Both reuse scratch across projection atlases. The sort retains K + 4 depths beyond the front threshold. The dedicated Forward auxiliary atlas additionally searches the original hits when separation exhausts that prefix. The main and packed atlases can lose deeper hits beyond the prefix. Depth ties based on interpolated surface depth can also differ from hardware depth ordering.
+- Storage is bounded. If a pool stripe fills, additional hits for that stripe can be lost. The CSV reports occupied pixels, pixels needing links, extra fragments requested and pixels truncated by the pool in the separate inspection sweep. A zero truncation count does not guarantee exact deeper layers. With visibility diagnostics enabled, each hit also carries a 64-byte local model. Resolve keeps it paired with the winning fragment. If a binding would exceed the device limit, the renderer processes scissored strips with the original viewport. Devices without indirect first-instance support draw the chunks directly.
+
+### 2560×1440 results
+
+RTX 3070, Chrome on Windows, 30 projections, eight layers, secondary depth 128, 64 triangles per chunk, visibility diagnostics off. These are GPU geometry-build timings over three eight-step sweeps (24 moving frames), excluding warm-up, cold and stationary frames. Each sweep translates by 0.2 units and yaws by 0.04 radians. P95 uses nearest rank. Memory is incremental GPU allocation above the ordinary geometry maps. Triangle slots and recall are measured at the shared final pose.
+
+| Method | Median ms | P95 ms | Extra MiB | Submitted slots | Deeper recall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sequential | 81.40 | 87.03 | 0 | 163.57 M | reference |
+| Fine, three rounds | 86.35 | 94.31 | 423.82 | 87.69 M | 99.42% |
+| Stack | 28.69 | 29.19 | 548.53 | 22.59 M | 99.83% |
+| Wide | 26.16 | 26.66 | 689.16 | 22.59 M | 99.83% |
+
+Both stacks matched front depth and identity exactly at the endpoint, with zero ordering gaps. Of 14,736,753 reference deeper surfaces, 24,987 were missing and 25,831 returned surfaces had no match. Recall was 99.93% for the main atlas, 99.66% for Forward auxiliary and 99.27% for the packed secondary views. The subset requested at cache layer scale 0.75 reached 99.77%. No fallback or pool truncation was observed at the inspected poses. All three stationary frames reused geometry. These measurements do not establish image error, retention or full-frame performance.
+
+The smaller stack saves 140.63 MiB for about 2.53 ms of extra work. In pilot runs, smaller pools of four and two extra records per pixel left 911,024 and 412,396 pixels truncated at the final pose. Without the auxiliary rescan that atlas scored 94.78%. Enabling rescans everywhere raised overall recall by only 0.001 percentage points over the selective version and cost about 9–10 ms more.
+
+To reproduce, use the large-scene command below with `RASTER_WIDTHS=2560`, `BIN_VARIANTS=compactStack1,compactWide1,compactFine3` and `BIN_REPEAT=3`.
+
+### Integration check
+
+Using the same Emerald Square setup, the integrated stack took 28.66 ms median (29.19 ms P95) for moving geometry builds versus 86.88 ms (97.44 ms P95) for the sequential reference. Stack scratch and parameters added 548.44 MiB. The inspected endpoint had zero front-surface differences, zero ordering gaps and 99.83% deeper recall. No pool truncation appeared at the inspected poses. These timings cover only geometry construction.
+
+A separate full-frame test used the Reference room at 512×384, eight layers, a fixed budget of 65,536 and seed 42. Across six poses, median normalized linear image RMSE against the first sequential run was 14.67% for the stack and 14.77% for a repeat sequential run. Variation between runs prevents establishing the 1% image-error target with this test.
+
+## Earlier experiments at 1080p and 1440p
 
 These runs measure GPU time to rebuild the geometry maps on an RTX 3070 in Chrome on Windows. Each row uses all 30 projections, eight layers, secondary depth resolution 128, and visibility diagnostics off. Timings are the median of two eight-step camera sweeps (16 moving frames). Each sweep starts cold and moves 0.2 units with 0.04 radians of yaw. Cold initialization, stationary reuse, shader compilation, CPU setup, and readbacks are excluded. These numbers do not represent full-frame rendering.
 
@@ -32,7 +64,7 @@ All inspected front depths and IDs matched sequential peeling exactly. The Emera
 - **Scaling.** At 1440p the dense tuned variants used 423.82 MiB of incremental GPU memory, Scaled used 211.23 MiB and Guard used 284.45 MiB. On Emerald, Scaled recovered only 86.27% of the requested subset and Guard reached 93.72%. Both lose too much coverage for default use.
 - **Other experiments.** The count-based estimate had negligible effect on the 1080p and 1440p Bistro pilot. In the Reference pilot, testing the bit before an atomic mark did not help. That check was removed. At high resolutions the unmarked draw avoids expensive contention when large triangles cover many pixels.
 
-Keep sequential peeling for interactive rendering. Fine with three rounds is worth further image testing on geometry-heavy scenes. The main remaining cost on Emerald is repeated rasterization. The higher-precision retry hierarchy alone removed less than 1% of submitted retry slots at 1440p. No full-frame RMSE or temporal error was measured for these variants.
+This experiment predated the single-pass stack and kept sequential peeling in the renderer. The main remaining cost on Emerald is repeated rasterization. The higher-precision retry hierarchy alone removed less than 1% of submitted retry slots at 1440p. No full-frame RMSE or temporal error was measured for these variants.
 
 ### What changed
 
@@ -140,7 +172,7 @@ node scripts/summarize-adaptive.mjs .cache/marks-run-reference .cache/marks-run-
 
 ## Depth-only discovery and boundary experiments
 
-These experiments leave the interactive renderer and the default benchmark policy unchanged. They use the geometry harness with eight layers, all 30 projections, visibility models disabled and a 512×384 viewport.
+These measurements predate the integration of the fragment stack. They use the geometry harness with eight layers, all 30 projections, visibility models disabled and a 512×384 viewport.
 
 ### Results
 
@@ -197,7 +229,7 @@ node scripts/summarize-adaptive.mjs .cache/depth-shapes-reference .cache/depth-s
 
 ## Fragment binning without endpoint replay
 
-The revised two-round path beat sequential geometry time on all three scenes in this run. Keep sequential as the renderer default. Bistro remains below 99% deeper recall even at three rounds. The new measurements cover geometry only. Full-frame image error and large-resolution performance still need a new comparison.
+The revised two-round path beat sequential geometry time on all three scenes in this run. Bistro remains below 99% deeper recall even at three rounds. The new measurements cover geometry only. Full-frame image error and large-resolution performance still need a new comparison.
 
 Moving GPU build medians in ms, with deeper recall in parentheses. The test used an RTX 3070, Chrome 158, 512×384, eight layers, all six views and auxiliary planes, and visibility diagnostics off. The 32-step sweep below was repeated three times. Recall pools steps 4, 8, 16 and 32. The old column comes from the earlier two-repeat sweep.
 
@@ -373,7 +405,7 @@ node scripts/summarize-adaptive.mjs $env:RASTER_OUTPUT > .cache/bins.csv
 Remove-Item Env:BIN_VARIANTS
 ```
 
-Leave `RASTER_LOCAL` unset to test both visibility settings. Use `0` or `1` for just one. The geometry runner estimates scene, atlas and working storage before attempting each case. `BIN_MAX_MIB` defaults to 4900 for this test machine. This is a benchmark safeguard, independent of device limits and the renderer's memory settings. A skipped row has no timing. An unsupported device uses ordinary peeling.
+Leave `RASTER_LOCAL` unset to test both visibility settings. Use `0` or `1` for just one. The geometry runner estimates scene, atlas and working storage before attempting each case. `BIN_MAX_MIB` defaults to 4900 for this test machine. This is a benchmark safeguard, independent of device limits and the renderer's memory settings. A skipped row has no timing. Unsupported experimental configurations can fall back to the renderer stack.
 
 For image and cache checks use a separate output directory. The second baseline measures variation when repeating the same trajectory. This run also exports two tone-mapped frames per mode for visual comparison. Numerical differences use the original linear RGB values.
 

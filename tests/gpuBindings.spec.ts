@@ -412,7 +412,19 @@ describeIf('GPU texture binding builder', () => {
     };
     const baseline = gpu.memoryBytes;
     try {
-      const result = await uploadTextures(gpu, [image, image]);
+      const result = await uploadTextures(
+        gpu,
+        [image, image],
+        undefined,
+        undefined,
+        [0, 1].map((index) => ({
+          name: 'mask',
+          color: [1, 1, 1],
+          emission: [0, 0, 0],
+          alphaCutoff: 0.5,
+          baseColorTexture: { index },
+        }))
+      );
       resources.push(...result.textures);
       expect(
         result.textures.map((texture) => [
@@ -425,6 +437,9 @@ describeIf('GPU texture binding builder', () => {
         [4, 4, 1],
       ]);
       expect(result.addresses).toEqual([0, 65536]);
+      expect(result.rasterTextures).toHaveLength(2);
+      expect(result.rasterTextures[0]).toBe(result.textures[0]);
+      expect(result.rasterTextures[1]).toBe(result.textures[1]);
       expect(gpu.memoryBytes - baseline).toBe((16 + 4 + 1) * 4 * 2);
       expect(calls).toBe(6);
     } finally {

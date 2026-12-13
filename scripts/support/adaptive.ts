@@ -1,3 +1,5 @@
+import { stackLayout } from '../../src/shaders/fragmentStack';
+import { createStackRaster, stackSizes } from '../../src/geometryRaster';
 import { scaledBinLayout } from './adaptive-scale';
 import { markLayout, compactMarks, type MarkMode } from './adaptive-marks';
 import {
@@ -23,6 +25,8 @@ export function depthTuning(variant: string) {
     'Scaled',
     'Guard',
     'Fine',
+    'Stack',
+    'Wide',
   ] as const;
   return option.find((suffix) => kind.endsWith(suffix));
 }
@@ -39,8 +43,19 @@ export function requirements(
   local: boolean,
   fragment = true,
   compact = false,
-  hybrid = false
+  hybrid = false,
+  tuning?: ReturnType<typeof depthTuning>
 ) {
+  const stack = stackLayout(k, tuning);
+  if (stack) {
+    const [bins, candidates, status, visibility = 0] = stackSizes(
+      pixels,
+      stack.inline,
+      stack.extra,
+      local
+    );
+    return { bins, candidates, status, saved: visibility, spill: 0 };
+  }
   const b = Math.ceil(k / 2),
     record = local ? 96 : 32;
   if (compact)
@@ -97,13 +112,20 @@ export function adaptiveExperiment(
   const counters: GPUBuffer[] = [];
   const inspections = new WeakSet<GPUCommandEncoder>();
   const fallback: string[] = [];
+  const stack =
+    tuning === 'Stack' || tuning === 'Wide'
+      ? createStackRaster(
+          tuning,
+          metrics ? { counters, inspections } : undefined
+        )
+      : undefined;
   const attach: RasterExperiment = (ctx) => {
     const { gpu, work, targets, layers: k, own } = ctx,
       { device } = gpu;
     const limits = device.limits;
     if (
       (compact &&
-        (targets.some((t) => t.local) ||
+        ((!stack && targets.some((t) => t.local)) ||
           work.chunks.instanceCount * RASTER_CHUNK_TRIANGLES > 0xffffffff)) ||
       (!atomic && !device.features.has('depth32float-stencil8')) ||
       limits.maxStorageBuffersPerShaderStage < 10 ||
@@ -142,6 +164,7 @@ export function adaptiveExperiment(
       if (metrics) requested.set(g, () => (grid ?? layout()).requests);
       return grid;
     });
+    if (stack) return stack(ctx);
     const needed = targets.map((t, i) => ({
       ...masks[i].storage,
       ...requirements(
@@ -529,7 +552,7 @@ export function adaptiveExperiment(
               phase
             ),
             ...reductions,
-            (e) => work.encode(e, 0, [], undefined, false, ranges, source)
+            (e) => work.encode(e, 0, [], false, ranges, source)
           );
         }
         const output = [
@@ -761,7 +784,6 @@ export function adaptiveExperiment(
             e,
             0,
             targets.map((t) => t.geometry),
-            undefined,
             false,
             undefined,
             source,
@@ -791,7 +813,6 @@ export function adaptiveExperiment(
                     e,
                     r,
                     [],
-                    undefined,
                     false,
                     ranges,
                     source,
@@ -865,7 +886,6 @@ export function adaptiveExperiment(
                 e,
                 0,
                 targets.map((t) => t.geometry),
-                undefined,
                 false,
                 undefined,
                 source,
@@ -910,7 +930,7 @@ export function adaptiveExperiment(
             if (r) {
               commands.push(...reductions, (e) => {
                 e.clearBuffer(spill!, 0, 1024);
-                work.encode(e, r, [], undefined, false, ranges, source);
+                work.encode(e, r, [], false, ranges, source);
               });
               draw('retry', r);
             }

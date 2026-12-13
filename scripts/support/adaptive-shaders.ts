@@ -1,3 +1,4 @@
+import { referenceDepth } from './sequential-reference';
 import { tileBindings, classifyTiles } from './adaptive-tiles';
 import { RASTER_CHUNK_TRIANGLES } from '../../src/rasterChunks';
 import type { MarkMode } from './adaptive-marks';
@@ -69,6 +70,7 @@ fn inRange(d:u32,lo:u32,hi:u32)->bool{return d>=lo && d<hi;}
     const head = `let at=vec2u(v.clip.xy)-vec2u(0u,${row ?? '0u'});let px=at.x+at.y*params.size.x;let d=bitcast<u32>(max(0.,depth));`;
     return geometryMapShader(textureCount, packed, visibility, true, {
       rowOffset: row,
+      acceptDepth: fallback ? referenceDepth(packed).acceptDepth : undefined,
       chunkToken: materialize || discovery,
       markedDraw:
         materialize && marked
@@ -77,6 +79,7 @@ fn inRange(d:u32,lo:u32,hi:u32)->bool{return d>=lo && d<hi;}
             : 'triangles'
           : undefined,
       declarations:
+        (fallback ? referenceDepth(packed).declarations : '') +
         common.replace('@group(0)@binding(13)', '@group(1)@binding(4)') +
         `
  @group(1)@binding(0)var<uniform>params:Params;

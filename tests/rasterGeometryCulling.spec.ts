@@ -2,8 +2,6 @@ import { mat4, vec3 } from 'gl-matrix';
 import { expect, it } from 'vitest';
 import { createRenderer } from '../src/render';
 import { setRasterCullingEnabled } from '../src/rasterCulling';
-import { setRasterBatchingEnabled } from '../src/rasterAtlas';
-import { setPeelStencilEnabled } from '../src/peelStencil';
 import { setRasterGeometryMode } from '../src/rasterWork';
 import { SampleRetention } from '../src/store';
 import { createTestState } from './support/appState';
@@ -171,8 +169,6 @@ async function captureGeometry(culling: boolean) {
     // The switch affects bundle creation, so each mode gets a fresh renderer.
     setRasterCullingEnabled(culling);
     setRasterGeometryMode(culling ? 'depth' : 'legacy');
-    setRasterBatchingEnabled(culling);
-    setPeelStencilEnabled(culling);
     renderer = await createRenderer(canvas, state);
     const gpu = renderer.debugGPU!;
     const errors: string[] = [];
@@ -211,8 +207,6 @@ async function captureGeometry(culling: boolean) {
   } finally {
     setRasterCullingEnabled(true);
     setRasterGeometryMode('auto');
-    setRasterBatchingEnabled(true);
-    setPeelStencilEnabled(false);
     try {
       await renderer?.dispose();
     } finally {
@@ -222,7 +216,7 @@ async function captureGeometry(culling: boolean) {
   }
 }
 
-it('preserves every geometry-map bit through stencil masking, batching, culling, signed auxiliary peels, and alpha discard', async () => {
+it('preserves stacked geometry with direct and culled chunk draws, signed auxiliary planes, and alpha discard', async () => {
   const baseline = await captureGeometry(false);
   const culled = await captureGeometry(true);
   expect(culled.map((image) => image.label)).toEqual(geometryLabels);

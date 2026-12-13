@@ -1,3 +1,4 @@
+import { sequentialReference } from '../scripts/support/sequential-reference';
 import { scaledBinLayout } from '../scripts/support/adaptive-scale';
 import { createRoot } from 'solid-js';
 import { mat4, vec3 } from 'gl-matrix';
@@ -282,6 +283,7 @@ it('preserves exact surfaces across motion, reset, near ties and transparent occ
       });
       const reference: Uint32Array[][] = [];
       const gathered: Uint32Array[][] = [];
+      const stacked: Uint32Array[][] = [];
       const unfiltered: Uint32Array[][] = [];
       let hashes: unknown;
       for (const variant of [
@@ -305,6 +307,8 @@ it('preserves exact surfaces across motion, reset, near ties and transparent occ
         'compactCull2',
         'compactFine2',
         'compactFine3',
+        'compactStack1',
+        'compactWide1',
         'compactScaled2',
         'compactGuard2',
       ] as const) {
@@ -324,7 +328,8 @@ it('preserves exact surfaces across motion, reset, near ties and transparent occ
           variant === 'B2'
             ? variant
             : 'A1';
-        const boundedRounds = variant === 'compactFine3' ? 3 : 2;
+        const stack = tuning === 'Stack' || tuning === 'Wide';
+        const boundedRounds = stack ? 1 : variant === 'compactFine3' ? 3 : 2;
         const experiment =
           mode === 'baseline'
             ? undefined
@@ -349,7 +354,7 @@ it('preserves exact surfaces across motion, reset, near ties and transparent occ
             scene,
             inverse,
             () => true,
-            experiment?.attach
+            experiment?.attach ?? sequentialReference
           );
         });
         try {
@@ -392,9 +397,9 @@ it('preserves exact surfaces across motion, reset, near ties and transparent occ
             expect(maps.encode(e)).toBe(false);
             if (mode.startsWith('A') && layers > 1) {
               const rounds = mode === 'A1' ? boundedRounds : layers;
-              // Depth-only variants issue one additional draw for IDs.
+              // Depth-only variants replay for IDs. Stacks capture IDs directly.
               expect(draws.filter((n) => !n.includes('fallback'))).toHaveLength(
-                2 * (rounds + Number(!!policy))
+                2 * (rounds + Number(!!policy && !stack))
               );
               expect(indirect).toBe(policy && !tuning ? 0 : 2 * (rounds - 1));
             }
@@ -402,13 +407,22 @@ it('preserves exact surfaces across motion, reset, near ties and transparent occ
             device.queue.submit([e.finish()]);
             const snapshot = await snapshotGeometry(device, textures);
             if (variant === 'compactGather2') gathered.push(snapshot);
+            // These walls exceed the inline budget. Changing the split between
+            // inline hits and linked records must preserve depth and identity.
+            if (variant === 'compactStack1') stacked.push(snapshot);
+            if (variant === 'compactWide1')
+              expect(snapshot).toEqual(stacked[step]);
             if (
               ['compactPlanes2', 'compactCull2', 'compactFine2'].includes(
                 variant
               )
             )
               expect(snapshot).toEqual(gathered[step]);
-            if (variant === 'compactFine2' && layers > 1 && step === 0) {
+            if (
+              (variant === 'compactFine2' || stack) &&
+              layers > 1 &&
+              step === 0
+            ) {
               const aux = compareGeometry(reference[step], snapshot, layers)[1];
               expect(aux.deeper - aux.missing).toBeGreaterThan(0);
             }
@@ -431,7 +445,13 @@ it('preserves exact surfaces across motion, reset, near ties and transparent occ
           }
           const center = (15 * 39 + 19) * layers * 3;
           expect(cold![0][center + 2]).toBe(1);
-          if (layers > 1) expect(reference[0][0][center + 5]).toBe(4);
+          if (layers > 1) {
+            expect(reference[0][0][center + 5]).toBe(4);
+            if (stack)
+              expect(cold![0].slice(center, center + layers * 3)).toEqual(
+                reference[0][0].slice(center, center + layers * 3)
+              );
+          }
           expect(reprojection).toEqual([
             false,
             !!experiment &&

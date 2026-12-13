@@ -1,3 +1,4 @@
+import { createStackRaster } from './geometryRaster';
 import { createPointPool, type PointPool } from './pointPool';
 import { createVisibilityDiagnostics } from './visibility/diagnostics';
 import { visibilityGeometryWGSL } from './visibility/geometry';
@@ -345,6 +346,7 @@ function createFramePipeline(
       >
     > & {
       materialTextures: GPUTexture[];
+      rasterTextures: GPUTexture[];
       hasMaterialTextures: boolean;
       environmentURL?: string;
     }
@@ -788,12 +790,19 @@ function createFramePipeline(
     normalsBuffer,
     uvsBuffer,
   } = sceneGPU;
+  const geometryRaster = createStackRaster();
+  const rasterScene = {
+    ...sceneGPU,
+    materialTextures: sceneGPU.rasterTextures,
+  };
   const geometryMaps = createGeometryMaps(
     gpu,
     state,
-    sceneGPU,
+    rasterScene,
     viewInvBuffer,
-    () => secondaryCacheActive(store) && store.reprojection.secondaryPlanes
+    () => secondaryCacheActive(store) && store.reprojection.secondaryPlanes,
+    undefined,
+    geometryRaster
   );
   const secondaryCache = createSecondaryCache(
     gpu,
@@ -815,8 +824,10 @@ function createFramePipeline(
   const additionalViewMaps = createAdditionalViewMaps(
     gpu,
     state,
-    sceneGPU,
-    viewInvBuffer
+    rasterScene,
+    viewInvBuffer,
+    undefined,
+    geometryRaster
   );
   const secondaryEnabled = () => secondaryCacheActive(store);
   const postprocessInput = () => {
@@ -1461,7 +1472,8 @@ function createFramePipeline(
     x: PipelineBuilder,
     presentationOnly = false,
     scheduled = false,
-    poolReadOnly = false
+    poolReadOnly = false,
+    textures = sceneGPU.materialTextures
   ) => /* wgsl */ `
     ${structs}
     ${historyTypes()}
@@ -1488,7 +1500,7 @@ function createFramePipeline(
     ${x.bindTexture('samplingMasks', 'uint', sampling.texture(), true)}
     ${scheduled ? jobSamplingModule(sampling.method()) : samplingModule(sampling.method())}
     ${aperture.sampling(x)}
-    ${sceneGPU.materialTextures.map((texture, i) => x.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
+    ${textures.map((texture, i) => x.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
     ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
     ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
     ${visibilityCache.bindings(x)}
@@ -1509,7 +1521,7 @@ function createFramePipeline(
     ${rayIntersect}
     ${scene()}
     ${face(store, true)}
-    ${materialModule(sceneGPU.materialTextures.length, true, sceneGPU.hasMaterialTextures)}
+    ${materialModule(textures.length, true, sceneGPU.hasMaterialTextures)}
     ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true, effectiveMeshSampling(store), ...visibilityOptions(store, true))}
     ${raygen(store, true, true)}
     ${reproject(store)}
@@ -2074,7 +2086,15 @@ function createFramePipeline(
       usesDirectionalPBR(store) &&
         !usesLegacyGI(store) &&
         (entry === 'rescueComposeClassified' ||
-          entry === 'rescuePresentationScatter')
+          entry === 'rescuePresentationScatter'),
+      // Diffuse classification only samples base color for alpha rejection.
+      // Directional PBR paths can also need the material at the target.
+      (entry === 'rescueClassifyCoverage' ||
+        entry === 'rescueClassifyNewPoints') &&
+        !usesDirectionalPBR(store) &&
+        sceneGPU.rasterTextures.length
+        ? sceneGPU.rasterTextures
+        : sceneGPU.materialTextures
     );
   };
   const prepareCachePipelines = async (
@@ -4090,7 +4110,8 @@ export async function createRenderer(
           state.setRuntime('loadingTitle', message);
           publishMemory();
         },
-        signal
+        signal,
+        input.materials
       );
       check();
       const materials = await uploader.loadMaterialsToBuffers(
@@ -4110,6 +4131,7 @@ export async function createRenderer(
           ...geometry,
           ...materials,
           materialTextures: textureData.textures,
+          rasterTextures: textureData.rasterTextures,
           // A receiver without textures can still sample a textured emitter.
           hasMaterialTextures: input.materials.some(
             (material) =>

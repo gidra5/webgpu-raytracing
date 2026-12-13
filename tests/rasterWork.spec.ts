@@ -3,67 +3,21 @@ import { mat4 } from 'gl-matrix';
 import { createGPU } from '../src/gpu';
 import { createSceneUploader } from '../src/scene/upload';
 import { createRasterWork, setRasterGeometryMode } from '../src/rasterWork';
-import { createRasterDepthBounds } from '../src/rasterDepthBounds';
+import { createRasterDepthBounds } from '../scripts/support/reference-bounds';
+import { stackRows, stackSizes } from '../src/geometryRaster';
 import { wall } from './support/secondaryScene';
 
-it('copies exact stencil bytes for partial tiles and clears expired coverage', async () => {
-  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
-  const { device } = gpu;
-  try {
-    const width = 17,
-      height = 13,
-      pitch = 256;
-    const geometry = device.createTexture({
-      size: [width, height, 3],
-      format: 'rgba32float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    const stencil = device.createTexture({
-      size: [width, height],
-      format: device.features.has('depth32float-stencil8')
-        ? 'depth32float-stencil8'
-        : 'depth24plus-stencil8',
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT |
-        GPUTextureUsage.COPY_SRC |
-        GPUTextureUsage.COPY_DST,
-    });
-    const input = new Float32Array(width * height * 4);
-    const occupied = Array.from({ length: width * height }, (_, i) =>
-      Number(i % 3 === 1 || i === width * height - 1)
-    );
-    occupied.forEach((v, i) => input.set([0, 0, v, 3], 4 * i));
-    device.queue.writeTexture(
-      { texture: geometry },
-      input,
-      { bytesPerRow: width * 16 },
-      [width, height, 1]
-    );
-    const bounds = createRasterDepthBounds(gpu, geometry, false, 3, () => {});
-    const read = device.createBuffer({
-      size: pitch * height,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    for (const layer of [1, 2]) {
-      const e = device.createCommandEncoder();
-      bounds.build(e, layer, stencil);
-      e.copyTextureToBuffer(
-        { texture: stencil, aspect: 'stencil-only' },
-        { buffer: read, bytesPerRow: pitch },
-        [width, height, 1]
-      );
-      device.queue.submit([e.finish()]);
-      await read.mapAsync(GPUMapMode.READ);
-      const raw = new Uint8Array(read.getMappedRange());
-      const actual = occupied.map(
-        (_, i) => raw[Math.floor(i / width) * pitch + (i % width)]
-      );
-      read.unmap();
-      expect(actual).toEqual(layer === 1 ? occupied : occupied.map(() => 0));
-    }
-  } finally {
-    gpu.dispose();
+it('splits large stack regions at individual buffer limits, including diagnostics', () => {
+  for (const local of [false, true]) {
+    const limit = 128 * 1024 * 1024;
+    const rows = stackRows(2560, 1440, 8, 7, local, limit);
+    expect(rows).toBeLessThan(1440);
+    expect(
+      Math.max(...stackSizes(2560 * rows, 8, 7, local))
+    ).toBeLessThanOrEqual(limit);
   }
+  expect(stackRows(2560, 1440, 8, 7, false, 2 ** 31 - 4)).toBe(1440);
+  expect(() => stackRows(2560, 1440, 8, 7, true, 1024)).toThrow(/limit/);
 });
 
 it.each([false, true])(
@@ -163,10 +117,12 @@ it.each([false, true])(
           },
         ],
         3,
-        packed,
         'Test geometry',
         (r) => owned.add(r)
       )!;
+      const bounds = createRasterDepthBounds(gpu, geometry, packed, 3, (r) =>
+        owned.add(r)
+      );
       async function read(buffer: GPUBuffer, bytes: number) {
         const b = gpu.device.createBuffer({
           size: bytes,
@@ -187,7 +143,8 @@ it.each([false, true])(
       expect(work.beginFrame(mat4.create(), 1)).toBe(false);
       for (let layer = 0; layer < 3; layer++) {
         const e = gpu.device.createCommandEncoder();
-        work.encode(e, layer, [geometry]);
+        if (layer) bounds.build(e, layer);
+        work.encode(e, layer, [bounds.texture]);
         gpu.device.queue.submit([e.finish()]);
         await gpu.device.queue.onSubmittedWorkDone();
         expect(errors).toEqual([]);
@@ -232,7 +189,7 @@ it.each([false, true])(
         const e = gpu.device.createCommandEncoder();
         const useHistory = work.beginFrame(view, revision);
         expect(useHistory).toBe(reuse);
-        work.encode(e, 0, [geometry], undefined, useHistory);
+        work.encode(e, 0, [geometry], useHistory);
         gpu.device.queue.submit([e.finish()]);
         const args = await read(work.arguments, 16);
         expect(args[1]).toBe(ids.length);

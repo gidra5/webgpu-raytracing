@@ -1,3 +1,4 @@
+import { sequentialReference } from './sequential-reference';
 import { RASTER_CHUNK_TRIANGLES } from '../../src/rasterChunks';
 import { markMode, markLayout } from './adaptive-marks';
 import { packRasterAtlas } from '../../src/rasterAtlas';
@@ -83,10 +84,6 @@ function captureDraws(
     usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
   });
   const start = e.beginRenderPass.bind(e);
-  const args = [...gpu.resources].filter(
-    (x): x is GPUBuffer =>
-      x instanceof GPUBuffer && x.label.endsWith('chunk draw arguments')
-  );
   let cursor = 0;
   const spans: { name: string; begin: number; end: number }[] = [];
   e.beginRenderPass = (d) => {
@@ -94,17 +91,6 @@ function captureDraws(
       draw = pass.drawIndirect.bind(pass),
       end = pass.end.bind(pass);
     const copies: [GPUBuffer, number, number][] = [];
-    if (
-      d.label?.startsWith('Primary layer') ||
-      d.label?.startsWith('Additional geometry batch layer')
-    ) {
-      const a = args.find((r) =>
-        r.label.startsWith(
-          d.label!.startsWith('Primary') ? 'Forward' : 'Additional'
-        )
-      )!;
-      copies.push([a, 0, a.size]);
-    }
     pass.drawIndirect = (a, i) => {
       copies.push([a, i, 16]);
       draw(a, i);
@@ -116,7 +102,6 @@ function captureDraws(
         e.copyBufferToBuffer(a, i, read, cursor, len);
         cursor += len;
       }
-      // The Forward argument buffer includes the four auxiliary planes.
       if (cursor > begin)
         spans.push({ name: d.label ?? 'unlabelled', begin, end: cursor });
     };
@@ -405,7 +390,8 @@ export async function compareBins(
                   local,
                   mode.startsWith('A'),
                   !!policy,
-                  marking === 'hybrid'
+                  marking === 'hybrid',
+                  depthTuning(variant)
                 )
               ).reduce((a, v) => a + v, 0) +
               Object.values(marks.storage).reduce((a, b) => a + b, 0) +
@@ -454,14 +440,14 @@ export async function compareBins(
                   scene,
                   inverse,
                   () => true,
-                  adaptive?.attach
+                  adaptive?.attach ?? sequentialReference
                 ),
                 createAdditionalViewMaps(
                   gpu,
                   state,
                   scene,
                   inverse,
-                  adaptive?.attach
+                  adaptive?.attach ?? sequentialReference
                 ),
               ];
             });

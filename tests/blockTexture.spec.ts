@@ -36,7 +36,35 @@ it('uses native material bytes without image decoding and disposes cancelled upl
     expect(result.textures[0].format).toBe('bc7-rgba-unorm');
     expect(result.textures[0].depthOrArrayLayers).toBe(1);
     expect(result.addresses).toEqual([0]);
+    expect(result.rasterTextures).toEqual([]);
     result.textures.forEach((t) => t.destroy());
+    const shared = await uploadTextures(
+      gpu,
+      [image, image],
+      undefined,
+      undefined,
+      [
+        {
+          name: 'mask',
+          color: [1, 1, 1],
+          emission: [0, 0, 0],
+          alphaCutoff: 0,
+          baseColorTexture: { index: 1 },
+        },
+        {
+          name: 'opaque',
+          color: [1, 1, 1],
+          emission: [0, 0, 0],
+          baseColorTexture: { index: 0 },
+          normalTexture: { index: 1 },
+        },
+      ]
+    );
+    expect(shared.addresses).toEqual([65536, 0]);
+    expect(shared.rasterTextures).toHaveLength(1);
+    expect(shared.rasterTextures[0]).toBe(shared.textures[0]);
+    expect(shared.textures.map((t) => t.depthOrArrayLayers)).toEqual([1, 1]);
+    shared.textures.forEach((t) => t.destroy());
     const before = gpu.resources.size,
       cancel = new AbortController();
     cancel.abort();

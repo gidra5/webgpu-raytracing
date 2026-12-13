@@ -1,9 +1,5 @@
+export { depthFinish } from '../../src/shaders/fragmentStack';
 import { tileBindings, classifyTiles } from './adaptive-tiles';
-import { viewBasisWGSL } from '../../src/cacheViews';
-import { RASTER_CHUNK_TRIANGLES } from '../../src/rasterChunks';
-import { peelLimitWGSL } from '../../src/shaders/geometryMaps';
-import structs from '../../src/shaders/structs';
-
 // Geometry benchmark only. Both policies discover depths first and recover
 // primitive IDs with one final draw, optionally filtered by marks.
 export type DepthPolicy = 'compact' | 'anchored';
@@ -107,78 +103,5 @@ fn classify(id:vec3u){
 }
 @compute @workgroup_size(8,8)fn ${metrics ? 'measureBins' : 'refine'}(@builtin(workgroup_id)group:vec3u,@builtin(local_invocation_id)lane:vec3u){
  ${fast ? classifyTiles : 'classify(group*8u+lane);'}
-}`;
-}
-
-export function depthFinish(common: string, packed: boolean) {
-  return /*wgsl*/ `
-${common}
-${structs}
-${viewBasisWGSL}
-struct Projection{bounds:vec4f,map:vec4f,dims:vec4u,origin:vec4u,planes:array<vec4f,7>}
-struct Chunk{lo:vec3f,first:u32,hi:vec3f,count:u32}
-@group(0)@binding(0)var<uniform> params:Params;
-@group(0)@binding(1)var<storage,read> winners:array<u32>;
-@group(0)@binding(2)var<storage,read> depths:array<u32>;
-@group(0)@binding(3)var<storage,read> status:array<Pixel>;
-@group(0)@binding(4)var<storage,read> domains:array<Projection>;
-@group(0)@binding(5)var<storage,read> chunks:array<Chunk>;
-@group(0)@binding(6)var<storage,read> refs:array<vec2u>;
-@group(0)@binding(7)var<storage,read> faces:array<Face>;
-@group(0)@binding(8)var<storage,read> models:array<Model>;
-@group(0)@binding(9)var<uniform> cameraInverse:mat4x4f;
-@group(0)@binding(10)var front:texture_2d<${packed ? 'u32' : 'f32'}>;
-@group(0)@binding(11)var outputMap:texture_storage_2d_array<${packed ? 'rgba32uint' : 'rgba32float'},write>;
-${packed ? '' : '@group(0)@binding(12)var outputIds:texture_storage_2d_array<rg32uint,write>;'}
-// Supply the same projection fields used by the raster separation function.
-struct Config{bounds:vec4f,map:vec4f,dims:vec4u,pad:vec4u,planes:array<vec4u,4>}
-struct PassConfig{plane:u32}
-var<private>config:Config;
-var<private>raster:PassConfig;
-${peelLimitWGSL(packed)}
-@compute @workgroup_size(8,8)fn finish(@builtin(global_invocation_id)id:vec3u){
- if any(id.xy>=params.size){return;}
- let px=id.y*params.size.x+id.x;let base=px;let p=vec2i(id.xy);
- let head=textureLoad(front,p,0);
- let fd=${packed ? 'head.x' : 'bitcast<u32>(max(0.,head.w))'};
- var n=select(status[px].count,0u,${packed ? 'head.z==INVALID' : 'dot(head.xyz,head.xyz)==0.'});
- var pixel=vec2f(0.);
- if n>1u{
-  for(var i=0u;i<arrayLength(&domains);i++){
-   let a=domains[i];let xy=id.xy-a.origin.xy;
-   if a.origin.z!=params.index || any(xy>=a.dims.xy){continue;}
-   pixel=vec2f(xy)+.5;config.bounds=a.bounds;config.map=a.map;config.pad.x=a.dims.z;
-   raster.plane=select(a.dims.w-1u,4u,a.dims.w==0u);
-   if raster.plane<4u{
-    config.planes[raster.plane]=a.dims;
-    // Each auxiliary grid spans one camera axis and the depth axis.
-    // span() reads dims.x for horizontal grids and dims.y for vertical.
-    config.dims=vec4u(a.dims.x,a.dims.x,a.dims.y,K);
-   }
-   break;
-  }
- }
- var limit=fd;
- if n>1u{limit=${packed ? 'head.w' : 'bitcast<u32>(peelLimit(pixel,head.w,head.xyz))'};}
- var i=0u;
- for(var layer=0u;layer<K-1u;layer++){
-  var h=vec4u(0u,INVALID,INVALID,0u);var normal=vec3f(0.);
-  while i<n{
-   let at=depthAt(base,i,params.size);i++;let d=depths[at];if d<=limit{continue;}
-   let token=~winners[at];if token==INVALID{continue;}
-   let refId=refs[token/${RASTER_CHUNK_TRIANGLES}u];
-   let face=chunks[refId.x].first+token%${RASTER_CHUNK_TRIANGLES}u;
-   let m=models[refId.y].inverseWorld;
-   normal=normalize(transpose(mat3x3f(m[0].xyz,m[1].xyz,m[2].xyz))*faces[face].plane.xyz);
-   limit=bitcast<u32>(peelLimit(pixel,bitcast<f32>(d),normal));
-   h=vec4u(d,face,refId.y,select(limit,0u,layer==K-2u));break;
-  }
-  ${
-    packed
-      ? 'textureStore(outputMap,p,layer,h);'
-      : `textureStore(outputMap,p,layer,vec4f(normal,bitcast<f32>(h.x)));
-  textureStore(outputIds,p,layer,vec4u(h.yz,0u,0u));`
-  }
- }
 }`;
 }

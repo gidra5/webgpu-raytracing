@@ -1,12 +1,11 @@
 import type { GPUContext } from './gpu';
 import type { GeometryMapScene } from './geometryMaps';
 import { rasterCullCameraPlanes, type RasterCullPlane } from './rasterCulling';
-import { createRasterDepthBounds, PEEL_DEPTH_TILE } from './rasterDepthBounds';
 import structs from './shaders/structs';
 import { viewBasisWGSL } from './cacheViews';
 import { RASTER_CHUNK_TRIANGLES } from './rasterChunks';
-import { copyPeelStencil } from './peelStencil';
 
+export const RASTER_DEPTH_TILE = 4;
 export type RasterGeometryMode =
   | 'auto'
   | 'legacy'
@@ -27,32 +26,24 @@ export type RasterProjection = RasterCullPlane & {
   accuracy: number;
 };
 
-/** Stable chunk compaction keeps original object/triangle ordering. Each later
- * peel filters only the preceding candidate list. No CPU counts/readbacks. */
+/** Stable GPU chunk compaction preserves original object and triangle order.
+ * Benchmark refinements may also pass a reduced depth range. */
 export function createRasterWork(
   gpu: GPUContext,
   scene: GeometryMapScene,
   inverse: GPUBuffer,
   projections: RasterProjection[],
   layers: number,
-  packed: boolean,
   label: string,
   own: (r: GPUTexture | GPUBuffer) => void
 ) {
-  if (
-    (import.meta.env.DEV && mode === 'legacy') ||
-    !scene.rasterChunks ||
-    !gpu.device.features.has('indirect-first-instance')
-  )
-    return;
+  if (!scene.rasterChunks) throw Error('Missing raster chunks');
   const { device } = gpu,
     chunks = scene.rasterChunks,
     n = chunks.instanceCount,
     p = projections.length;
-  if (!n || !p) return;
-  // On small scenes the hierarchy costs more than the geometry it eliminates.
-  // Chunk culling/batched draws still apply; reserve per-peel filtering for
-  // sufficiently large geometry workloads (4096 chunks ~= 262k triangles).
+
+  // Only benchmarks provide depth hierarchies for further filtering.
   const selectedMode = import.meta.env.DEV ? mode : 'auto';
   const temporal = selectedMode === 'temporal';
   const depthAware =
@@ -66,14 +57,15 @@ export function createRasterWork(
       device.limits.maxComputeWorkgroupsPerDimension
     );
   const bytes = p * n * 4;
-  if (
+  const direct =
+    !n ||
+    !device.features.has('indirect-first-instance') ||
+    (import.meta.env.DEV && mode === 'legacy') ||
     bytes >
-    Math.min(
-      device.limits.maxBufferSize,
-      device.limits.maxStorageBufferBindingSize
-    )
-  )
-    return; // Keep the original draw path on devices with smaller buffer limits.
+      Math.min(
+        device.limits.maxBufferSize,
+        device.limits.maxStorageBufferBindingSize
+      );
   const buffer = (size: number, name: string, extra = 0) => {
     const b = gpu.tagResource(
       device.createBuffer({
@@ -87,11 +79,11 @@ export function createRasterWork(
     return b;
   };
   const lists = [
-    buffer(bytes, 'chunk candidates A'),
-    buffer(bytes, 'chunk candidates B'),
+    buffer(direct ? 16 : bytes, 'chunk candidates A'),
+    buffer(direct ? 16 : bytes, 'chunk candidates B'),
   ];
   // One extra word per group of 128 chunks stores a conservative rejection
-  // across a neighborhood of camera poses. Only the first peel may use it.
+  // across a neighborhood of camera poses.
   const counts = buffer(
     p * groups * 4 * (temporal ? 2 : 1),
     'chunk group counts'
@@ -99,7 +91,7 @@ export function createRasterWork(
   const offsets = buffer(p * groups * 4, 'chunk group offsets');
   const args = buffer(
     p * 16,
-    'chunk draw arguments',
+    direct ? 'unused arguments' : 'chunk draw arguments',
     GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST
   );
   const argsData = new Uint32Array(p * 4);
@@ -108,7 +100,7 @@ export function createRasterWork(
   device.queue.writeBuffer(args, 0, argsData);
   const config = buffer(
     (layers + Number(temporal)) * 256,
-    'chunk peel parameters',
+    'chunk filter parameters',
     GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
   );
   for (let layer = 0; layer < layers + Number(temporal); layer++)
@@ -164,7 +156,7 @@ export function createRasterWork(
     struct Projection{bounds:vec4f,map:vec4f,dims:vec4u,origin:vec4u,planes:array<vec4f,7>}
     struct Draw{vertices:u32,count:u32,first:u32,base:u32}
   `;
-  let pyramids: ReturnType<typeof createRasterDepthBounds>[] = [];
+
   const rangeSources = new Map<number, GPUTexture>();
   const pipelines = new Map<number, ReturnType<typeof gpu.computePipeline>[]>();
   const prefix = gpu.computePipeline({
@@ -185,7 +177,7 @@ export function createRasterWork(
   });
   const levelSampler = (name: string) => /*wgsl*/ `
     fn ${name}Minimum(pixelLo:vec2u,pixelHi:vec2u)->f32{
-      let lo=pixelLo/${PEEL_DEPTH_TILE}u;let hi=pixelHi/${PEEL_DEPTH_TILE}u;
+      let lo=pixelLo/${RASTER_DEPTH_TILE}u;let hi=pixelHi/${RASTER_DEPTH_TILE}u;
       let span=max(hi.x-lo.x+1u,hi.y-lo.y+1u);let level=min(u32(ceil(log2(f32(max(1u,span))))),textureNumLevels(${name})-1u);
       let size=textureDimensions(${name},i32(level));let a=vec2i(min(lo>>vec2u(level),size-1u));let b=vec2i(min(hi>>vec2u(level),size-1u));
       return min(min(textureLoad(${name},a,i32(level)).x,textureLoad(${name},b,i32(level)).x),min(textureLoad(${name},vec2i(a.x,b.y),i32(level)).x,textureLoad(${name},vec2i(b.x,a.y),i32(level)).x));
@@ -215,25 +207,8 @@ export function createRasterWork(
       rangeSources.set(key, ranges);
     }
     if (pipelines.has(key)) return pipelines.get(key)!;
-    if (!ranges && !pyramids.length) {
-      if (depthAware && layers > 1)
-        pyramids = sources.map((s) =>
-          createRasterDepthBounds(gpu, s, packed, layers, own)
-        );
-      else {
-        const texture = gpu.tagResource(
-          device.createTexture({
-            label: label + ' unused depth placeholder',
-            size: [1, 1],
-            format: 'r32float',
-            usage: GPUTextureUsage.TEXTURE_BINDING,
-          }),
-          'acceleration'
-        );
-        own(texture);
-        pyramids = [{ texture, build() {} }];
-      }
-    }
+    const minDepth = !ranges && layer > 0 && sources.length > 0;
+    const pyramid = ranges ?? (minDepth ? sources[0] : undefined);
     const input = lists[layer & 1],
       output = lists[(layer + 1) & 1];
     const filter = gpu.computePipeline({
@@ -249,9 +224,9 @@ export function createRasterWork(
       ${x.bindVarBuffer('read-only-storage', 'draws:array<Draw>', args)}
       ${x.bindVarBuffer('uniform', 'camera:mat4x4f', inverse)}
       ${x.bindVarBuffer('uniform', 'config:vec4u', config, { offset: slot * 256, size: 16 })}
-      ${x.bindTexture('pyramid0', 'unfilterable-float', ranges ?? pyramids[0].texture)}
-      ${x.bindTexture('pyramid1', 'unfilterable-float', ranges ?? (pyramids[1] ?? pyramids[0]).texture)}
-      ${levelSampler('pyramid0')}${levelSampler('pyramid1')}
+      ${pyramid ? x.bindTexture('pyramid0', 'unfilterable-float', pyramid) : ''}
+      ${minDepth ? x.bindTexture('pyramid1', 'unfilterable-float', sources[1] ?? sources[0]) : ''}
+      ${minDepth ? levelSampler('pyramid0') + levelSampler('pyramid1') : ''}
       var<private> outsideGuard:bool;
       fn useful(id:u32,plane:u32)->bool{
         let pair=refs[id];let c=chunks[pair.x];let m=models[pair.y];let projection=projections[plane];
@@ -329,7 +304,7 @@ export function createRasterWork(
         let eps=8e-6*max(1.,max(abs(far),abs(nearest)))+4.*tolerance*(1.+max(abs(far),abs(nearest)))/max(nearZ,1e-8);
         return interval.x<3.40282e38 && (!bounded || (far+eps>=interval.x && nearest-eps<=-interval.y));`
         }`
-            : tightRanges
+            : !minDepth
               ? 'return true;'
               : `var previous=pyramid0Minimum(a,b);if projection.origin.z!=0u{previous=pyramid1Minimum(a,b);}
         if previous>=3.40282e38{return false;}
@@ -379,6 +354,8 @@ export function createRasterWork(
   }
   return {
     chunks,
+    direct,
+    depthAware,
     inverse,
     projections,
     domains,
@@ -391,22 +368,12 @@ export function createRasterWork(
       encoder: GPUCommandEncoder,
       layer: number,
       sources: GPUTexture[],
-      depthTargets?: (GPUTexture | undefined)[],
       reuse = false,
       ranges?: GPUTexture,
       source = 0,
       tightRanges = false
     ) {
-      const copy = copyPeelStencil();
-      if (
-        !ranges &&
-        copy &&
-        layer &&
-        (!depthAware || sources.some((_, i) => !depthTargets?.[i]))
-      )
-        throw Error(
-          'Stencil copy requires depth filtering and a destination for each atlas.'
-        );
+      if (direct) return;
       if (layer && !depthAware && !ranges) return;
       const stages = prepare(
         layer,
@@ -416,10 +383,6 @@ export function createRasterWork(
         source,
         tightRanges
       );
-      if (layer && !ranges)
-        pyramids.forEach((p, i) =>
-          p.build(encoder, layer, copy ? depthTargets?.[i] : undefined)
-        );
       stages.forEach((stage, index) =>
         gpu.computePass(
           encoder,

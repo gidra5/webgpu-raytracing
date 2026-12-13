@@ -413,15 +413,20 @@ not fit more observations.
 
 ### Primary raster geometry and disocclusion
 
-The ordinary pinhole perspective renderer now rasterizes primary depth peels,
-independently of the rescue-plane toggle. The same module owns the primary and
-four auxiliary maps, records their draw lists in render bundles, and reuses the
-maps while camera/geometry/configuration stay unchanged. Primary passes use
-reversed-Z depth testing and store linear view depth, geometric normals, triangle
-IDs and instance IDs. Primary/auxiliary textures keep their own dimensions to
-avoid padding every slice to the largest grid. Alpha cutouts are applied before
-depth is committed; both triangle orientations participate in geometric peeling.
-An empty preceding layer stops subsequent peels.
+The pinhole perspective renderer collects fragments for all depth layers in one
+raster pass per atlas. The primary view uses reversed Z. The four auxiliary
+planes and additional views occupy independent viewport regions. On devices
+with small buffer limits the renderer uses scissored strips with the same
+viewport transform. Camera, geometry or configuration changes trigger a
+rebuild. Stationary frames reuse the maps.
+
+Hardware selects the front surface after clipping and alpha testing. Both
+triangle orientations participate. For multilayer maps each fragment also
+reserves a unique slot for its linear depth and triangle-instance token. A
+compute pass sorts distinct depths, applies the surface separation threshold,
+and reconstructs normals and identities. Optional visibility diagnostics carry
+the fragment's quad model through the same selection. Deeper layers are
+approximate in dense geometry. See [fragment stack limits and measurements](adaptive-depth-binning.md).
 
 The primary maps directly provide ownership, gather and reconstruction anchors.
 The former BVH anchor pass and its persistent 32-byte-per-primary-cell table are

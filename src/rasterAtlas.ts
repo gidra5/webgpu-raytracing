@@ -71,10 +71,3 @@ export function packRasterAtlas(
     throw Error('Geometry raster atlas exceeds the device texture limits.');
   return best;
 }
-
-let batching = true;
-/** Development comparison only. Both modes use identical storage and shaders. */
-export function setRasterBatchingEnabled(value: boolean) {
-  if (import.meta.env.DEV) batching = value;
-}
-export const rasterBatchingEnabled = () => !import.meta.env.DEV || batching;

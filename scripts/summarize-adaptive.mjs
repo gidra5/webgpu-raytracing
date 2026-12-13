@@ -115,6 +115,10 @@ if (process.argv[2] === '--frames') {
     'unresolvedPerRound',
     'fallbackPerRound',
     'spillExhaustedBinsPerRound',
+    'stackOccupiedPixels',
+    'stackLinkedPixels',
+    'stackExtraFragments',
+    'stackTruncatedPixels',
     'frontErrors',
     'indexErrors',
     'orderErrors',
@@ -155,11 +159,12 @@ if (process.argv[2] === '--frames') {
         (s, v) => s + (v.requestedMatches ?? 0),
         0
       );
-      const rounds = r.draws[phase]?.rounds;
+      const stack = /^compact(?:Stack|Wide)1$/.test(r.variant);
+      const rounds = stack ? undefined : r.draws[phase]?.rounds;
       const row = [
         key,
         phase,
-        r.fallback?.length ? 'sequential fallback' : 'ran',
+        r.fallback?.length ? 'renderer fallback' : 'ran',
         '',
         r.bytes / 1048576,
         r.increment / 1048576,
@@ -174,6 +179,9 @@ if (process.argv[2] === '--frames') {
         r.controlDifferences?.[phase],
         ...[0, 1, 2].map((i) => rounds?.map((v) => v[i]).join('|')),
         rounds?.[0]?.length > 3 ? rounds.map((v) => v[3]).join('|') : '',
+        ...[0, 1, 2, 3].map((i) =>
+          stack ? r.draws[phase]?.rounds?.[0]?.[i] : undefined
+        ),
         ...sums,
         sums[3] ? 1 - sums[4] / sums[3] : undefined,
         requested || undefined,

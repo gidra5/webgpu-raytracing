@@ -47,6 +47,50 @@ it('keeps small source textures small and splits arrays at actual layer limits',
     { size: 1, indices: [] },
   ]);
 });
+it('prioritizes large cutouts without exceeding the array binding limit', () => {
+  const images = [16, 16, 2048, 2048, 2048, 2048].map((width) => ({
+    width,
+    height: width,
+    format: 'bc7-rgba-unorm' as const,
+  }));
+  const ids = new Set([1, 4]);
+  const plan = planTextureArrays(
+    images,
+    { ...limits, maxSampledTexturesPerShaderStage: 7 },
+    ids
+  );
+  expect(plan.arrays.map((a) => a.indices)).toEqual([[1, 0], [4], [2, 3, 5]]);
+  expect(plan.arrays.every((a) => a.format === 'bc7-rgba-unorm')).toBe(true);
+  plan.addresses.forEach((address, image) =>
+    expect(plan.arrays[address >>> 16].indices[address & 65535]).toBe(image)
+  );
+});
+it('keeps cutouts together across layer limits and packs shared tails without extra slots', () => {
+  const images = Array.from({ length: 8 }, () => ({ width: 64, height: 64 }));
+  const ids = new Set([0, 2, 4, 6]);
+  const config = {
+    ...limits,
+    maxTextureArrayLayers: 3,
+    maxSampledTexturesPerShaderStage: 7,
+  };
+  const plan = planTextureArrays(images, config, ids);
+  expect(plan.arrays.map((a) => a.indices)).toEqual([
+    [0, 2, 4],
+    [6, 1, 3],
+    [5, 7],
+  ]);
+  const split = planTextureArrays(
+    images,
+    { ...config, maxSampledTexturesPerShaderStage: 8 },
+    ids
+  );
+  expect(split.arrays.map((a) => a.indices)).toEqual([
+    [0, 2, 4],
+    [6],
+    [1, 3, 5],
+    [7],
+  ]);
+});
 it('counts array layers, 3D mip depth, packed formats and multisampling correctly', () => {
   const texture = {
     width: 8,
