@@ -93,6 +93,9 @@ export async function createGPU(context: GPUCanvasContext) {
     };
 
     const requiredFeatures: GPUFeatureName[] = [];
+    if (adapter.features.has('subgroups')) requiredFeatures.push('subgroups');
+    if (import.meta.env.DEV && adapter.features.has('depth32float-stencil8'))
+      requiredFeatures.push('depth32float-stencil8');
     const canTimestamp = adapter.features.has('timestamp-query');
 
     if (canTimestamp) {

@@ -19,7 +19,8 @@ export function createGpuPassProfiler(device) {
   const originalRender = device.createRenderPipeline;
   const originalEncoder = device.createCommandEncoder;
   let recording = false,
-    records = [];
+    records = [],
+    spanGpuMs = 0;
   device.createComputePipeline = function (descriptor) {
     const pipeline = originalCompute.call(this, descriptor);
     names.set(pipeline, descriptor.compute.entryPoint ?? 'main');
@@ -81,8 +82,12 @@ export function createGpuPassProfiler(device) {
     return encoder;
   };
   return {
+    get spanGpuMs() {
+      return spanGpuMs;
+    },
     begin() {
       records = [];
+      spanGpuMs = 0;
       recording = true;
     },
     async end() {
@@ -116,6 +121,7 @@ export function createGpuPassProfiler(device) {
       try {
         const times = new BigUint64Array(readback.getMappedRange()),
           stages = {};
+        spanGpuMs = Number(times[records.at(-1).index + 1] - times[0]) / 1e6;
         for (const record of records) {
           const begin = times[record.index],
             end = times[record.index + 1];

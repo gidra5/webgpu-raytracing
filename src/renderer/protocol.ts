@@ -1,6 +1,7 @@
 import type { AppState, RendererSettings } from '../store';
 import type { RenderViewport } from '../renderSurface';
 import type { SceneCamera } from '../scene/gltf';
+import type { VisibilityQuery } from '../visibility/types';
 export type SceneSummary = {
   id: string;
   name: string;
@@ -52,7 +53,13 @@ export type RendererCommand =
         | 'dispose';
     }
   | { method: 'captureLinear'; layer: number }
-  | { method: 'debugBlock'; milliseconds: number };
+  | { method: 'debugBlock'; milliseconds: number }
+  | {
+      method: 'queryVisibility';
+      queries: VisibilityQuery[];
+      reference: boolean;
+    }
+  | { method: 'visibilitySnapshot' };
 export type WorkerRequest =
   | { id: number; command: RendererCommand }
   | { cancel: number };

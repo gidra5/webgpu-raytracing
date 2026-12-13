@@ -36,14 +36,14 @@ it('resolves fixed views with scaled deep cache layers', () => {
       kind: 0,
       width: 40,
       height: 24,
-      layers: 2,
+      layers: 3,
     });
     expect(r.planes[9]).toMatchObject({
       view: 2,
       kind: 0,
       width: 12,
       height: 12,
-      layers: 2,
+      layers: 3,
     });
     expect(
       sparseGridLevels(r.planes[0]).map(({ width, height }) => [width, height])
@@ -53,6 +53,10 @@ it('resolves fixed views with scaled deep cache layers', () => {
       [45, 18],
     ]);
     expect(r.planes[1].first).toBe(sparseGridCells(r.planes[0]));
+    state.setSettings({ gBuffer: { layers: 8 } });
+    expect(
+      rescueViewLayout(state.store, 80, 48).planes.every((p) => p.layers === 8)
+    ).toBe(true);
     state.setSettings({ rayBudget: { enabled: false } });
     expect(rescueViewLayout(state.store, 80, 48).planes[0].layerScale).toBe(1);
   } finally {

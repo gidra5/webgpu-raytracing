@@ -221,7 +221,10 @@ function App() {
         return;
       }
       void refreshAvailable();
-      await selectScene(selectedScene());
+      // Manual benchmarks can load their target directly without first compiling
+      // the reference room's rendering pipelines.
+      if (!manual || !params.has('deferScene'))
+        await selectScene(selectedScene());
       if (import.meta.env.DEV && params.has('capture')) {
         (window as any).rendererTest = {
           state: appState,

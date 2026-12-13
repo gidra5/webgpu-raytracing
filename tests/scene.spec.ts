@@ -9,6 +9,7 @@ import { mat4, vec3 } from 'gl-matrix';
 import { sceneFromDocument, loadGLTF } from '../src/scene/gltf';
 import {
   instanceBounds,
+  instanceTransform,
   buildInstanceBVH,
   refitInstances,
 } from '../src/scene/acceleration';
@@ -70,6 +71,43 @@ function document() {
   return { doc, buffer, primitive, a, b };
 }
 describe('scene conversion and acceleration', () => {
+  it('hides collapsed instances and restores the shared mesh range on the next pose', () => {
+    const { doc, buffer, a, b } = document();
+    const times = doc
+      .createAccessor()
+      .setBuffer(buffer)
+      .setType('SCALAR')
+      .setArray(new Float32Array([0, 1]));
+    const scales = doc
+      .createAccessor()
+      .setBuffer(buffer)
+      .setType('VEC3')
+      .setArray(new Float32Array([0, 0, 0, 1, 1, 1]));
+    const sampler = doc
+      .createAnimationSampler()
+      .setInput(times)
+      .setOutput(scales);
+    const channel = doc
+      .createAnimationChannel()
+      .setTargetNode(a)
+      .setTargetPath('scale')
+      .setSampler(sampler);
+    doc.createAnimation().addSampler(sampler).addChannel(channel);
+    b.setTranslation([1, 2, 3]);
+    const scene = sceneFromDocument(doc);
+    const [moving, fixed] = scene.models;
+    const range = { offset: 17, count: 1 };
+    expect(scene.evaluate!(0, 0, false)).toBe('transforms');
+    expect(instanceTransform(moving, range).faces.count).toBe(0);
+    expect(instanceTransform(fixed, range).faces.count).toBe(1);
+    expect(scene.evaluate!(0, 1, false)).toBe('transforms');
+    expect(instanceTransform(moving, range).faces).toEqual({
+      offset: 17,
+      count: 1,
+    });
+    moving.matrix = mat4.fromScaling(mat4.create(), [0, 1, 1]);
+    expect(() => instanceTransform(moving, range)).toThrow('singular');
+  });
   it('refits a skewed instance tree after leaves cross its original spatial partitions', () => {
     const mesh = sceneFromDocument(document().doc).models[0];
     const models = Array.from({ length: 512 }, (_, i) => ({
@@ -265,6 +303,28 @@ it('rejects a damaged prepared PNG before it reaches browser decoding', () => {
   const damaged = bytes.slice();
   damaged[45] ^= 1;
   expect(() => validatePNG(damaged, 'fixture')).toThrow('PNG checksum failed');
+  const options = { dropInvalidICC: true };
+  expect(() => validatePNG(damaged, 'fixture', options)).toThrow(
+    'PNG checksum failed'
+  );
+  const withBadProfile = Uint8Array.from([
+    ...bytes.subarray(0, 33),
+    0,
+    0,
+    0,
+    1,
+    ...new TextEncoder().encode('iCCP'),
+    42,
+    0,
+    0,
+    0,
+    0,
+    ...bytes.subarray(33),
+  ]);
+  expect(() => validatePNG(withBadProfile, 'fixture')).toThrow(
+    'PNG checksum failed'
+  );
+  expect(validatePNG(withBadProfile, 'fixture', options)).toEqual(bytes);
 });
 
 it('loads a separate binary acceleration cache and rejects damaged downloads', async () => {

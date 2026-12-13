@@ -25,6 +25,21 @@ https://chatgpt.com/c/6b084168-4800-83ed-96c7-c89ea9972300
 * Geometry
 * World map
 * Textures
+
+# Tracing
+fundamentally there are 2 types of queries we do for lighitng:
+1. find closest hit for a directionally samples ray
+2. find any hit to decide visibility between two points
+Then we might also integrate or differentiate these queries
+
+And there are two ways to structuring the computation of these queries
+1. Image based, where we basically do ssrt
+2. Scene based, where we do classic rt with bvh AS
+
+The first is nice to have because its easy to maintain. We can fully rerender g buffers each frame at sub ms speed. And then cost of tracing is bounded by resolution, not scene complexity. The issue is that standard rasterization samples at fixed points and can represent geometry only at those samples points. Which means we need to rasterize conservatively and estimate bounds on the specific pixel spans. Moreover, representing the scene completely is also quite challenging, and often is even more approximate than raster by itself.
+
+On the other hand, bvh over actual scene allows for an exact intersection of the ray and the primitive, but even well optimized hierarchy can be slow for big scenes
+
 https://blog.selfshadow.com/2018/05/13/multi-faceted-part-1/
 
 multi gpu rendering

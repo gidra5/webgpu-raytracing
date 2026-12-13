@@ -4,6 +4,7 @@ import { vec3, quat } from 'gl-matrix';
 import { appState, type AppState, type RendererSettings } from '../store';
 import type { CapturedLinearFrame, CapturedFrame } from '../render';
 import type { CacheSnapshot } from '../multiview/inspection';
+import type { VisibilityQuery, VisibilityResult } from '../visibility/types';
 import type {
   RendererCommand,
   WorkerMessage,
@@ -339,6 +340,11 @@ export async function createWorkerRenderer(
         }
       },
       inspectGI: () => request({ method: 'inspectGI' }).promise,
+      queryVisibility: (queries: VisibilityQuery[], reference = false) =>
+        request({ method: 'queryVisibility', queries, reference })
+          .promise as Promise<VisibilityResult[]>,
+      visibilitySnapshot: () =>
+        request({ method: 'visibilitySnapshot' }).promise,
       inspectTransport: () => request({ method: 'inspectTransport' }).promise,
       cacheSnapshot: () =>
         request({ method: 'cacheSnapshot' }).promise as Promise<

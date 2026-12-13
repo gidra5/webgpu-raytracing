@@ -18,6 +18,7 @@ export default (
   fn traceObject(worldRay:Ray,objectIdx:u32,interval:Interval,anyHit:bool,mode:u32)->BVHIntersectionResult {
     if !validRay(worldRay){return miss(interval.max);}
     let model=models[objectIdx];
+    if model.faces.count==0u{return miss(interval.max);}
     let ray=Ray((model.inverseWorld*vec4f(worldRay.pos,1)).xyz,(model.inverseWorld*vec4f(worldRay.dir,0)).xyz);
     let boxRay=prepareBoxRay(ray);
     let root=intersectBox(boxRay,bvh[model.bvh.offset],interval);

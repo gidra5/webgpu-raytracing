@@ -946,6 +946,33 @@ export function createSecondaryCache(
         pressureArguments: { buffer: r.input, offset: r.transientWord * 4 },
       };
     },
+    visibilityGrids() {
+      const r = resources();
+      if (!r) return [];
+      return [r.primaryLayout, r.sparseLayout].flatMap((layout, bank) =>
+        layout.planes.flatMap((plane, index) =>
+          plane.levels.map((level, layer) => ({
+            plane: bank ? index + 1 : index,
+            layer,
+            width: level.width,
+            height: level.height,
+            first: level.first + (bank ? r.primaryLayout.cells : 0),
+          }))
+        )
+      );
+    },
+    visibilityPlanes() {
+      const r = resources();
+      return [
+        { view: 0, kind: 0 },
+        ...(r?.nativeLayout
+          ? r.nativeLayout.planes.map((p) => ({ view: p.view, kind: p.kind }))
+          : Array.from(
+              { length: r?.sparseLayout.planes.length ?? 0 },
+              (_, i) => ({ view: 0, kind: i + 1 })
+            )),
+      ];
+    },
     rayPrepareIndex(encoder: GPUCommandEncoder, dispatch: Dispatch) {
       const r = resources(),
         gi = giResources();

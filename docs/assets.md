@@ -19,11 +19,35 @@ npm run assets:prepare -- all
 | `reference`                              | Existing project scene, including Blender Suzanne                                                                                         | Bundled OBJ/MTL; named reference preset           |
 | `bistro-exterior`, `bistro-interior`     | Amazon Lumberyard Bistro, distributed by [NVIDIA ORCA](https://developer.nvidia.com/orca/amazon-lumberyard-bistro)                        | Bistro v5.2 FBX and DDS                           |
 | `emerald-day`, `emerald-dusk`            | NVIDIA Emerald Square, distributed by [ORCA](https://developer.nvidia.com/orca/nvidia-emerald-square)                                     | Emerald Square v4.1 FBX and DDS                   |
+| `san-miguel`                             | Guillermo M. Leal Llaguno, [McGuire Computer Graphics Archive](https://casual-effects.com/data/)                                          | San Miguel 2.1 real-time OBJ, courtyard camera    |
 | `sponza`                                 | Crytek Sponza, glTF distribution from [Khronos Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Sponza) | Pinned glTF, courtyard camera                     |
 | `bunny`, `dragon`, `buddha`, `armadillo` | [Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/)                                                          | Reconstructed PLY meshes, explicit Y-up import    |
+| `taubench-fps`, `taubench-vr`            | [TauBench v1.1](https://webpages.tuni.fi/vga/publications/TauBench.html), Tampere University                                              | Eternal Valley GLBs with animated cameras         |
 | `animated-cube`, `fox`, `morph-cube`     | [Khronos Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) and the authors credited in each asset's LICENSE/README       | Rigid motion, skeletal animation, morph animation |
 
 The [McGuire archive](https://casual-effects.com/data/) and the user's [test-model discussion](https://www.reddit.com/r/GraphicsProgramming/comments/13pc2wv/classic_traditional_rendering_test_models/) are useful discovery references. Downloads use the exact sources in `assets/sources.lock.json`, not mutable search results. Each source retains its own license; this project's MIT license does not relicense the downloaded assets. Prepared directories contain provenance and upstream credit files where supplied. Stanford scans provide geometry without texture maps and use a neutral material. The bundled Qwantani afternoon environment is [Poly Haven CC0](https://polyhaven.com/a/qwantani_afternoon_puresky), photographed by Greg Zaal and processed by Jarod Guest; prepared copies carry `environment.attribution.json`.
+
+### San Miguel
+
+Run `npm run assets:prepare -- san-miguel` to download and prepare the courtyard. Source geometry uses the archive's real-time model (`san-miguel-low-poly.obj`, 5,600,390 triangles). For a smaller scene, run `npm run assets:prepare -- san-miguel --profile preview` and select Reduced preview in the Scene tab. Both profiles use directional sunlight and the cutout masks embedded in the plant textures.
+
+The archive's `license.txt` permits research and educational use with attribution. Credit Guillermo M. Leal Llaguno for the model and Morgan McGuire, Guedis Cardenas, Michael Mara, and Nicholas Hull for the 2017 improvements. Preparation copies the license into each profile directory.
+
+### TauBench animation stress test
+
+Both scenes share the [2 GB TauBench v1.1 archive](https://doi.org/10.5281/zenodo.7906987). Preparation reads the GLBs directly and keeps mesh instances, skeletal animation, rigid motion, lights, and the camera on the original timeline. **Eternal Valley FPS** runs for 6 seconds. **Eternal Valley VR** adds rapid headset motion and runs for about 6.17 seconds.
+
+```sh
+npm run assets:prepare -- taubench-fps taubench-vr
+npm run assets:prepare -- taubench-fps taubench-vr --profile preview
+npm run assets:verify -- taubench-fps taubench-vr --animate
+```
+
+In the Scene tab, select a variant, expand Animation, and press **Play**. Leave **Follow scene camera** enabled for the benchmark path. Resume rendering if paused. Source geometry includes about 19 million instanced triangles per scene. Reduced preview removes the static clover and pebble instances and limits textures to 512 pixels, keeping the animated objects. Use source geometry for comparable workload measurements.
+
+The `--animate` check samples the first clip at 60 Hz of scene time, regardless of rendering speed. It verifies camera motion and writes a final PNG and per-frame wall times to `.cache/captures/animation-<profile>*`. The median excludes the first two frames. Set `CAPTURE_FRAMES=12` for a short check evenly spaced over the clip, or `CAPTURE_PROFILE=preview` to measure the preview.
+
+TauBench is by Joel Alanko, Markku Mäkitalo, Erfan Momeni Yazdi, Julius Ikkala, and Pekka Jääskeläinen ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)). Prepared copies include `LICENCE.txt` and `README.txt`. Preparation removes two corrupt embedded PNG color profiles, normalizes residual near-zero scale components in FPS hide keys, and labels the clip and camera. The included [Kloofendal 48d Partly Cloudy sky](https://polyhaven.com/a/kloofendal_48d_partly_cloudy) is by Greg Zaal, Poly Haven (CC0).
 
 ## Reproducibility
 

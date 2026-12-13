@@ -110,10 +110,10 @@ export function cacheViewProjection(
   }
   fn cachePackedCellInfo(info:vec4u)->vec4u{let c=cachePlaneConfig(info.x,false);let kind=cacheKind(info.x);var xy=cacheRasterPixel(info);if kind>0u{xy.y+=c.dims.y+(kind-1u)*c.dims.z;}return cachePackedView(cachePlaneKinds[info.x].x,vec2i(xy),info.w);}
   fn cachePackedCell(cell:u32)->vec4u{return cachePackedCellInfo(cacheInfo(cell));}
-  fn cacheIdentityInfo(info:vec4u)->vec2u{if info.x==0u{return textureLoad(primaryIdentityMaps,vec2i(cacheRasterPixel(info)),i32(info.w),0).xy;}${primaryAux ? `if cachePlaneKinds[info.x].x==0u{return textureLoad(layerIdentityMaps,vec2i(cacheRasterPixel(info)),i32((cacheKind(info.x)-1u)*${layers}u+info.w),0).xy;}` : ''}return cachePackedCellInfo(info).yz;}
+  fn cacheIdentityInfo(info:vec4u)->vec2u{if info.x==0u{return textureLoad(primaryIdentityMaps,vec2i(cacheRasterPixel(info)),i32(info.w),0).xy;}${primaryAux ? `if cachePlaneKinds[info.x].x==0u{return forwardAuxIdentity(cacheKind(info.x)-1u,vec2i(cacheRasterPixel(info)),info.w);}` : ''}return cachePackedCellInfo(info).yz;}
   fn cacheIdentity(cell:u32)->vec2u{return cacheIdentityInfo(cacheInfo(cell));}
   fn cacheGeometryInfo(info:vec4u)->vec4f{
-    if info.x==0u{return textureLoad(primaryGeometryMaps,vec2i(cacheRasterPixel(info)),i32(info.w),0);}${primaryAux ? `if cachePlaneKinds[info.x].x==0u{return textureLoad(layerGeometryMaps,vec2i(cacheRasterPixel(info)),i32((cacheKind(info.x)-1u)*${layers}u+info.w),0);}` : ''}
+    if info.x==0u{return textureLoad(primaryGeometryMaps,vec2i(cacheRasterPixel(info)),i32(info.w),0);}${primaryAux ? `if cachePlaneKinds[info.x].x==0u{return forwardAuxGeometry(cacheKind(info.x)-1u,vec2i(cacheRasterPixel(info)),info.w);}` : ''}
     let packed=cachePackedCellInfo(info);if packed.z==MISS_OBJECT{return vec4f(0);}
     return vec4f(worldNormalForGeometry(Geometry(vec3f(0),1.,packed.y,packed.z)),bitcast<f32>(packed.x));
   }

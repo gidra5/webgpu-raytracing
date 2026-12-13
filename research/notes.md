@@ -126,3 +126,9 @@ sample virtualization - to cache as much samples as we can, maybe we could virtu
 differential rendering and gradient domain rt. We can use image space gradients to reconstruct target image with much higher quality, although that may require screened Poisson solver for L2 or L1 loss? In L2 case this doesnt even introduce bias, although L1 does, while being better looking 
 
 blue noise seems to work better now, but there is still some scanline like sampling at the begining, although not as pronounced. It kind of first samples bottom pixels and them moves on to top ones
+
+profiling
+
+visibility cache and stuff
+
+I remember DIRT also uses this kind of approach, but without secondary planes. If i remember correctly, they have a reference impl for it somewhere, maybe we can compare it with ours to see how it performs?

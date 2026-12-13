@@ -20,7 +20,10 @@ export type RescueViewLayout = {
   height: number;
   depth: number;
 };
-/** Secondary views use fixed base resolutions and two geometry peels. All
+export const secondaryViewLayers = (s: RendererSettings) =>
+  Math.max(2, s.gBuffer.layers);
+
+/** Secondary views use fixed base resolutions and at least two geometry peels. All
  * cache planes share the configured resolution reduction for deeper layers. */
 export function rescueViewLayout(
   s: RendererSettings,
@@ -70,7 +73,7 @@ export function rescueViewLayout(
   for (let view = 1; view < 6; view++)
     if (s.reprojection.secondaryViews) {
       const v = cache.views[view],
-        layers = 2;
+        layers = secondaryViewLayers(s);
       for (
         let kind = 0;
         kind < (s.reprojection.secondaryPlanes ? 5 : 1);

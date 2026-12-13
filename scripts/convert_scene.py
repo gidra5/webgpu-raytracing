@@ -23,6 +23,16 @@ else:
     raise RuntimeError(f'Unsupported conversion input: {source}')
 
 images = {p.stem.lower(): p for p in source.parent.rglob('*.png')}
+if scene_id == 'san-miguel':
+    # Changing the color space reloads the original pixels, so do it before resizing.
+    for material in bpy.data.materials:
+        if not material.use_nodes:
+            continue
+        for node in material.node_tree.nodes:
+            if node.type == 'NORMAL_MAP':
+                for link in node.inputs['Color'].links:
+                    link.from_node.image.colorspace_settings.name = 'Non-Color'
+
 for image in list(bpy.data.images):
     stem = Path(image.filepath.replace('\\', '/')).stem.lower()
     if stem in images:
@@ -42,6 +52,13 @@ for material in bpy.data.materials:
         continue
     shader.inputs['Roughness'].default_value = .65
     material.use_backface_culling = False
+    if scene_id == 'san-miguel':
+        # The OBJ has no map_d entries. Plant cutouts are embedded in map_Kd.
+        for link in shader.inputs['Base Color'].links:
+            base = link.from_node
+            if base.type == 'TEX_IMAGE' and base.image and base.image.depth in (32, 64):
+                links.new(base.outputs['Alpha'], shader.inputs['Alpha'])
+                material['renderer_alpha_mask'] = True
     if not orca:
         continue
     # ORCA uses BaseColor, DirectX Normal, and packed AO/Roughness/Metalness maps.

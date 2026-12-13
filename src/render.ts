@@ -1,4 +1,8 @@
 import { createPointPool, type PointPool } from './pointPool';
+import { createVisibilityDiagnostics } from './visibility/diagnostics';
+import { visibilityGeometryWGSL } from './visibility/geometry';
+import { rasterVisibilitySupported } from './visibility/rasterMaps';
+import type { VisibilityQuery, VisibilityResult } from './visibility/types';
 import {
   canReuseRotationVisibility,
   type RotationVisibilityFrame,
@@ -1518,6 +1522,83 @@ function createFramePipeline(
     shader: computeShader,
     entryPoint: 'main',
   });
+  const visibilityGeometry = (
+    x: Parameters<typeof computeShader>[0],
+    raster = false
+  ) =>
+    computeShader(x, false, true, true) +
+    visibilityGeometryWGSL(!!secondaryCache.rayLayout()?.native, raster);
+  const hierarchyVisibility = createVisibilityDiagnostics(
+    gpu,
+    visibilityGeometry
+  );
+  const localVisibility = createVisibilityDiagnostics(
+    gpu,
+    (x) => visibilityGeometry(x, true),
+    'local',
+    {
+      sources: () => [
+        ...geometryMaps.visibilitySources(),
+        ...additionalViewMaps.visibilitySources(),
+      ],
+      planes: () => secondaryCache.visibilityPlanes(),
+      supported: () =>
+        rasterVisibilitySupported(gpu) &&
+        geometryMaps.visibilitySources().length > 0,
+    }
+  );
+  const visibility = new Proxy(hierarchyVisibility, {
+    get(_target, key: keyof typeof hierarchyVisibility) {
+      if (key === 'clear')
+        return () => {
+          hierarchyVisibility.clear();
+          localVisibility.clear();
+        };
+      if (key === 'dispose')
+        return () => {
+          hierarchyVisibility.dispose();
+          localVisibility.dispose();
+        };
+      return (
+        store.debugVisibilityLocal ? localVisibility : hierarchyVisibility
+      )[key];
+    },
+  });
+  const visibilityKey = () =>
+    JSON.stringify([
+      runtime.historyRevision,
+      Array.from(viewInvMatrix()),
+      secondaryCache.visibilityGrids(),
+      store.reprojection.pointAccuracy,
+      store.debugVisibilityLocal,
+    ]);
+  const updateVisibility = async () => {
+    if (!store.debugVisibility) return;
+    const grids = geometryMaps.active() ? secondaryCache.visibilityGrids() : [];
+    const key = visibilityKey();
+    const report = await visibility.update(grids, key);
+    if (key !== visibilityKey()) {
+      visibility.clear();
+      setRuntime('visibility', {
+        ...visibility.report(),
+        reason: 'Geometry changed during rebuild; waiting for the next frame.',
+      });
+    } else setRuntime('visibility', report);
+  };
+  createEffect(() => {
+    (store.debugVisibilityLocal
+      ? hierarchyVisibility
+      : localVisibility
+    ).clear();
+    if (!store.debugVisibility) {
+      visibility.clear();
+      setRuntime('visibility', visibility.report());
+    }
+  });
+  onCleanup(() => {
+    visibility.dispose();
+    setRuntime('visibility', visibility.report());
+  });
   let rayJobs: ReturnType<typeof createRayJobs> | undefined;
   let rayPriorities: ReturnType<typeof createRayPriorities> | undefined;
   let rayJobsKey = '',
@@ -1802,6 +1883,8 @@ function createFramePipeline(
     const bindingKey = JSON.stringify([
       {
         ...store,
+        debugVisibility: undefined,
+        debugVisibilityLocal: undefined,
         rayBudget: undefined,
         pixelRenderProbability: undefined,
         gi: { ...store.gi, samplesPerBounce: undefined },
@@ -1811,6 +1894,8 @@ function createFramePipeline(
         geometryBuffer(),
         prevGeometryBuffer(),
         ...secondaryCache.rayBindingResources(),
+        ...geometryMaps.bindingResources(),
+        ...additionalViewMaps.bindingResources(),
       ].map((b) => {
         if (!b) return 0;
         let id = rayBufferIds.get(b);
@@ -2001,6 +2086,8 @@ function createFramePipeline(
     const scheduled = raySchedulerActive(store);
     const pipelineSettings = {
       ...store,
+      debugVisibility: undefined,
+      debugVisibilityLocal: undefined,
       reconstructionOptions: {
         ...store.reconstructionOptions,
         // Presentation sampling is read from the existing frame uniform.
@@ -2026,6 +2113,8 @@ function createFramePipeline(
         geometryBuffer(),
         prevGeometryBuffer(),
         ...secondaryCache.rayBindingResources(),
+        ...geometryMaps.bindingResources(),
+        ...additionalViewMaps.bindingResources(),
         ...(store.reconstructionOptions.uvGradientFill
           ? [postprocessInput().texture]
           : []),
@@ -2595,6 +2684,7 @@ function createFramePipeline(
     );
   });
   let lastHistory: GeometryData | undefined;
+  let lastVisibilityFrameKey = '';
   let bloomInvalid = true;
   async function renderFrame(
     now: number,
@@ -2718,6 +2808,7 @@ function createFramePipeline(
     // Transport uses forward lists; rescue stores only assigned cell samples.
     // Assigned ordinary/rescue records gather from the previous cache arrays.
     const layout = historyLayout();
+    const diagnosticFrameKey = store.debugVisibility ? visibilityKey() : '';
     const primaryGeometryChanged = geometryMaps.encode(encoder);
     const otherGeometryChanged = additionalViewMaps.encode(encoder);
     const geometryChanged =
@@ -3218,6 +3309,13 @@ function createFramePipeline(
       sparsePrimary()?.encodeStatus(encoder, submittedIndex);
       secondaryCache.encodeStatus(encoder);
     }
+    if (store.debugVisibility && visibility.current(visibilityKey()))
+      visibility.overlay(
+        encoder,
+        presentation,
+        store.depthLayer,
+        state.viewProjectionMatrix()
+      );
     const bytesPerRow = Math.ceil((canvas.width * 4) / 256) * 256;
     const readback = capture
       ? device.createBuffer({
@@ -3361,6 +3459,8 @@ function createFramePipeline(
     setPrevView(view);
     previousVisibilityFrame = visibilityFrame;
     lastHistory = submittedHistory;
+    lastVisibilityFrameKey = diagnosticFrameKey;
+    if (store.debugVisibility) await updateVisibility();
     bloomInvalid = false;
     sampling.clock.advance(scheduled ? 1 : store.gi.samplesPerBounce);
     if (readback) {
@@ -3397,6 +3497,31 @@ function createFramePipeline(
     },
     readPointPool: (offset = 0, size?: number) =>
       pointPool()?.readBytes(offset, size),
+    queryVisibility: async (
+      queries: readonly VisibilityQuery[],
+      reference = false
+    ) => {
+      if (!store.debugVisibility || !lastHistory)
+        throw Error('Enable visibility diagnostics and render a frame first.');
+      if (lastVisibilityFrameKey !== visibilityKey())
+        throw Error(
+          'Render a frame after changing geometry or the camera before querying visibility.'
+        );
+      await updateVisibility();
+      const result = await visibility.query(queries, reference);
+      setRuntime('visibility', visibility.report());
+      return result;
+    },
+    visibilitySnapshot: async () => {
+      if (!store.debugVisibility || !lastHistory)
+        throw Error('Enable visibility diagnostics and render a frame first.');
+      if (lastVisibilityFrameKey !== visibilityKey())
+        throw Error(
+          'Render a frame after changing geometry or the camera before inspecting visibility.'
+        );
+      await updateVisibility();
+      return visibility.snapshot();
+    },
     inspectCache: async (view = 0, plane = 0, layer = 0, x = 0, y = 0) => {
       const s = await secondaryCache.snapshot();
       if (!s) return { capacity: 0, reprojectionCapacity: 0, samples: [] };
@@ -3854,6 +3979,13 @@ export async function createRenderer(
   let active:
     | {
         readonly debugPointPool: PointPool | undefined;
+        queryVisibility: (
+          queries: readonly VisibilityQuery[],
+          reference?: boolean
+        ) => Promise<VisibilityResult[]>;
+        visibilitySnapshot: ReturnType<
+          typeof createVisibilityDiagnostics
+        >['snapshot'];
         renderFrame: (
           now: number,
           capture?: boolean,
@@ -4146,6 +4278,16 @@ export async function createRenderer(
       schedule(async () => active?.inspectSecondaryMetrics() ?? null),
     inspectSecondaryFailures: () =>
       schedule(async () => active?.inspectSecondaryFailures() ?? null),
+    queryVisibility: (queries: readonly VisibilityQuery[], reference = false) =>
+      schedule(async () => {
+        if (!active) throw Error('Load a scene before querying visibility.');
+        return active.queryVisibility(queries, reference);
+      }),
+    visibilitySnapshot: () =>
+      schedule(async () => {
+        if (!active) throw Error('Load a scene before inspecting visibility.');
+        return active.visibilitySnapshot();
+      }),
     inspectSamples: (x: number, y: number, layer = 0) =>
       schedule(async () => {
         if (!active) throw new Error('Load a scene before inspecting samples.');

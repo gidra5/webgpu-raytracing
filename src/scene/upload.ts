@@ -4,11 +4,16 @@ import type { SurfaceLookup, SurfaceTriangle } from '../multiview/surfaces';
 import type { Model, Material, PunctualLight } from './geometry';
 import { makeStructuredView } from 'webgpu-utils';
 import { defs } from '../shaders/structs';
-import { buildInstanceBVH, refitInstances } from './acceleration';
+import {
+  buildInstanceBVH,
+  instanceTransform,
+  refitInstances,
+} from './acceleration';
 import { hierarchyDepth } from '../bv';
 import type { MemoryCategory } from '../gpuMemory';
 import { recordLayout } from '../memoryLayout';
 import { preflightBuffers } from './preflight';
+import { createRasterChunks } from '../rasterChunks';
 
 /** Each upload owns its layout. Shared meshes are stored once, instances carry transforms. */
 export function createSceneUploader(gpu: GPUContext, check = () => {}) {
@@ -220,17 +225,9 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
       tlas.forEach((node, i) => pack(node, tlasOffset + i));
       instances.forEach((instance, i) => {
         const layout = layouts.get(instance.source ?? instance)!;
-        const world = instance.matrix ?? mat4.create();
-        const inverseWorld = mat4.invert(mat4.create(), world);
-        if (!inverseWorld)
-          throw new Error(
-            `Instance ${instance.name} has a singular transform.`
-          );
         instanceViews[i].set({
-          faces: layout.faces,
+          ...instanceTransform(instance, layout.faces),
           bvh: layout.bvh,
-          world,
-          inverseWorld,
         });
       });
     }
@@ -403,7 +400,17 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
       surfaceCache.set(key, triangle);
       return triangle;
     };
+    const rasterChunks = createRasterChunks(
+      gpu,
+      facesBuffer,
+      instances.map((instance, object) => ({
+        object,
+        first: layouts.get(instance.source ?? instance)!.faces.offset,
+        triangles: (instance.source ?? instance).faces.length,
+      }))
+    );
     return {
+      rasterChunks,
       surfaceTriangle,
       rasterDraws: instances.map((instance, object) => ({
         object,
@@ -437,6 +444,7 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
           }
           gpu.writeBuffer(facesBuffer, 0, faceData);
           gpu.writeBuffer(normalsBuffer, 0, normalData);
+          rasterChunks.update();
         }
         refitInstances(tlas, instances);
         packBounds();

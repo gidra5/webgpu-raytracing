@@ -9,6 +9,7 @@ import {
 /** Fixtures declare their baseline independently of interactive app defaults. */
 export const testSettings = {
   ...structuredClone(defaultSettings),
+  directionalSamples: false,
   meshLightSampling: MeshLightSampling.Area,
   resolutionScale: 1,
   reprojection: {

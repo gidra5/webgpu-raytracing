@@ -33,7 +33,9 @@ export async function download(url, path, expected) {
   const temporary = path + '.partial';
   console.log('Downloading', url);
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'webgpu-raytracing/1.0 (asset preparation)' },
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${url}`);
     await pipeline(
       Readable.fromWeb(response.body),

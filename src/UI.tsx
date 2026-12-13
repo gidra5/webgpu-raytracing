@@ -1838,6 +1838,20 @@ export default function UI(props: { actions: UIActions }) {
                 )}
                 {check('Show instance BVH', 'debugBVH')}
                 {check('Detailed cache statistics', 'debugCacheStatistics')}
+                {check('Visibility boundaries (diagnostic)', 'debugVisibility')}
+                <Show when={store.debugVisibility}>
+                  {check('Direct local cell models', 'debugVisibilityLocal')}
+                  <p class="hint">
+                    Cyan: one boundary. Orange: complex or uncertain. Query
+                    segments are yellow; endpoint gradients are green and
+                    magenta.
+                  </p>
+                  <p class="hint">
+                    {appState.runtime.visibility.available
+                      ? `${appState.runtime.visibility.boundaryCells < 0 ? 'Counts available via snapshot' : `${appState.runtime.visibility.boundaryCells.toLocaleString()} boundary cells · ${appState.runtime.visibility.complexCells.toLocaleString()} uncertain`} · ${(appState.runtime.visibility.bytes / 1048576).toFixed(1)} MiB · ${store.debugVisibilityLocal ? 'built in G-buffer raster' : `build ${appState.runtime.visibility.buildMs.toFixed(1)} ms`}`
+                      : appState.runtime.visibility.reason}
+                  </p>
+                </Show>
                 {check('Retained samples only', 'reprojection.debug')}
               </>,
               false,
@@ -1846,6 +1860,8 @@ export default function UI(props: { actions: UIActions }) {
                 'depthLayer',
                 'debugBVH',
                 'debugCacheStatistics',
+                'debugVisibility',
+                'debugVisibilityLocal',
                 'reprojection.debug',
               ]
             )}

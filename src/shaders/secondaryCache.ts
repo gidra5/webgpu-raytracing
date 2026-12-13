@@ -591,11 +591,11 @@ export default (
   fn cacheGeometry(cell:u32)->vec4f{
     let info=cacheInfo(cell);let pixel=cacheRasterPixel(info);
     if info.x==0u{return textureLoad(primaryGeometryMaps,vec2i(pixel),i32(info.w),0);}
-    return textureLoad(layerGeometryMaps,vec2i(pixel),i32((info.x-1u)*${L}u+info.w),0);
+    return forwardAuxGeometry(info.x-1u,vec2i(pixel),info.w);
   }
   fn cacheIdentity(cell:u32)->vec2u {
     let info=cacheInfo(cell);let pixel=cacheRasterPixel(info);if info.x==0u{return textureLoad(primaryIdentityMaps,vec2i(pixel),i32(info.w),0).xy;}
-    return textureLoad(layerIdentityMaps,vec2i(pixel),i32((info.x-1u)*${L}u+info.w),0).xy;
+    return forwardAuxIdentity(info.x-1u,vec2i(pixel),info.w);
   }
   fn cacheEquation(cell:u32)->vec4f{
     let info=cacheInfo(cell);let g=cacheGeometry(cell);

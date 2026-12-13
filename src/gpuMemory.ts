@@ -1,6 +1,7 @@
 export const memoryCategories = {
   geometry: 'Mesh geometry and instances',
   acceleration: 'Acceleration structures',
+  adaptive: 'Adaptive depth binning',
   materials: 'Material and light data',
   materialTextures: 'Material textures',
   environment: 'Environment maps',

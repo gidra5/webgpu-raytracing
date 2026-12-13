@@ -2,6 +2,9 @@ import { mat4, vec3 } from 'gl-matrix';
 import { expect, it } from 'vitest';
 import { createRenderer } from '../src/render';
 import { setRasterCullingEnabled } from '../src/rasterCulling';
+import { setRasterBatchingEnabled } from '../src/rasterAtlas';
+import { setPeelStencilEnabled } from '../src/peelStencil';
+import { setRasterGeometryMode } from '../src/rasterWork';
 import { SampleRetention } from '../src/store';
 import { createTestState } from './support/appState';
 import { cube, wall } from './support/secondaryScene';
@@ -11,10 +14,7 @@ const geometryLabels = [
   'Layer geometry triangle and instance IDs',
   'Auxiliary geometry normals and depth',
   'Auxiliary geometry triangle and instance IDs',
-  ...Array.from(
-    { length: 5 },
-    (_, i) => `View ${i + 1} raster depth and identities`
-  ),
+  'Additional views raster atlas',
 ];
 
 type GeometrySnapshot = {
@@ -170,6 +170,9 @@ async function captureGeometry(culling: boolean) {
   try {
     // The switch affects bundle creation, so each mode gets a fresh renderer.
     setRasterCullingEnabled(culling);
+    setRasterGeometryMode(culling ? 'depth' : 'legacy');
+    setRasterBatchingEnabled(culling);
+    setPeelStencilEnabled(culling);
     renderer = await createRenderer(canvas, state);
     const gpu = renderer.debugGPU!;
     const errors: string[] = [];
@@ -183,13 +186,13 @@ async function captureGeometry(culling: boolean) {
 
     const argumentLabels = [...gpu.resources]
       .map((resource) => resource.label)
-      .filter((label) => label.endsWith(' culled draw arguments'))
+      .filter((label) => label.endsWith('draw arguments'))
       .sort();
     expect(argumentLabels).toEqual(
       culling && gpu.device.features.has('indirect-first-instance')
         ? [
-            'Additional geometry culled draw arguments',
-            'Forward geometry culled draw arguments',
+            'Additional geometry chunk draw arguments',
+            'Forward geometry chunk draw arguments',
           ]
         : []
     );
@@ -207,6 +210,9 @@ async function captureGeometry(culling: boolean) {
     return snapshots;
   } finally {
     setRasterCullingEnabled(true);
+    setRasterGeometryMode('auto');
+    setRasterBatchingEnabled(true);
+    setPeelStencilEnabled(false);
     try {
       await renderer?.dispose();
     } finally {
@@ -216,7 +222,7 @@ async function captureGeometry(culling: boolean) {
   }
 }
 
-it('preserves every geometry-map bit through culling, signed auxiliary peels, and alpha discard', async () => {
+it('preserves every geometry-map bit through stencil masking, batching, culling, signed auxiliary peels, and alpha discard', async () => {
   const baseline = await captureGeometry(false);
   const culled = await captureGeometry(true);
   expect(culled.map((image) => image.label)).toEqual(geometryLabels);

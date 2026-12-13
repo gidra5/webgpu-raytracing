@@ -15,6 +15,20 @@
       "localName": "EmeraldSquare.zip",
       "sha256": "a63d08531c8a3245b722a2407b57385b191064090487ef3fee3c4e796b41e2f6"
     },
+    "san-miguel": {
+      "kind": "archive",
+      "url": "https://casual-effects.com/g3d/data10/research/model/San_Miguel/San_Miguel.zip",
+      "filename": "San_Miguel.zip",
+      "sha256": "85874077735808150e679b3c71d70a37a270cb8833f4911325aa1099da3f7d4a"
+    },
+    "taubench": {
+      "kind": "archive",
+      "url": "https://zenodo.org/api/records/7906987/files/TauBench_v1.1.zip/content",
+      "filename": "TauBench_v1.1.zip",
+      "sha256": "0310cc9073d6e56041ff156c068c8544d245f8a3fd347a29a80e749ace4807bb",
+      "credit": "TauBench v1.1, Tampere University. Joel Alanko, Markku Mäkitalo, Erfan Momeni Yazdi, Julius Ikkala and Pekka Jääskeläinen. CC BY-NC-SA 4.0. https://doi.org/10.5281/zenodo.7906987",
+      "environmentCredit": "Kloofendal 48d Partly Cloudy by Greg Zaal, Poly Haven (CC0). https://polyhaven.com/a/kloofendal_48d_partly_cloudy"
+    },
     "animated-cube": {
       "kind": "gltf",
       "revision": "e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea",

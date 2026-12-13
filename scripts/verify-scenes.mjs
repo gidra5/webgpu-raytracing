@@ -3,10 +3,23 @@ import { createServer } from 'vite';
 import { chromium } from 'playwright';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 const catalog = JSON.parse(await readFile('assets/catalog.json', 'utf8'));
-const scenes =
-  process.argv.length > 2
-    ? catalog.filter((s) => process.argv.slice(2).includes(s.id))
-    : catalog;
+const animate = process.argv.includes('--animate');
+const ids = process.argv.slice(2).filter((arg) => arg !== '--animate');
+const scenes = ids.length ? catalog.filter((s) => ids.includes(s.id)) : catalog;
+if (ids.some((id) => !catalog.some((s) => s.id === id)))
+  throw Error('Unknown scene ID');
+if (animate && !ids.length)
+  throw Error('Specify animated scene IDs with --animate.');
+const frames =
+  process.env.CAPTURE_FRAMES === undefined
+    ? undefined
+    : Number(process.env.CAPTURE_FRAMES);
+if (
+  animate &&
+  frames !== undefined &&
+  (!Number.isInteger(frames) || frames < 3)
+)
+  throw Error('Animation verification needs at least three frames.');
 await mkdir('.cache/captures', { recursive: true });
 const server = await createServer({
   server: { host: '127.0.0.1', port: 3100, strictPort: true, hmr: false },
@@ -18,9 +31,9 @@ const browser = await chromium.launch({
   args: ['--enable-unsafe-webgpu'],
 });
 const results = [];
-const prefix = process.env.CAPTURE_PREFIX ?? 'catalog';
-const frames = Number(process.env.CAPTURE_FRAMES ?? 32);
 const profile = process.env.CAPTURE_PROFILE ?? 'full';
+const prefix =
+  process.env.CAPTURE_PREFIX ?? (animate ? 'animation-' + profile : 'catalog');
 try {
   const page = await browser.newPage({
     viewport: {
@@ -30,28 +43,75 @@ try {
   });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto('http://127.0.0.1:3100/webgpu-raytracing/?capture&manual=1');
+  await page.goto(
+    'http://127.0.0.1:3100/webgpu-raytracing/?capture&manual=1&deferScene'
+  );
   await page.waitForFunction(() => window.rendererTest, undefined, {
     timeout: 60000,
   });
   for (const scene of scenes) {
     console.log('Checking', scene.id);
     const result = await page.evaluate(
-      async ({ id, frames, profile }) => {
+      async ({ id, frames, profile, animate }) => {
         const t = window.rendererTest;
         await t.load(id, profile);
+        if (t.state.runtime.error || t.state.runtime.sceneId !== id)
+          throw Error(t.state.runtime.error || 'Scene selection failed');
         t.state.setSettings({ randomSeed: 20250802 });
+        const clip = t.state.runtime.clips[0];
+        if (animate && !clip?.duration)
+          throw Error('Missing animation for ' + id);
+        frames ??= animate ? Math.max(3, Math.round(clip.duration * 60)) : 32;
+        if (animate)
+          t.state.setRuntime('animation', {
+            clip: 0,
+            playing: false,
+            loop: false,
+            followCamera: !!clip.camera,
+          });
+        let firstCamera,
+          cameraMoved = false;
         const times = [];
         for (let i = 0; i < frames; i++) {
+          // Sample the whole clip, independent of the host frame rate. Exclude
+          // the loop endpoint so a 6 s clip takes 360 distinct steps at 60 Hz.
+          if (animate)
+            t.state.setRuntime(
+              'animation',
+              'time',
+              (i * clip.duration) / frames
+            );
           const time = performance.now();
           t.state.setTime(time);
           await t.renderer.renderFrame(time);
           times.push(performance.now() - time);
+          if (animate && clip.camera) {
+            const pose = [
+              ...t.state.runtime.position,
+              ...t.state.runtime.orientation,
+            ];
+            if (!pose.every(Number.isFinite))
+              throw Error('Invalid camera pose');
+            firstCamera ??= pose;
+            cameraMoved ||= pose.some(
+              (v, k) => Math.abs(v - firstCamera[k]) > 1e-6
+            );
+          }
         }
+        if (animate && clip.camera && !cameraMoved)
+          throw Error('Animated camera stayed still');
         return {
           id,
           frames,
           profile,
+          animation: animate
+            ? {
+                name: clip.name,
+                duration: clip.duration,
+                stepSeconds: clip.duration / frames,
+                cameraMoved,
+              }
+            : undefined,
           triangles: t.scene().models.reduce((n, m) => n + m.faces.length, 0),
           textureResolution: t.state.runtime.textureResolution,
           gpu: t.renderer.debugGPU.info,
@@ -63,7 +123,7 @@ try {
           error: t.state.runtime.error,
         };
       },
-      { id: scene.id, frames, profile }
+      { id: scene.id, frames, profile, animate }
     );
     await page.addStyleTag({ content: '.settings-panel{visibility:hidden}' });
     const bytes = await page.screenshot({

@@ -2,6 +2,7 @@ import { mat4, quat, vec2, vec3 } from 'gl-matrix';
 import { batch, createRoot, createMemo, type Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import type { GPUMemoryReport } from './gpuMemory';
+import { emptyVisibilityDiagnostics } from './visibility/types';
 import { OPTICAL_PATH_WORDS } from './shaders/opticalPath';
 import {
   defaultMultiviewSettings,
@@ -372,7 +373,7 @@ export enum BloomEstimator {
   AperturePair,
 }
 export const defaultSettings = {
-  startPaused: false,
+  startPaused: true,
   motionBlur: {
     enabled: false,
     sampleTrue: true,
@@ -407,7 +408,7 @@ export const defaultSettings = {
     visibilityWarmup: 4,
   },
   shadingModel: ShadingModel.Diffuse,
-  directionalSamples: false,
+  directionalSamples: true,
   meshLightSampling: MeshLightSampling.Area,
   randomSeed: 0,
   exposure: 1,
@@ -435,7 +436,7 @@ export const defaultSettings = {
     debug: false,
   },
   gBuffer: {
-    layers: 7,
+    layers: 2,
     samples: 1,
     neighborSamples: 1,
     graceSamples: 1,
@@ -479,6 +480,8 @@ export const defaultSettings = {
   bvh: { maxDepth: 32, leafSoftMaxSize: 4 },
   debugBVH: false,
   debugCacheStatistics: false,
+  debugVisibility: false,
+  debugVisibilityLocal: true,
   blitView: BlitView.Image,
   camera: {
     fov: Math.PI / 2,
@@ -858,6 +861,10 @@ export function normalizeSettings(
     throw Error('Invalid secondary rescue plane setting');
   if (typeof next.debugCacheStatistics !== 'boolean')
     throw Error('Cache statistics must be enabled or disabled.');
+  if (typeof next.debugVisibility !== 'boolean')
+    throw Error('Visibility diagnostics must be enabled or disabled.');
+  if (typeof next.debugVisibilityLocal !== 'boolean')
+    throw Error('Invalid local visibility mode.');
   if (typeof next.camera.apertureTexture !== 'string')
     throw new Error('Invalid aperture texture');
   for (const key of Object.keys(defaultSettings.motionBlur))
@@ -1005,6 +1012,8 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
       'depthLayer',
       'debugBVH',
       'debugCacheStatistics',
+      'debugVisibility',
+      'debugVisibilityLocal',
       'pixelRenderProbability',
       'reprojection.debug',
       'reprojection.visibilityCheck',
@@ -1038,6 +1047,7 @@ export function createAppState() {
       sampling: { ...initialSamplingStatus },
       rays: { active: false, allowance: 0 },
       multiview: emptyMultiviewMetrics(),
+      visibility: emptyVisibilityDiagnostics(),
       position: vec3.fromValues(0, 0, 0),
       orientation: quat.create(),
       view: vec2.fromValues(1, 1),

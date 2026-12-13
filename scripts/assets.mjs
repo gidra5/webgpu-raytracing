@@ -240,6 +240,9 @@ for (const scene of scenes) {
     if (scene.source === 'bistro' || scene.source === 'emerald')
       await convertDDS(extracted);
     input = join(extracted, scene.entry);
+  }
+  const needsBlender = source.kind === 'archive' && !/\.glb$/i.test(input);
+  if (needsBlender) {
     const converted = join(
       cache,
       'converted',
@@ -275,12 +278,17 @@ for (const scene of scenes) {
     input = converted;
   }
   run(process.execPath, [
+    ...process.execArgv.filter((arg) =>
+      arg.startsWith('--max-old-space-size=')
+    ),
     '--import',
     'tsx',
     join(project, 'scripts/prepare-scene.ts'),
     input,
     join(output, 'scene.glb'),
     scene.name,
+    profile,
+    scene.source,
   ]);
   for (const file of source.kind === 'gltf'
     ? source.files.filter((f) => /license|readme/i.test(f.path))
@@ -294,7 +302,9 @@ for (const scene of scenes) {
       for (const entry of await readdir(directory, { withFileTypes: true })) {
         const path = join(directory, entry.name);
         if (entry.isDirectory()) await copyCredits(path);
-        else if (/^(?:license|readme|copyright|attribution)/i.test(entry.name))
+        else if (
+          /^(?:licen[cs]e|readme|copyright|attribution)/i.test(entry.name)
+        )
           await copyFile(path, join(output, entry.name));
       }
     }
@@ -306,10 +316,12 @@ for (const scene of scenes) {
       {
         scene: scene.id,
         source: source.url ?? source.revision,
+        credit: source.credit,
+        entry: scene.entry,
         sourceChecksum: source.sha256 ?? source.files,
         profile: profile,
         preparedSha256: await sha256(join(output, 'scene.glb')),
-        blender: source.kind === 'archive' ? '4.3.2' : undefined,
+        blender: needsBlender ? '4.3.2' : undefined,
       },
       null,
       2
@@ -323,7 +335,7 @@ for (const scene of scenes) {
             cache,
             'extracted',
             scene.source,
-            scene.entry.split('/')[0],
+            dirname(scene.entry),
             scene.environment
           );
     await copyFile(
@@ -347,7 +359,9 @@ for (const scene of scenes) {
           : {
               environment: scene.environment,
               source: source.url,
-              credit: 'See the included ORCA source credits and license.',
+              credit:
+                source.environmentCredit ??
+                'See the included ORCA source credits and license.',
             },
         null,
         2
@@ -366,14 +380,15 @@ for (const scene of scenes) {
 if (command === 'prepare') {
   await mkdir(join(project, '.cache/prepared/scenes'), { recursive: true });
   const available = [];
-  for (const scene of catalog)
+  for (const scene of catalog) {
+    const directory = join(project, '.cache/prepared/scenes', scene.id);
     if (
       !scene.source ||
-      (await exists(
-        join(project, '.cache/prepared/scenes', scene.id, 'scene.glb')
-      ))
+      (await exists(join(directory, 'scene.glb'))) ||
+      (await exists(join(directory, 'preview/scene.glb')))
     )
       available.push(scene.id);
+  }
   await writeFile(
     join(project, '.cache/prepared/scenes/available.json'),
     JSON.stringify(available)

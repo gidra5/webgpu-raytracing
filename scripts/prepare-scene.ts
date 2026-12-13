@@ -13,7 +13,7 @@ import { writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { validatePNG } from './png-integrity.mjs';
 
-const [input, output, name] = process.argv.slice(2);
+const [input, output, name, profile, source] = process.argv.slice(2);
 if (!input || !output)
   throw new Error('Usage: prepare-scene.ts input.gltf output.glb name');
 const io = new NodeIO().registerExtensions([
@@ -22,9 +22,61 @@ const io = new NodeIO().registerExtensions([
   KHRTextureTransform,
 ]);
 const doc = await io.read(input);
+if (source === 'taubench') {
+  for (const node of doc.getRoot().listNodes())
+    if (node.getCamera()) node.setName('Benchmark camera');
+  for (const clip of doc.getRoot().listAnimations()) {
+    if (clip.getName() === 'AllAnimationsCombined')
+      clip.setName('Eternal Valley');
+    // 27 FPS hide keys have zero X scale but retain tiny Y/Z export residue.
+    // Make these fully collapsed, as in the other hide keys and the VR clip.
+    for (const channel of clip.listChannels()) {
+      if (channel.getTargetPath() !== 'scale') continue;
+      const scales = channel.getSampler()!.getOutput()!;
+      for (let i = 0; i < scales.getCount(); i++) {
+        const [x, y, z] = scales.getElement(i, [0, 0, 0]);
+        if (x === 0 && Math.max(Math.abs(y), Math.abs(z)) < 1e-4)
+          scales.setElement(i, [0, 0, 0]);
+      }
+    }
+  }
+}
 for (const texture of doc.getRoot().listTextures())
   if (texture.getMimeType() === 'image/png')
-    validatePNG(texture.getImage()!, texture.getName());
+    texture.setImage(
+      validatePNG(texture.getImage()!, texture.getName(), {
+        dropInvalidICC: source === 'taubench',
+      })
+    );
+if (source === 'taubench' && profile === 'preview') {
+  // Only the static ground cover is instanced at the scene root. Keep the
+  // complete animation hierarchy, including camera parents, skins and lights.
+  const root = doc.getRoot();
+  const animated = new Set(
+    root
+      .listAnimations()
+      .flatMap((clip) =>
+        clip.listChannels().map((channel) => channel.getTargetNode())
+      )
+  );
+  for (const node of root.getDefaultScene()!.listChildren()) {
+    if (
+      !animated.has(node) &&
+      !node.listChildren().length &&
+      /^(Clover_|GEO-pebble)/.test(node.getMesh()?.getName() ?? '')
+    )
+      node.dispose();
+  }
+  const { default: sharp } = await import('sharp');
+  for (const texture of root.listTextures()) {
+    if (Math.max(...texture.getSize()!) <= 512) continue;
+    const image = await sharp(texture.getImage()!)
+      .resize(512, 512, { fit: 'inside' })
+      .png()
+      .toBuffer();
+    texture.setImage(image).setMimeType('image/png');
+  }
+}
 const imageHashes = doc
   .getRoot()
   .listTextures()

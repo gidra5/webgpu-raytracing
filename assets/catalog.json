@@ -37,6 +37,19 @@
     "emissiveMultiplier": 5
   },
   {
+    "id": "san-miguel",
+    "name": "San Miguel",
+    "source": "san-miguel",
+    "entry": "san-miguel-low-poly.obj",
+    "camera": {
+      "name": "Courtyard",
+      "position": [16.5, 1.5, 11],
+      "target": [12, 2.4, 1]
+    },
+    "exposure": 1.6,
+    "sunDirection": [0.25, 1, 0.48]
+  },
+  {
     "id": "sponza",
     "name": "Sponza",
     "source": "sponza",
@@ -79,6 +92,24 @@
     "exposure": 0.5,
     "viewDirection": [-0.5, 0.25, -2.2],
     "sunDirection": [-1, 1, -1]
+  },
+  {
+    "id": "taubench-fps",
+    "name": "TauBench · Eternal Valley FPS",
+    "source": "taubench",
+    "entry": "EternalValleyFPS_1.1.glb",
+    "exposure": 2.5,
+    "environment": "kloofendal_48d_partly_cloudy_8k.hdr",
+    "environmentIntensity": 1
+  },
+  {
+    "id": "taubench-vr",
+    "name": "TauBench · Eternal Valley VR",
+    "source": "taubench",
+    "entry": "EternalValleyVR_1.1.glb",
+    "exposure": 2.5,
+    "environment": "kloofendal_48d_partly_cloudy_8k.hdr",
+    "environmentIntensity": 1
   },
   {
     "id": "animated-cube",

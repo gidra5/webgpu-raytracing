@@ -8,6 +8,34 @@ import {
   type BVHOptions,
 } from '../bv';
 
+/** Animated glTF objects may collapse to a point between appearances. Keep
+ * their instance IDs stable, but exclude them from ray traversal at that pose. */
+export function instanceTransform(
+  model: Model,
+  faces: { offset: number; count: number }
+) {
+  const world = model.matrix ?? mat4.create();
+  const inverseWorld = mat4.invert(mat4.create(), world);
+  if (inverseWorld) return { world, inverseWorld, faces };
+  if (
+    world[0] === 0 &&
+    world[1] === 0 &&
+    world[2] === 0 &&
+    world[4] === 0 &&
+    world[5] === 0 &&
+    world[6] === 0 &&
+    world[8] === 0 &&
+    world[9] === 0 &&
+    world[10] === 0
+  )
+    return {
+      world,
+      inverseWorld: mat4.create(),
+      faces: { offset: faces.offset, count: 0 },
+    };
+  throw new Error(`Instance ${model.name} has a singular transform.`);
+}
+
 export function instanceBounds(model: Model): BoundingVolume {
   const mesh = model.source ?? model;
   const bounds = mesh.bvh[0] ?? facesBV(mesh.faces, mesh.vertices);

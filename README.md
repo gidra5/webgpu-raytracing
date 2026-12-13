@@ -63,6 +63,7 @@ npm run test -- --run
 npm run verify:app
 npm run benchmark:gi
 npm run assets:verify -- reference sponza fox
+npm run assets:verify -- taubench-fps taubench-vr --animate
 npm run capture -- reference
 npm run capture -- reference --motion
 ```

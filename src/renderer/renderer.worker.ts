@@ -118,6 +118,7 @@ function publish(force = false) {
     animation: clone(r.animation),
     sampling: clone(r.sampling),
     rays: clone(r.rays),
+    visibility: clone(r.visibility),
   };
   if (r.clips !== lastClips) {
     patch.clips = clone(r.clips);
@@ -367,6 +368,10 @@ async function execute(
     }
     case 'captureLinear':
       return renderer.captureLinear(command.layer);
+    case 'queryVisibility':
+      return renderer.queryVisibility(command.queries, command.reference);
+    case 'visibilitySnapshot':
+      return renderer.visibilitySnapshot();
     case 'debugBlock': {
       if (!import.meta.env.DEV)
         throw Error('Development diagnostics are unavailable.');

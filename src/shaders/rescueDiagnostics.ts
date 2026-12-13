@@ -52,7 +52,7 @@ export default (s: RendererSettings, r: SecondaryCacheLayout) =>
       if any(xy<vec2i(0))||xy.x>=i32(select(rescueConfig.dims.x,rescueConfig.dims.y,side==1u))||xy.y>=i32(rescueConfig.dims.z){continue;}
       let plane=select(xz,yz,side==1u);
       for(var depth=0u;depth<${s.gBuffer.layers}u;depth++){
-        if rescueMatch(sample,textureLoad(layerIdentityMaps,xy,i32(plane*${s.gBuffer.layers}u+depth),0).xy){
+        if rescueMatch(sample,forwardAuxIdentity(plane,xy,depth)){
           masks[side]|=1u<<depth;
           if select(xzEligible,yzEligible,side==1u){
             let cell=cacheCellFromBase(plane+1u,vec2f(xy)+.5,depth)-CACHE_PRIMARY_CELLS;
