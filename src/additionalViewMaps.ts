@@ -1,3 +1,14 @@
+import {
+  geometryGrid,
+  geometryReaders,
+  readerTables,
+  useScaledGrid,
+} from './geometryGrid';
+import {
+  cacheLayerResolutionScale,
+  rescueViewLayout,
+  secondaryViewLayers,
+} from './cacheViews';
 import { createMemo, onCleanup } from 'solid-js';
 import { geometryEncoder } from './geometryRaster';
 import { createRasterWork, type RasterExperiment } from './rasterWork';
@@ -6,7 +17,6 @@ import type { GPUContext, PipelineBuilder } from './gpu';
 import type { AppState } from './store';
 import { usesSixViewRescue } from './store';
 import type { GeometryMapScene } from './geometryMaps';
-import { rescueViewLayout, secondaryViewLayers } from './cacheViews';
 import {
   rasterVisibilitySupported,
   type VisibilityRasterSource,
@@ -85,10 +95,25 @@ export function createAdditionalViewMaps(
         'Additional geometry',
         (r) => owned.add(r)
       );
+      const scale =
+        scene.scaledStack &&
+        !experiment &&
+        !state.store.debugVisibility &&
+        useScaledGrid(layers, scene.rasterChunks?.instanceCount ?? 0)
+          ? cacheLayerResolutionScale(state.store)
+          : 1;
+      const grid = geometryGrid(
+        atlas.width,
+        atlas.height,
+        layers,
+        work.projections,
+        scale
+      );
+      const sliceCount = grid?.slices ?? layers;
       const texture = tag(
         device.createTexture({
           label: 'Additional views raster atlas',
-          size: [atlas.width, atlas.height, layers],
+          size: [atlas.width, atlas.height, sliceCount],
           format: 'rgba32uint',
           usage:
             GPUTextureUsage.RENDER_ATTACHMENT |
@@ -162,7 +187,7 @@ export function createAdditionalViewMaps(
           work,
           layers,
           own: (r) => owned.add(r),
-          targets: [{ geometry: texture, local, depth }],
+          targets: [{ geometry: texture, local, depth, grid }],
         },
         work.projections.map((_, i) => views[Math.floor(i / kinds)].config),
         experiment,
@@ -226,6 +251,9 @@ export function createAdditionalViewMaps(
       return r
         ? [
             r.texture,
+            ...(readerTables.has(r.texture)
+              ? [readerTables.get(r.texture)!]
+              : []),
             ...(r.local ? [r.local] : []),
             ...(r.work
               ? [
@@ -255,9 +283,10 @@ export function createAdditionalViewMaps(
             )
           : '') +
         `
+        ${geometryReaders(x, r.texture, 'Secondary', !!r.local)}
         fn cacheViewAtlasXY(view:u32,xy:vec2i)->vec2i{switch view{${r.views.map((v) => `case ${v.id}u:{return xy+vec2i(${v.rect.x},${v.rect.y});}`).join('')}default:{return xy;}}}
-        fn vrView(view:u32,xy:vec2u,layer:u32,word:u32)->vec4f{${r.local ? 'return textureLoad(visibilityViewAtlas,cacheViewAtlasXY(view,vec2i(xy)),i32(layer*4u+word),0);' : 'return vec4f(0);'}}
-        fn cachePackedView(view:u32,xy:vec2i,layer:u32)->vec4u{return textureLoad(cacheViewAtlas,cacheViewAtlasXY(view,xy),i32(layer),0);}`
+        fn vrView(view:u32,xy:vec2u,layer:u32,word:u32)->vec4f{${r.local ? 'return readVisibilityViewAtlas(cacheViewAtlasXY(view,vec2i(xy)),layer*4u+word);' : 'return vec4f(0);'}}
+        fn cachePackedView(view:u32,xy:vec2i,layer:u32)->vec4u{return readCacheViewAtlas(cacheViewAtlasXY(view,xy),layer);}`
       );
     },
   };

@@ -44,7 +44,11 @@ it('keeps reference-scene Taylor reconstruction stable during backward motion', 
     errors.push(event.error.message)
   );
   try {
-    await renderer.loadScene(await loadReferenceScene());
+    // This check assumes no material can produce more blue than red or green.
+    // Keep the new room and its geometry, but make its blue cube neutral here.
+    const scene = await loadReferenceScene();
+    scene.materials.find((m) => m.name === 'Blue cube')?.color.fill(0.5);
+    await renderer.loadScene(scene);
     state.setCamera([0, 0, 2]);
     let frame = 0;
     for (; frame < 32; frame++) await renderer.renderFrame(frame);

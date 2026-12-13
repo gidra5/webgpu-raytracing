@@ -1,0 +1,9 @@
+metric,threshold,variant,run,median,p95,MiB,recall,lowestMemory,smallRun,smallMiB,smallMedian
+"allRecall",99.8,"lab+split+wide+short","verify-emerald",24.198144,24.3835904,1864.3709602,99.8116206,"lab+block2","screen1",1661.7730103,28.61056
+"allRecall",99,"lab+split+wide+short","verify-emerald",24.198144,24.3835904,1864.3709602,99.8116206,"lab+block2","screen1",1661.7730103,28.61056
+"allRecall",98,"lab+split+wide+short","verify-emerald",24.198144,24.3835904,1864.3709602,99.8116206,"lab+block2","screen1",1661.7730103,28.61056
+"allRecall",97,"lab+split+wide+short","verify-emerald",24.198144,24.3835904,1864.3709602,99.8116206,"lab+block2","screen1",1661.7730103,28.61056
+"requestedRecall",99.8,"lab+r3+thin+wide+short+pack+scale100","packing-2",34.318336,34.686208,1902.447113,99.8116342,"lab+r2+scale100","packing-2",1761.822113,37.981696
+"requestedRecall",99,"lab+r3+thin+wide+short+pack+scale50+split","verify-emerald",17.501696,17.9622912,1089.6151009,99.6970816,"lab+r3+thin+wide+short+pack+split+sparse+scale50+pool4","verify-repeat-emerald",660.3325691,18.308608
+"requestedRecall",98,"lab+r3+thin+wide+short+pack+scale50+split","verify-emerald",17.501696,17.9622912,1089.6151009,99.6970816,"lab+r3+thin+wide+short+pack+split+sparse+scale50+pool4","verify-repeat-emerald",660.3325691,18.308608
+"requestedRecall",97,"lab+r3+thin+wide+short+pack+scale50+split","verify-emerald",17.501696,17.9622912,1089.6151009,99.6970816,"lab+r3+thin+wide+short+pack+split+sparse+scale50+pool4","verify-repeat-emerald",660.3325691,18.308608

@@ -1,13 +1,5 @@
-import { sparseGridLevels } from '../../src/sparseHistory';
+import { layerRequests } from '../../src/geometryGrid';
 import type { RasterProjection } from '../../src/rasterWork';
-
-// Match cacheRasterPixel's f32 multiply and divide on odd-sized grids.
-function center(i: number, base: number, cells: number) {
-  return Math.min(
-    base - 1,
-    Math.floor(Math.fround(Math.fround((i + 0.5) * base) / cells))
-  );
-}
 
 // Keep all predecessors of each requested cell. This preserves ordering and
 // leaves a contiguous prefix for each atlas pixel, even on non-nested grids.
@@ -19,18 +11,7 @@ export function scaledBinLayout(
   layerScale = 0.75,
   spareBin = false
 ) {
-  const requests = new Uint16Array(width * height);
-  for (const p of planes) {
-    const levels = sparseGridLevels({ ...p, layers, layerScale });
-    for (let l = 1; l < layers; l++) {
-      const grid = levels[l];
-      for (let y = 0; y < grid.height; y++) {
-        const row = (p.y + center(y, p.height, grid.height)) * width + p.x;
-        for (let x = 0; x < grid.width; x++)
-          requests[row + center(x, p.width, grid.width)] |= 1 << l;
-      }
-    }
-  }
+  const requests = layerRequests(width, height, layers, planes, layerScale);
   const address = new Uint32Array(requests.length);
   let bins = 0;
   for (let i = 0; i < requests.length; i++) {

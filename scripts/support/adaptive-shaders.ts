@@ -173,27 +173,7 @@ struct Projection{bounds:vec4f,map:vec4f,dims:vec4u,origin:vec4u,planes:array<ve
 @group(0)@binding(5)var old:texture_2d_array<${packed ? 'u32' : 'f32'}>;
 @group(0)@binding(6)var<uniform> delta:mat4x4f;
 
-fn warp(plane:Projection,uv:vec2f,depth:f32,back:bool)->vec3f{
- let kind=plane.dims.w;let ext=plane.bounds.xy;
- let xy=uv*2.-1.;let sign=select(-1.,1.,kind%2u==1u);
-  var p=vec3f(xy*ext*depth,depth);
-  if kind!=0u{
-   let z=(plane.map.x+plane.bounds.z)*exp(uv.y*plane.map.y)-plane.map.x;
-   p=select(vec3f(sign*depth,xy.x*ext.y,1),vec3f(xy.x*ext.x,sign*depth,1),kind<3u)*z;
-  }
-  let a=cacheFromView(p,plane.dims.z);let v=vec3f(a.xy,-a.z);
-  var q=(delta*vec4f(v,1)).xyz;
-  if back{q=transpose(mat3x3f(delta[0].xyz,delta[1].xyz,delta[2].xyz))*(v-delta[3].xyz);}
-  let t=cacheViewPoint(vec3f(q.xy,-q.z),plane.dims.z);
-  if t.z<plane.bounds.z||t.z>plane.bounds.w{return vec3f(0);}
-  var screen=(t.xy/t.z/ext*.5+.5);var z=t.z;
-  if kind!=0u{
-   screen=vec2f(select(screen.y,screen.x,kind<3u),log((plane.map.x+t.z)/(plane.map.x+plane.bounds.z))/plane.map.y);
-   z=sign*select(t.x,t.y,kind<3u)/t.z;
-  }
-
-  return vec3f(screen,z);
-}
+${warpProjection}
 @compute @workgroup_size(8,8)fn predict(@builtin(global_invocation_id)id:vec3u){
  let plane=domains[params.index];let size=plane.dims.xy;
  if any(id.xy>=size){return;}
@@ -607,3 +587,26 @@ ${visibility ? '@group(0)@binding(10)var outputModels:texture_storage_2d_array<r
   }
   return { common, setup, fragment, gather, resolve, summary };
 }
+
+export const warpProjection = /*wgsl*/ `fn warp(plane:Projection,uv:vec2f,depth:f32,back:bool)->vec3f{
+ let kind=plane.dims.w;let ext=plane.bounds.xy;
+ let xy=uv*2.-1.;let sign=select(-1.,1.,kind%2u==1u);
+  var p=vec3f(xy*ext*depth,depth);
+  if kind!=0u{
+   let z=(plane.map.x+plane.bounds.z)*exp(uv.y*plane.map.y)-plane.map.x;
+   p=select(vec3f(sign*depth,xy.x*ext.y,1),vec3f(xy.x*ext.x,sign*depth,1),kind<3u)*z;
+  }
+  let a=cacheFromView(p,plane.dims.z);let v=vec3f(a.xy,-a.z);
+  var q=(delta*vec4f(v,1)).xyz;
+  if back{q=transpose(mat3x3f(delta[0].xyz,delta[1].xyz,delta[2].xyz))*(v-delta[3].xyz);}
+  let t=cacheViewPoint(vec3f(q.xy,-q.z),plane.dims.z);
+  if t.z<plane.bounds.z||t.z>plane.bounds.w{return vec3f(0);}
+  var screen=(t.xy/t.z/ext*.5+.5);var z=t.z;
+  if kind!=0u{
+   screen=vec2f(select(screen.y,screen.x,kind<3u),log((plane.map.x+t.z)/(plane.map.x+plane.bounds.z))/plane.map.y);
+   z=sign*select(t.x,t.y,kind<3u)/t.z;
+  }
+
+  return vec3f(screen,z);
+}
+`;

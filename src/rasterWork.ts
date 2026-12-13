@@ -422,6 +422,7 @@ export type RasterExperiment = (context: {
   ) => [GPUBindGroup, number];
   targets: {
     geometry: GPUTexture;
+    grid?: import('./geometryGrid').GeometryGrid;
     identities?: GPUTexture;
     local?: GPUTexture;
     depth: GPUTexture;

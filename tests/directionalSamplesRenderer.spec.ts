@@ -109,10 +109,9 @@ it.each([
       }
       expect(real).toBeGreaterThan(0);
       gpu.device.queue.writeBuffer(pool(), 0, data);
-      state.setSettings({
-        rayBudget: { perPixel: 0 },
-        reconstructionOptions: { cacheFill: false },
-      });
+      // Pause new samples without changing the layout of the records we
+      // just edited. Disabling the last derivative consumer resets the pool.
+      state.setSettings({ rayBudget: { perPixel: 0 } });
       await renderer.renderFrame(20);
       const image = (await renderer.captureLinear()).pixels;
       let covered = 0;
@@ -123,7 +122,6 @@ it.each([
           expect(image[at + c]).toBeCloseTo(1 / Math.PI, 4);
       }
       expect(covered).toBeGreaterThan(0);
-      state.setSettings({ reconstructionOptions: { cacheFill: true } });
       state.setRuntime('position', [0.15, 0, 0]);
       state.cameraMoved();
       for (let frame = 21; frame < 25; frame++)

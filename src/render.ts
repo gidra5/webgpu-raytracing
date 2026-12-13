@@ -794,6 +794,9 @@ function createFramePipeline(
   const rasterScene = {
     ...sceneGPU,
     materialTextures: sceneGPU.rasterTextures,
+    scaledStack:
+      sceneGPU.materialTextures.length + 12 <=
+      device.limits.maxSampledTexturesPerShaderStage,
   };
   const geometryMaps = createGeometryMaps(
     gpu,
@@ -4099,7 +4102,8 @@ export async function createRenderer(
       state.setRuntime('loadingTitle', 'Uploading mesh and instance buffers…');
       const geometry = await uploader.loadModelsToBuffers(
         input.models,
-        input.materials
+        input.materials,
+        true // spatial raster order
       );
       check();
       const textureData = await uploadTextures(

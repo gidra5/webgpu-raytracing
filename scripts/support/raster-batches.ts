@@ -102,6 +102,7 @@ export async function benchmarkRasterBatches(
           settings,
           camera,
           scene,
+          source,
           inverse,
           errors,
           profiler,

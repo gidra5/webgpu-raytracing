@@ -1,5 +1,7 @@
 # Adaptive depth binning experiment
 
+For the scaled Stack layout, new measurements and retention comparisons, see [Multilayer geometry experiments](stack-lab/README.md).
+
 The interactive renderer uses the smaller fragment stack across all enabled views and projection planes. Single-layer maps use ordinary hardware rasterization without stack storage. Sequential peeling now lives only in the benchmark tools as an independent reference in `scripts/support/sequential-reference.ts`. The benchmark server can inject it into a full frame for image comparisons.
 
 ## Single-pass fragment stacks on Emerald Square

@@ -13,7 +13,9 @@ import { hierarchyDepth } from '../bv';
 import type { MemoryCategory } from '../gpuMemory';
 import { recordLayout } from '../memoryLayout';
 import { preflightBuffers } from './preflight';
-import { createRasterChunks } from '../rasterChunks';
+import { createRasterChunks, RASTER_CHUNK_TRIANGLES } from '../rasterChunks';
+import { buildRasterOrder, orderLongestAxis } from '../rasterOrder';
+import { denseChunkThreshold } from '../geometryGrid';
 
 /** Each upload owns its layout. Shared meshes are stored once, instances carry transforms. */
 export function createSceneUploader(gpu: GPUContext, check = () => {}) {
@@ -87,7 +89,8 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
   }
   async function loadModelsToBuffers(
     instances: Model[],
-    materials: Material[] = []
+    materials: Material[] = [],
+    spatialRaster = false
   ) {
     if (!instances.length)
       throw new Error('The scene contains no triangle meshes.');
@@ -400,17 +403,46 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
       surfaceCache.set(key, triangle);
       return triangle;
     };
+    // Small meshes and devices without indirect draws keep the original
+    // order. Only the rasterizer uses the permutation. Ray hits and cache
+    // keys continue to use global face indices.
+    const dense =
+      spatialRaster &&
+      gpu.device.features.has('indirect-first-instance') &&
+      gpu.device.limits.maxStorageBuffersPerShaderStage >= 11 &&
+      instances.reduce(
+        (n, m) =>
+          n + Math.ceil((m.source ?? m).faces.length / RASTER_CHUNK_TRIANGLES),
+        0
+      ) >= denseChunkThreshold;
+    const ordered = dense
+      ? buildRasterOrder(instances, materials, true, orderLongestAxis)
+      : undefined;
+    const permutation = ordered
+      ? await buffer(
+          ordered.ids.buffer,
+          'Raster face permutation',
+          0,
+          'acceleration'
+        )
+      : undefined;
     const rasterChunks = createRasterChunks(
       gpu,
       facesBuffer,
-      instances.map((instance, object) => ({
-        object,
-        first: layouts.get(instance.source ?? instance)!.faces.offset,
-        triangles: (instance.source ?? instance).faces.length,
-      }))
+      ordered?.draws ??
+        instances.map((instance, object) => ({
+          object,
+          first: layouts.get(instance.source ?? instance)!.faces.offset,
+          triangles: (instance.source ?? instance).faces.length,
+        })),
+      permutation
     );
     return {
       rasterChunks,
+      rasterOrder:
+        permutation && ordered
+          ? { permutation, ends: ordered.ends }
+          : undefined,
       surfaceTriangle,
       rasterDraws: instances.map((instance, object) => ({
         object,

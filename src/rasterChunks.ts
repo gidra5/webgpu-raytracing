@@ -10,12 +10,13 @@ export type RasterChunks = {
   update(): void;
 };
 
-/** Contiguous triangle chunks preserve the original primitive/tie order. Bounds
- * are computed on the GPU once per geometry update, shared by every projection. */
+/** Each chunk spans consecutive entries in the face array or its raster
+ * permutation. GPU bounds are shared by all projections and refit on updates. */
 export function createRasterChunks(
   gpu: GPUContext,
   faces: GPUBuffer,
-  draws: { object: number; first: number; triangles: number }[]
+  draws: { object: number; first: number; triangles: number }[],
+  faceOrder?: GPUBuffer
 ): RasterChunks {
   const meshes = new Map<number, { first: number; count: number }>();
   let count = 0,
@@ -80,11 +81,12 @@ export function createRasterChunks(
     struct Chunk{lo:vec3f,first:u32,hi:vec3f,count:u32}
     ${x.bindVarBuffer('read-only-storage', 'chunkFaces:array<Face>', faces)}
     ${x.bindVarBuffer('storage', 'chunks:array<Chunk>', chunks)}
+    ${faceOrder ? x.bindVarBuffer('read-only-storage', 'chunkOrder:array<u32>', faceOrder) : ''}
     var<workgroup> lows:array<vec3f,64>;var<workgroup> highs:array<vec3f,64>;
     @compute @workgroup_size(64) fn buildRasterChunkBounds(@builtin(workgroup_id)g:vec3u,@builtin(local_invocation_index)i:u32){
       let index=g.x+g.y*${width}u;if index>=${count}u{return;}
       let c=chunks[index];var lo=vec3f(3.402823e38);var hi=-lo;
-      if i<c.count{let f=chunkFaces[c.first+i];let a=f.p0;let b=a+f.e1;let d=a+f.e2;lo=min(a,min(b,d));hi=max(a,max(b,d));}
+      if i<c.count{let f=chunkFaces[${faceOrder ? 'chunkOrder[c.first+i]' : 'c.first+i'}];let a=f.p0;let b=a+f.e1;let d=a+f.e2;lo=min(a,min(b,d));hi=max(a,max(b,d));}
       lows[i]=lo;highs[i]=hi;workgroupBarrier();
       for(var stride=32u;stride>0u;stride/=2u){if i<stride{lows[i]=min(lows[i],lows[i+stride]);highs[i]=max(highs[i],highs[i+stride]);}workgroupBarrier();}
       if i==0u{chunks[index].lo=lows[0];chunks[index].hi=highs[0];}

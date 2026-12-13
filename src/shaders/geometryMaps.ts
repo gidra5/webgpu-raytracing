@@ -33,6 +33,9 @@ export const geometryMapShader = (
     accepted: string;
     rowOffset?: string;
     chunkToken?: boolean;
+    order?: boolean;
+    orderedBinding?: boolean;
+    materialClass?: number;
     direct?: boolean;
     acceptDepth?: string;
     markedDraw?: 'chunks' | 'triangles';
@@ -96,6 +99,7 @@ export const geometryMapShader = (
           let depth=sign*select(p.x/config.bounds.x,p.y/config.bounds.y,raster.plane<2u);
           return Vertex(vec4f(horizontal,(1.0-2.0*logDepth(z))*z,${packed ? 'z-depth' : 'depth'},z),world,uvs[f.points[k].texture],face,object${extension?.chunkToken ? `,token` : ''}${localModels ? ',bary' : ''});
         }
+        ${extension?.orderedBinding ? `@group(0)@binding(${12 + textureCount})var<storage,read> faceOrder:array<u32>;` : ''}
         ${extension?.declarations ?? ''}
         struct Fragment{${extension?.output ?? (packed ? '@location(0) packed:vec4u' : '@location(0) geometry:vec4f,@location(1) identity:vec2u')}${localModels ? Array.from({ length: 4 }, (_, i) => `,@location(${i + (packed && !extension?.output ? 1 : 2)}) local${i}:vec4f`).join('') : ''}}
         @fragment fn fragment(v:Vertex)->Fragment {
@@ -120,6 +124,24 @@ export const geometryMapShader = (
           return ${extension?.result ?? (packed ? 'Fragment(vec4u(bitcast<u32>(depth),v.face,v.object,limit)' : 'Fragment(vec4f(normal,depth),vec2u(v.face,v.object)')}${localModels ? ',quad.a,quad.b,quad.plane,quad.center' : ''});
         }
       `;
+  if (extension?.order)
+    code = code.replace(
+      'let face=chunk.first+offset;',
+      'let face=faceOrder[chunk.first+offset];'
+    );
+  if (extension?.materialClass === 0 || extension?.materialClass === 1) {
+    code = code
+      .replace('@location(1) uv:vec2f,', '')
+      .replaceAll('uvs[f.points[k].texture],', '')
+      .replace(
+        /if material\.alphaCutoff>=0\.0&&material\.opacity.*?\{discard;\}/,
+        extension.materialClass === 1
+          ? 'if material.opacity<material.alphaCutoff{discard;}'
+          : ''
+      );
+    if (!localModels && extension.materialClass === 0)
+      code = code.replace('let material=materials[face.materialIdx];', '');
+  }
   if (localModels)
     code = code.replaceAll('discard;', 'valid=false;').replace(
       '// VR_COMMIT',
@@ -137,8 +159,8 @@ export const primaryRasterSurfaceWGSL = /*wgsl*/ `
   struct LayerMapConfig{bounds:vec4f,map:vec4f,dims:vec4u,pad:vec4u,planes:array<vec4u,4>}
   struct RasterSurface{position:vec3f,normal:vec3f,face:u32,object:u32}
   fn primaryRasterSurface(pixel:vec2u,depth:u32)->RasterSurface{
-    let g=textureLoad(primaryGeometryMaps,vec2i(pixel),i32(depth),0);
-    let id=textureLoad(primaryIdentityMaps,vec2i(pixel),i32(depth),0);
+    let g=readPrimaryGeometryMaps(vec2i(pixel),depth);
+    let id=readPrimaryIdentityMaps(vec2i(pixel),depth);
     let uv=((vec2f(pixel)+.5)/vec2f(layerMapConfig.dims.xy)*2.-1.)*layerMapConfig.bounds.xy;
     if id.y==0xffffffffu{return RasterSurface(normalize((viewMatrix*vec4f(uv,-1,0)).xyz),vec3f(0),depth,0xffffffffu);}
     let position=(viewMatrix*vec4f(uv*g.w,-g.w,1)).xyz;

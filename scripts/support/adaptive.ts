@@ -1,3 +1,7 @@
+import { geometryGrid } from '../../src/geometryGrid';
+import { compactMaps } from './stack-atlas';
+import { createLabRaster } from './stack-raster';
+import { labOptions } from './stack-lab';
 import { stackLayout } from '../../src/shaders/fragmentStack';
 import { createStackRaster, stackSizes } from '../../src/geometryRaster';
 import { scaledBinLayout } from './adaptive-scale';
@@ -91,7 +95,9 @@ export function adaptiveExperiment(
   policy?: DepthPolicy,
   upper = false,
   marking?: MarkMode,
-  tuning?: ReturnType<typeof depthTuning>
+  tuning?: ReturnType<typeof depthTuning>,
+  lab?: string,
+  maxBufferBytes = Infinity
 ) {
   const strict = mode.endsWith('2'),
     atomic = mode.startsWith('A');
@@ -112,13 +118,27 @@ export function adaptiveExperiment(
   const counters: GPUBuffer[] = [];
   const inspections = new WeakSet<GPUCommandEncoder>();
   const fallback: string[] = [];
-  const stack =
-    tuning === 'Stack' || tuning === 'Wide'
-      ? createStackRaster(
-          tuning,
-          metrics ? { counters, inspections } : undefined
+  const native = lab?.split('+').includes('native');
+  const stack = native
+    ? createStackRaster(
+        'Stack',
+        metrics ? { counters, inspections } : undefined,
+        maxBufferBytes,
+        lab?.includes('+spillonly') ? labOptions(lab, 8).margin : 0
+      )
+    : lab
+      ? createLabRaster(
+          lab,
+          metrics ? { counters, inspections } : undefined,
+          maxBufferBytes
         )
-      : undefined;
+      : tuning === 'Stack' || tuning === 'Wide'
+        ? createStackRaster(
+            tuning,
+            metrics ? { counters, inspections } : undefined,
+            maxBufferBytes
+          )
+        : undefined;
   const attach: RasterExperiment = (ctx) => {
     const { gpu, work, targets, layers: k, own } = ctx,
       { device } = gpu;
@@ -157,13 +177,31 @@ export function adaptiveExperiment(
           g.height,
           k,
           work.projections.filter((p) => p.source === i),
-          0.75,
+          lab ? labOptions(lab, k).scale : 0.75,
           tuning === 'Guard'
         );
       const grid = scaled ? layout() : undefined;
       if (metrics) requested.set(g, () => (grid ?? layout()).requests);
       return grid;
     });
+    if (native) {
+      for (const [i, target] of targets.entries()) {
+        const g = target.geometry;
+        const grid = geometryGrid(
+          g.width,
+          g.height,
+          k,
+          work.projections.filter((p) => p.source === i),
+          labOptions(lab!, k).scale
+        );
+        if (!grid || target.local)
+          throw Error(
+            'Native comparison requires a scaled cache without visibility'
+          );
+        target.grid = grid;
+        compactMaps.set(g, { layers: k, mask: grid.mask });
+      }
+    }
     if (stack) return stack(ctx);
     const needed = targets.map((t, i) => ({
       ...masks[i].storage,

@@ -1,3 +1,10 @@
+import {
+  geometryGrid,
+  geometryReaders,
+  readerTables,
+  useScaledGrid,
+} from './geometryGrid';
+import { cacheLayerResolutionScale } from './cacheViews';
 import { createMemo, onCleanup } from 'solid-js';
 import { geometryEncoder } from './geometryRaster';
 import { createRasterWork, type RasterExperiment } from './rasterWork';
@@ -23,6 +30,8 @@ export type GeometryMapScene = {
   uvsBuffer: GPUBuffer;
   materialsBuffer: GPUBuffer;
   materialTextures: GPUTexture[];
+  scaledStack?: boolean;
+  rasterOrder?: { permutation: GPUBuffer; ends: number[] };
   rasterDraws: { object: number; triangles: number }[];
   rasterChunks?: import('./rasterChunks').RasterChunks;
 };
@@ -121,6 +130,32 @@ export function createGeometryMaps(
             height: 1,
             rects: planeWidths.map(() => ({ x: 0, y: 0, width: 1, height: 1 })),
           };
+
+      const scale =
+        scene.scaledStack &&
+        !experiment &&
+        !state.store.debugVisibility &&
+        useScaledGrid(layers, scene.rasterChunks?.instanceCount ?? 0)
+          ? cacheLayerResolutionScale(state.store)
+          : 1;
+      const primaryGrid = geometryGrid(
+        width,
+        height,
+        layers,
+        [{ x: 0, y: 0, width, height }],
+        scale
+      );
+      const auxGrid = auxiliary
+        ? geometryGrid(
+            auxAtlas.width,
+            auxAtlas.height,
+            layers,
+            auxAtlas.rects,
+            scale
+          )
+        : undefined;
+      const mainCount = primaryGrid?.slices ?? layers;
+      const auxCount = auxGrid?.slices ?? layers;
       const localModels =
         localEnabled() && layers * 4 <= device.limits.maxTextureArrayLayers;
       const localTexture = (w: number, h: number, n: number, label: string) =>
@@ -164,7 +199,7 @@ export function createGeometryMaps(
       const geometry = tag(
         device.createTexture({
           label: 'Layer geometry normals and depth',
-          size: [width, height, layers],
+          size: [width, height, mainCount],
           format: 'rgba32float',
           usage:
             GPUTextureUsage.RENDER_ATTACHMENT |
@@ -176,7 +211,7 @@ export function createGeometryMaps(
       const identities = tag(
         device.createTexture({
           label: 'Layer geometry triangle and instance IDs',
-          size: [width, height, layers],
+          size: [width, height, mainCount],
           format: 'rg32uint',
           usage:
             GPUTextureUsage.RENDER_ATTACHMENT |
@@ -191,7 +226,7 @@ export function createGeometryMaps(
         ? tag(
             device.createTexture({
               label: 'Auxiliary geometry normals and depth',
-              size: [auxAtlas.width, auxAtlas.height, layers],
+              size: [auxAtlas.width, auxAtlas.height, auxCount],
               format: 'rgba32float',
               usage:
                 GPUTextureUsage.RENDER_ATTACHMENT |
@@ -205,7 +240,7 @@ export function createGeometryMaps(
         ? tag(
             device.createTexture({
               label: 'Auxiliary geometry triangle and instance IDs',
-              size: [auxAtlas.width, auxAtlas.height, layers],
+              size: [auxAtlas.width, auxAtlas.height, auxCount],
               format: 'rg32uint',
               usage:
                 GPUTextureUsage.RENDER_ATTACHMENT |
@@ -289,11 +324,18 @@ export function createGeometryMaps(
           layers,
           own: (r) => owned.add(r),
           targets: [
-            { geometry, identities, local: localPrimary, depth: depthTest },
+            {
+              geometry,
+              identities,
+              local: localPrimary,
+              depth: depthTest,
+              grid: primaryGrid,
+            },
             ...(auxGeometry
               ? [
                   {
                     geometry: auxGeometry,
+                    grid: auxGrid,
                     identities: auxIdentities!,
                     local: localAux,
                     depth: auxiliaryDepth!,
@@ -386,6 +428,10 @@ export function createGeometryMaps(
         ? [
             r.geometry,
             r.identities,
+            ...[
+              readerTables.get(r.geometry),
+              r.auxGeometry && readerTables.get(r.auxGeometry),
+            ].filter((t): t is GPUTexture => !!t),
             ...(r.auxGeometry ? [r.auxGeometry, r.auxIdentities!] : []),
             ...(r.localPrimary ? [r.localPrimary] : []),
             ...(r.localAux ? [r.localAux] : []),
@@ -414,12 +460,14 @@ export function createGeometryMaps(
   ${r.auxIdentities ? x.bindTexture('layerIdentityMaps', 'uint', r.auxIdentities, true) : ''}
   ${r.localPrimary ? x.bindTexture('primaryVisibilityMaps', 'unfilterable-float', r.localPrimary, true) : ''}
   ${r.localAux ? x.bindTexture('layerVisibilityMaps', 'unfilterable-float', r.localAux, true) : ''}
+  ${geometryReaders(x, r.geometry, 'Main', !!r.localPrimary)}
+  ${geometryReaders(x, r.auxGeometry, 'Aux', !!r.localAux)}
   fn forwardAuxPixel(kind:u32,xy:vec2i)->vec2i{switch kind{${r.auxAtlas.rects.map((p, i) => `case ${i}u:{return xy+vec2i(${p.x},${p.y});}`).join('')}default:{return xy;}}}
-  fn forwardAuxGeometry(kind:u32,xy:vec2i,layer:u32)->vec4f{${r.auxGeometry ? 'return textureLoad(layerGeometryMaps,forwardAuxPixel(kind,xy),i32(layer),0);' : 'return vec4f(0);'}}
-  fn forwardAuxIdentity(kind:u32,xy:vec2i,layer:u32)->vec2u{${r.auxIdentities ? 'return textureLoad(layerIdentityMaps,forwardAuxPixel(kind,xy),i32(layer),0).xy;' : 'return vec2u(0xffffffffu);'}}
+  fn forwardAuxGeometry(kind:u32,xy:vec2i,layer:u32)->vec4f{${r.auxGeometry ? 'return readLayerGeometryMaps(forwardAuxPixel(kind,xy),layer);' : 'return vec4f(0);'}}
+  fn forwardAuxIdentity(kind:u32,xy:vec2i,layer:u32)->vec2u{${r.auxIdentities ? 'return readLayerIdentityMaps(forwardAuxPixel(kind,xy),layer).xy;' : 'return vec2u(0xffffffffu);'}}
   fn vrForward(kind:u32,xy:vec2u,layer:u32,word:u32)->vec4f{
-    ${r.localPrimary ? 'if kind==0u{return textureLoad(primaryVisibilityMaps,vec2i(xy),i32(layer*4u+word),0);}' : ''}
-    ${r.localAux ? 'return textureLoad(layerVisibilityMaps,forwardAuxPixel(kind-1u,vec2i(xy)),i32(layer*4u+word),0);' : 'return vec4f(0);'}
+    ${r.localPrimary ? 'if kind==0u{return readPrimaryVisibilityMaps(vec2i(xy),layer*4u+word);}' : ''}
+    ${r.localAux ? 'return readLayerVisibilityMaps(forwardAuxPixel(kind-1u,vec2i(xy)),layer*4u+word);' : 'return vec4f(0);'}
   }
   ${x.bindVarBuffer('uniform', 'layerMapConfig:LayerMapConfig', r.parameters)}
   ${primaryRasterSurfaceWGSL}

@@ -1,3 +1,4 @@
+import { streamModels } from './stack-compare';
 import { createRasterDepthBounds } from './reference-bounds';
 // Independent multilayer oracle for benchmark comparisons only.
 import type { RasterExperiment } from '../../src/rasterWork';
@@ -40,6 +41,10 @@ export const sequentialReference: RasterExperiment = (ctx) => {
         ...(identities ? [identities] : []),
         ...(local ? Array<GPUTexture>(4).fill(local) : []),
       ];
+      const checksum =
+        local && local.depthOrArrayLayers === 4 && layers > 1
+          ? streamModels(device, geometry, identities, local, ctx.own)
+          : undefined;
       const module = device.createShaderModule({
         code: geometryMapShader(
           ctx.scene.materialTextures.length,
@@ -66,6 +71,7 @@ export const sequentialReference: RasterExperiment = (ctx) => {
         },
       });
       return Array.from({ length: layers }, (_, l) => {
+        const capture = checksum?.(l);
         const planes = work.projections.flatMap((p, i) =>
           p.source === source
             ? [{ p, i, group: ctx.group(i, l, work.candidates(l)) }]
@@ -77,7 +83,10 @@ export const sequentialReference: RasterExperiment = (ctx) => {
             colorAttachments: colors.map((t, i) => ({
               view: t.createView({
                 dimension: '2d',
-                baseArrayLayer: t === local ? l * 4 + i - (packed ? 1 : 2) : l,
+                baseArrayLayer:
+                  t === local
+                    ? (capture ? 0 : l) * 4 + i - (packed ? 1 : 2)
+                    : l,
                 arrayLayerCount: 1,
               }),
               loadOp: 'clear',
@@ -108,6 +117,7 @@ export const sequentialReference: RasterExperiment = (ctx) => {
             pass.drawIndirect(work.arguments, work.offset(i));
           }
           pass.end();
+          capture?.(e);
         };
       });
     }
