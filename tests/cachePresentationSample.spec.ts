@@ -35,7 +35,6 @@ it('presents the same weighted observations while reading optical models only fo
   const settings = structuredClone(testSettings);
   settings.rayBudget.enabled = true;
   settings.reprojection.secondaryPlanes = true;
-  settings.directionalSamples = true;
   settings.shadingModel = ShadingModel.MetallicRoughness;
   settings.gBuffer.samples = 1;
   settings.gBuffer.neighborSamples = 0;
@@ -53,7 +52,6 @@ it('presents the same weighted observations while reading optical models only fo
     metadataSlots: 3,
     freshSlots: 1,
     primaryFresh: 1,
-    queueSlots: 0,
     recordWords: words,
     cells: 0,
     primarySlots: 1,
@@ -90,7 +88,7 @@ it('presents the same weighted observations while reading optical models only fo
   try {
     const pipeline = await gpu.computePipelineAsync({
       shader: (bindings) => `
-      ${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, false, layout)}
+      ${sampleHistoryTypes(1, 1, false, true, false, layout)}
       ${sparseSampleCodec('auxSparse', words)}
       const CACHE_SOURCE_COUNT=1u;
       const viewMatrix=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,1,1));

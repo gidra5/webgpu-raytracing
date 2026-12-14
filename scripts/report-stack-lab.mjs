@@ -180,7 +180,9 @@ for (const run of (await readdir(root)).sort()) {
             geometry: stage(
               /chunk |Geometry fragment|Geometry stack|Stack reprojection|Geometry resolve/i
             ),
-            classification: stage(/rescueClassifyCoverage/),
+            classification: stage(
+              /rescue(ClassifyCoverage|CompactCoverage|TraceCoverage)/
+            ),
             trace: stage(/jobRun/),
             cull: stage(/chunk /i),
             raster: stage(/Geometry fragment/),

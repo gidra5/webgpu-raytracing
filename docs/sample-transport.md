@@ -1,5 +1,7 @@
 # Transporting samples and their lighting
 
+> Historical experiment. This implementation has been retired. For the current renderer see [Shared GI accumulation](gi-accumulation.md).
+
 Enable **Render → Sample transport (experimental)** after choosing diffuse shading and a pinhole perspective/orthographic camera. Start at half resolution and a small retained capacity. The ordinary path tracer remains the default.
 
 **Render → GI accumulation** separately groups indirect-lighting controls and restart. With movement Off, standalone GI offers progressive cached gathering or independent path references. With movement enabled, this experimental transport route uses the coverage mode and reference bounce limit described below. Movement, guide learning, and verification stay in Sample transport; depth-layer count and N stay in Sample history.

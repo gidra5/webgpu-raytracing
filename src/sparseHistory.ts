@@ -315,25 +315,35 @@ export function gatherSparseSamples(
 }
 
 export function sparseRecordFields(words: number) {
-  const optical = [40, 41, 52, 53, 70, 71, 82, 83].includes(
-    words - OPTICAL_PATH_WORDS
-  );
-  const physical = optical || [40, 41, 52, 53, 70, 71, 82, 83].includes(words);
-  if (physical || [17, 18, 29, 30, 47, 48, 59, 60].includes(words)) {
-    const size =
-      words - (physical ? 23 : 0) - (optical ? OPTICAL_PATH_WORDS : 0);
+  const isPhysical = (n: number) =>
+    [40, 41, 52, 53, 70, 71, 82, 83].includes(n);
+  const isDiffuse = (n: number) => [17, 18, 29, 30, 47, 48, 59, 60].includes(n);
+  const optical =
+    isPhysical(words - OPTICAL_PATH_WORDS) ||
+    isPhysical(words - OPTICAL_PATH_WORDS - 4);
+  const stride = words - (optical ? OPTICAL_PATH_WORDS : 0);
+  const physical = isPhysical(stride) || isPhysical(stride - 4);
+  if (physical || isDiffuse(stride) || isDiffuse(stride - 3)) {
+    // Diffuse GI shares the directional update counter. Optical packets
+    // maintain an independent observation count for their path reservoir.
+    const sharedGI = physical ? isPhysical(stride - 4) : isDiffuse(stride - 3);
+    const extra = sharedGI ? (physical ? 4 : 3) : 0;
+    const size = stride - (physical ? 23 : 0) - extra;
     const priority = [18, 30, 48, 60].includes(size),
       gradients = [29, 30, 59, 60].includes(size),
       hessians = size >= 47;
     const direction = 9 + Number(priority),
       base =
-        direction + (physical ? 31 : 8) + (optical ? OPTICAL_PATH_WORDS : 0);
+        direction +
+        (physical ? 31 : 8) +
+        extra +
+        (optical ? OPTICAL_PATH_WORDS : 0);
     return {
-      gi: false,
+      gi: sharedGI,
       priority,
-      state: direction,
-      flags: direction + 2,
-      error: direction + 3,
+      state: direction + (physical ? 31 : 7),
+      flags: direction + (physical ? 33 : 9),
+      error: direction + (physical ? 34 : 10),
       gradients,
       gradient: base,
       hessians,
@@ -343,7 +353,7 @@ export function sparseRecordFields(words: number) {
       physical,
       direction,
       connection: physical ? direction + 14 : 0,
-      optical: optical ? direction + 31 : 0,
+      optical: optical ? direction + 31 + extra : 0,
       dimensions: 4,
     };
   }
@@ -460,7 +470,7 @@ function directionalSampleCodec(prefix: string, words: number) {
     'bitcast<u32>(s.directionDirect.x)',
     'bitcast<u32>(s.directionDirect.y)',
     'bitcast<u32>(s.directionDirect.z)',
-    's.directionUpdates',
+    f.gi && !f.physical ? 's.gi.updates' : 's.directionUpdates',
     ...(f.physical
       ? [
           ...['directionOutgoing', 'directionTransport'].flatMap((name) =>
@@ -476,6 +486,14 @@ function directionalSampleCodec(prefix: string, words: number) {
           's.connection.state',
           's.connection.frame',
           's.directionObservations',
+        ]
+      : []),
+    ...(f.gi
+      ? [
+          ...(f.physical ? ['s.gi.updates'] : []),
+          's.gi.lastUpdate',
+          's.gi.flags',
+          'bitcast<u32>(s.giError)',
         ]
       : []),
     ...(f.optical
@@ -497,6 +515,7 @@ function directionalSampleCodec(prefix: string, words: number) {
   ];
   return `fn ${prefix}Decode(w:array<u32,${words}>)->HistorySample{
     var s:HistorySample;s.position=bitcast<vec3f>(vec3u(w[0],w[1],w[2]));s.faceIdx=w[3];s.contribution=bitcast<vec3f>(vec3u(w[4],w[5],w[6]));s.objectIdx=select(w[7]&0x7fffffffu,0xffffffffu,w[7]==0xffffffffu);s.frontFace=select(w[7]>>31u,0u,w[7]==0xffffffffu);s.birth=w[8];s.weight=1.;s.priority=${f.priority ? 'w[9]' : '0u'};
+    ${f.gi ? `s.gi=GIState(w[${f.state}],w[${f.state + 1}],0u,w[${f.flags}]);s.giError=bitcast<f32>(w[${f.error}]);` : ''}
     s.direction=bitcast<vec3f>(vec3u(w[${d}],w[${d + 1}],w[${d + 2}]));s.directionPDF=bitcast<f32>(w[${d + 3}]);s.directionDirect=bitcast<vec3f>(vec3u(w[${d + 4}],w[${d + 5}],w[${d + 6}]));s.directionUpdates=w[${d + 7}];
     ${f.physical ? `s.directionObservations=w[${f.connection + 16}];s.connection=SpecularConnection(bitcast<vec3f>(vec3u(w[${f.connection}],w[${f.connection + 1}],w[${f.connection + 2}])),bitcast<vec3f>(vec3u(w[${f.connection + 3}],w[${f.connection + 4}],w[${f.connection + 5}])),bitcast<vec3f>(vec3u(w[${f.connection + 6}],w[${f.connection + 7}],w[${f.connection + 8}])),bitcast<vec3f>(vec3u(w[${f.connection + 9}],w[${f.connection + 10}],w[${f.connection + 11}])),w[${f.connection + 12}],w[${f.connection + 13}],w[${f.connection + 14}],w[${f.connection + 15}]);` : ''}
     ${f.optical ? `s.optical.signature=w[${f.optical}];s.optical.radius=bitcast<f32>(w[${f.optical + 1}]);s.optical.event=w[${f.optical + 2}]&0xffu;for(var k=0u;k<84u;k++){s.optical.data[k]=w[${f.optical + 3}u+k];}` : ''}

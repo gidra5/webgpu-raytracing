@@ -47,7 +47,6 @@ export function createRayJobs(
     payloadType?: string;
     maximumSteps: number;
     /** Complete specialized kernel; the generic state driver remains the fallback. */
-    direct?: boolean;
     allocationGuard?: boolean;
     shader: (builder: PipelineBuilder) => string;
   }
@@ -102,10 +101,7 @@ export function createRayJobs(
     @compute @workgroup_size(64) fn jobRun(@builtin(global_invocation_id) id:vec3u){
       if id.x<rayDispatch.batchCount{
         let slot=id.x;let serial=rayDispatch.batchSerial+slot;
-        ${
-          options.direct
-            ? 'waveRunDirect(slot,serial);'
-            : `
+        ${`
         var empty:WaveJob;rayJob=empty;rayJob.serial=serial;rayJob.epoch=waveParameters.epoch;rayJob.state=WAVE_SHADE;
         var done=false;
         if waveSeed(slot,serial){
@@ -118,8 +114,7 @@ export function createRayJobs(
           }
           if !done{atomicStore(&rayDispatch.incomplete,1u);}
         }
-        `
-        }
+        `}
       }
     }
   `;

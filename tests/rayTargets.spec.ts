@@ -1,3 +1,4 @@
+import { cameraCellWeightWGSL } from '../src/rays/cache';
 import { expect, it } from 'vitest';
 import { makeShaderDataDefinitions } from 'webgpu-utils';
 import { createGPU } from '../src/gpu';
@@ -45,20 +46,25 @@ it('distributes a cold-start prefix over rows and columns at power-of-two widths
   }
 });
 
-it('keeps camera refresh sampling separate from the missing-coverage total', async () => {
+it('samples only non-full camera cells in proportion to free own slots', async () => {
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
   const mode = gpu.createUniformBuffer(16, 'Coverage fixture'),
     audit = gpu.createStorageBuffer(
       40,
-      'Refresh audit',
+      'Free slots audit',
       GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
     );
   const p = createRayPriorities(
     gpu,
-    { pixels: 8, refinement: 1, discovery: 1, samples: 1, cameraRefresh: 0.05 },
+    { pixels: 8, refinement: 1, discovery: 1, samples: 3 },
     (x) => `
     ${x.bindVarBuffer('uniform', 'mode:vec4u', mode)}
-    fn rayCoverageWeight(index:u32)->f32{return select(0.,2.,mode.x==1u&&index==3u);}
+    const viewport=vec2u(8,1);const MISS_OBJECT=0xffffffffu;
+    struct Surface{object:u32}
+    fn primaryRasterSurface(pixel:vec2u,peel:u32)->Surface{return Surface(select(0u,MISS_OBJECT,pixel.x==7u));}
+    fn cacheCell(plane:u32,pixel:vec2u,peel:u32)->u32{return pixel.x;}
+    fn cacheCoreCount(cell:u32)->u32{return select(3u,array(3u,1u,2u,0u,3u,3u,3u,0u)[cell],mode.x==1u);}
+    ${cameraCellWeightWGSL(3)}
     fn rayRefinementWeight(index:u32)->f32{return 0.;}
     fn rayDiscoveryWeight(index:u32)->f32{return 0.;}
   `
@@ -74,7 +80,8 @@ it('keeps camera refresh sampling separate from the missing-coverage total', asy
       ${p.shader}${p.bindings(x)}${x.bindVarBuffer('storage', 'audit:array<atomic<u32>,10>', audit)}
       @compute @workgroup_size(64)fn main(@builtin(global_invocation_id)id:vec3u){
         if id.x>=4096u{return;}let pixel=rayCoveragePick((f32(id.x)+.5)/4096.);
-        atomicAdd(&audit[pixel],1u);if id.x==0u{atomicStore(&audit[8],bitcast<u32>(rayCoverageTotal()));atomicStore(&audit[9],bitcast<u32>(rayCoverageSamplingTotal()));}
+        if pixel<8u{atomicAdd(&audit[pixel],1u);}else{atomicAdd(&audit[9],1u);}
+        if id.x==0u{atomicStore(&audit[8],bitcast<u32>(rayCoverageTotal()));}
       }`,
     });
     for (const missing of [0, 1]) {
@@ -102,14 +109,11 @@ it('keeps camera refresh sampling separate from the missing-coverage total', asy
         await read.mapAsync(GPUMapMode.READ);
         const counts = new Uint32Array(read.getMappedRange()),
           values = new Float32Array(counts.buffer);
-        expect(values[8]).toBe(missing * 2);
-        expect(values[9]).toBeCloseTo(missing * 2 + 0.4, 5);
+        expect(values[8]).toBe(missing * 6);
+        expect(counts[9]).toBe(missing ? 0 : 4096);
         for (let pixel = 0; pixel < 8; pixel++) {
-          const expected = missing
-            ? pixel === 3
-              ? (4096 * 2.05) / 2.4
-              : (4096 * 0.05) / 2.4
-            : 512;
+          const expected =
+            (missing * 4096 * [0, 2, 1, 3, 0, 0, 0, 0][pixel]) / 6;
           expect(Math.abs(counts[pixel] - expected)).toBeLessThan(2);
         }
       } finally {

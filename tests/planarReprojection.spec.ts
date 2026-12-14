@@ -23,7 +23,6 @@ it.each(['mirror', 'glass', 'occluded mirror'])(
     state.setSettings({
       randomSeed: 42,
       shadingModel: ShadingModel.MetallicRoughness,
-      directionalSamples: true,
       skybox: SkyboxType.None,
       sunIntensity: 0,
       environmentIntensity: 0,

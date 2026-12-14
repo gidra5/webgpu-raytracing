@@ -45,7 +45,6 @@ it.each([
         for (const shared of [false, true]) {
           const settings = structuredClone(defaultSettings);
           settings.gBuffer.policy = policy;
-          settings.directionalSamples = physical;
           settings.shadingModel = physical
             ? ShadingModel.MetallicRoughness
             : ShadingModel.Diffuse;
@@ -80,7 +79,6 @@ it.each([
               metadataSlots: 11,
               freshSlots: 4,
               primaryFresh: 4,
-              queueSlots: 0,
               recordWords: words,
               inverseSlots: 1,
               capacity,
@@ -149,7 +147,7 @@ it.each([
             gpu.device.queue.writeBuffer(staged, 0, fresh);
             const job = await gpu.computePipelineAsync({
               shader: (x) => `
-            ${sampleHistoryTypes(1, capacity, false, 0, undefined, false, true, false, primary)}
+            ${sampleHistoryTypes(1, capacity, false, true, false, primary)}
             ${sparseSampleCodec('auxSparse', words)}${sampleOrderWGSL(policy)}
             const CACHE_SOURCE_COUNT=6u;const CACHE_NONE=0xffffffffu;const SPECULAR_UPDATE=0x80000000u;
             ${x.bindVarBuffer('read-only-storage', 'records:array<u32>', stored)}

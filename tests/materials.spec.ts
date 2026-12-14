@@ -81,9 +81,7 @@ it('keeps environment energy consistent when combining light and BSDF sampling',
     tonemapping: Tonemapping.None,
     randomSeed: 42,
     gBuffer: { layers: 1, samples: 64 },
-    gi: {
-      samplesPerBounce: 16,
-    },
+    gi: {},
   });
   const renderer = await createRenderer(canvas, state);
   try {

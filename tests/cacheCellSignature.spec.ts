@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { defaultSettings, SampleRetention } from '../src/store';
 import { sparseHistoryLayout, sparseHistoryWGSL } from '../src/sparseHistory';
 import secondaryCacheShader from '../src/shaders/secondaryCache';
+import { pointPoolWGSL } from '../src/pointPool';
 import { pointPoolAccessWGSL } from '../src/pointPoolPaging';
 import {
   cacheCellSignatureWGSL,
@@ -74,7 +75,6 @@ it('keeps cell signatures conservative across sparse references, collisions and 
       metadataSlots: 1 + poolCapacity,
       freshSlots: 0,
       primaryFresh: 0,
-      queueSlots: 0,
       recordWords: words,
       cells: auxiliary.cells,
       primarySlots,
@@ -96,6 +96,7 @@ it('keeps cell signatures conservative across sparse references, collisions and 
     'cacheCounts',
     'cacheCount',
     'cacheSetCounts',
+    'cacheLinkReference',
     'cacheReference',
     'rescueClassifyCoverage',
   ]
@@ -184,7 +185,7 @@ it('keeps cell signatures conservative across sparse references, collisions and 
     return buffer;
   };
   const input = storage(packedCounts),
-    pool = storage(pointWords),
+    pool = storage(new Uint32Array([...pointWords, poolCapacity])),
     main = storage(mainHistory.data),
     aux = storage(auxHistory.data);
   const output = storage(new Uint32Array(outputWords));
@@ -203,8 +204,9 @@ it('keeps cell signatures conservative across sparse references, collisions and 
     const module = device.createShaderModule({
       code: `
       struct Input{cellCounts:array<u32,${cells * 2}>}
-      struct Pool{values:array<u32,${pointWords.length}>}
+      struct Pool{values:array<u32,${pointWords.length}>,capacity:u32}
       ${pointPoolAccessWGSL()}
+      ${declaration(pointPoolWGSL(words), 'pointPoolRecordWord')}
       struct Primary{allocation:array<atomic<u32>,${primary.lookup}>,values:array<u32,${mainHistory.valueWords}>}
       struct Auxiliary{allocation:array<atomic<u32>,${auxiliary.lookup}>,values:array<u32,${auxHistory.valueWords}>}
       struct Parameters{stage:u32,pad0:u32,pad1:u32,pad2:u32}
@@ -220,7 +222,8 @@ it('keeps cell signatures conservative across sparse references, collisions and 
       var<private> rescueConfig:Config;var<private> cacheBoundPoint:u32;var<private> classified:u32;
       // Fixture points already exist. Keep their marks immutable so deliberately
       // aliased identities in different cells cannot create test-only races.
-      fn pointPoolMark(point:u32){}
+      fn cacheInfo(cell:u32)->vec4u{return vec4u(0u);}
+ fn pointPoolMark(point:u32){}
       fn pointPoolAllocate()->u32{return CACHE_NONE;}
       ${sparseHistoryWGSL('primarySparse', primary, 'currentHistory', 'currentHistory', true, true, [true, true])}
       ${sparseHistoryWGSL('auxSparse', auxiliary, 'rescueCurrent', 'rescueCurrent', true, true, [true, true])}
@@ -270,7 +273,9 @@ it('keeps cell signatures conservative across sparse references, collisions and 
     });
     const compilation = await module.getCompilationInfo();
     expect(
-      compilation.messages.filter((message) => message.type === 'error')
+      compilation.messages
+        .filter((message) => message.type === 'error')
+        .map((m) => m.message)
     ).toEqual([]);
     const pipeline = await device.createComputePipelineAsync({
       layout: 'auto',

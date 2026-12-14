@@ -90,7 +90,7 @@ fn waveCommit(slot:u32){
           c=nextConnection;c.direct=nextLocal+nextEdge*c.direct;c.weight=nextEdge*c.weight;
           c.state=(c.state&~CONNECTION_DEPTH)|min(CONNECTION_DEPTH,(c.state&CONNECTION_DEPTH)+1u);
         }else{c.state|=CONNECTION_RESOLVED;}
-      }else if job.stage.x==0u&&job.hitIds.z==0u{c.state|=CONNECTION_CLOSED;}else if job.stage.z==1u{c=rayCachedConnection;c.state=(c.state&~CONNECTION_DEPTH)|min(CONNECTION_DEPTH,(c.state&CONNECTION_DEPTH)+1u);c.frame=frame.counter+1u;}
+      }else if job.stage.x==0u&&job.hitIds.z==0u{c.state|=CONNECTION_CLOSED;}else if job.stage.z==1u&&rayCachedConnection.state==0u{c.state|=CONNECTION_RESOLVED;}else if job.stage.z==1u{c=rayCachedConnection;c.state=(c.state&~CONNECTION_DEPTH)|min(CONNECTION_DEPTH,(c.state&CONNECTION_DEPTH)+1u);c.frame=frame.counter+1u;}
     }else if reflective{
       c=SpecularConnection(v.point.xyz,vec3f(0),vec3f(0),vec3f(0),v.identity.x,v.identity.y,1u|CONNECTION_CLOSED,frame.counter+1u);
     }

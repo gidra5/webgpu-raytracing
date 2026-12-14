@@ -21,7 +21,6 @@ it.each([false, true])(
       resolutionScale: 1,
       debugVisibilityLocal: false,
       shadingModel: ShadingModel.Diffuse,
-      directionalSamples: false,
       skybox: SkyboxType.None,
       sunIntensity: 0,
       camera: { projectionType: ProjectionType.Perspective },

@@ -106,7 +106,7 @@ it('rasterizes and retains the same observations through side/back views without
     },
     gBuffer: { layers: 3, samples: 1, neighborSamples: 1, graceSamples: 2 },
     camera: { near: 0.01, far: 50 },
-    gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+    gi: { enabled: false, bouncesDepth: 1 },
     bloom: { enabled: false },
     motionBlur: { enabled: false },
   });

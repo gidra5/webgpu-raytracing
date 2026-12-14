@@ -6,6 +6,7 @@ export default (
   meshDepth = BVH_MAX_DEPTH + 1,
   instanceDepth = BVH_MAX_DEPTH + 1
 ) => /* wgsl */ `
+  const SCENE_BVH_ROOT=${tlasOffset}u;
   // Serial queries reuse one private stack per hierarchy. The scene stack
   // stays separate because scene traversal calls mesh traversal.
   var<private> meshTraversalStack:array<u32,${meshDepth}>;

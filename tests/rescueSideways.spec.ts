@@ -31,7 +31,7 @@ it('reuses the wall behind a closed cube after parallel translation with three p
       fovOrientation: FovOrientation.Horizontal,
     },
     gBuffer: { layers: 3, samples: 1, policy: SampleRetention.KeepFirst },
-    gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+    gi: { enabled: false, bouncesDepth: 1 },
     reprojection: {
       secondaryPlanes: true,
       secondaryDepthResolution: 128,

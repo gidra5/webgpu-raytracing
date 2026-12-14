@@ -1,0 +1,7 @@
+diagnostic,points_sampled,eligible,clear_r0.01,clear_r0.025,clear_r0.05,clear_r0.1,failed_rays,failed_points,own_face,endpoint,pilot_gpu_ms
+lab-visibility-bounded-cone-results.json,4096,2337,2292,2277,2261,2230,26,11,26,26,27.099136
+lab-visibility-clearance-results.json,4096,2333,66,62,45,26,0,0,,,2.064384
+lab-visibility-clipped-cone-results.json,4096,2343,2304,2291,2274,2233,32,19,,,27.56608
+lab-visibility-cone-failures-results.json,4096,2325,2277,2264,2244,2206,42,21,42,42,29.497344
+lab-visibility-cone-results.json,4096,2320,433,429,425,409,0,0,,,5.848064
+lab-visibility-edge-cone-results.json,4096,2375,2324,2312,2295,2236,40,19,38,38,21.20192

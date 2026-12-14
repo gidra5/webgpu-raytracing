@@ -111,7 +111,6 @@ export async function compareFrames(
           ...structuredClone(settings),
           resolutionScale: 1,
           shadingModel: ShadingModel.Diffuse,
-          directionalSamples: false,
           gi: { enabled: false },
           randomSeed: 42,
           rayBudget: { enabled: true, scaling: 'fixed', fixed: 65536 },

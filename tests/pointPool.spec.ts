@@ -23,7 +23,6 @@ import {
 it('preserves the former default optical population within 0.1 percent while reducing residency', () => {
   const settings = normalizeSettings(defaultSettings, {
     shadingModel: ShadingModel.MetallicRoughness,
-    directionalSamples: true,
     gi: { enabled: false, bouncesDepth: 8 },
     gBuffer: { policy: SampleRetention.ReplaceOldest },
     reprojection: { pathReprojection: true },

@@ -5,23 +5,6 @@ import {
   visibilityOptions,
 } from '../src/shaders/lighting';
 
-it('keeps GI history when layer-pair propagation is toggled and validates its type', () => {
-  const state = createAppState();
-  const revision = state.runtime.historyRevision;
-  try {
-    state.setSettings({ gi: { layerPairPropagation: true } });
-    expect(state.store.gi.layerPairPropagation).toBe(true);
-    expect(state.runtime.historyRevision).toBe(revision);
-    expect(() =>
-      normalizeSettings(defaultSettings, {
-        gi: { layerPairPropagation: 1 as never },
-      })
-    ).toThrow('Invalid GI layer-pair');
-  } finally {
-    state.disposeState();
-  }
-});
-
 it('validates ray budgets and preserves lighting history when only the budget changes', () => {
   const state = createAppState();
   const revision = state.runtime.historyRevision;
@@ -54,8 +37,6 @@ import {
   classifySettings,
   ReconstructionFilter,
   EMAMotionMode,
-  TransportMethod,
-  TransportCorrectness,
   ShadingModel,
   MeshLightSampling,
   VisibilityMode,
@@ -73,21 +54,47 @@ import {
   SampleRetention,
 } from '../src/store';
 describe('settings changes', () => {
+  it('keeps diffuse pinhole visibility history only on isolated FOV edits', () => {
+    const state = createAppState();
+    try {
+      state.setSettings({
+        shadingModel: ShadingModel.Diffuse,
+        gi: { enabled: false },
+        reprojection: { enabled: true, secondaryPlanes: true },
+        rayBudget: { enabled: true },
+        camera: {
+          projectionType: ProjectionType.Perspective,
+          circleOfConfusion: 0,
+        },
+      });
+      state.setRuntime('counter', 8);
+      state.setSettings({ camera: { fov: 1.1 } });
+      state.setSettings({
+        camera: { fovOrientation: FovOrientation.Vertical },
+      });
+      expect(state.runtime.counter).toBe(8);
+      state.setSettings({ camera: { fov: 1.2, near: 0.04 } });
+      expect(state.runtime.counter).toBe(0);
+    } finally {
+      state.disposeState();
+    }
+  });
   it('validates the fresh-session pause default without resetting rendering history', () => {
     const state = createAppState();
     try {
-      expect(defaultSettings.startPaused).toBe(false);
+      expect(state.store.startPaused).toBe(defaultSettings.startPaused);
+      const changed = !defaultSettings.startPaused;
       const revision = state.runtime.historyRevision;
       state.setRuntime('counter', 12);
-      expect(state.setSettings({ startPaused: true })).toBe('display');
-      expect(state.store.startPaused).toBe(true);
+      expect(state.setSettings({ startPaused: changed })).toBe('display');
+      expect(state.store.startPaused).toBe(changed);
       expect(state.runtime.counter).toBe(12);
       expect(state.runtime.historyRevision).toBe(revision);
       expect(classifySettings({ startPaused: false })).toBe('display');
       expect(() => state.setSettings({ startPaused: 1 as never })).toThrow(
         'startPaused'
       );
-      expect(state.store.startPaused).toBe(true);
+      expect(state.store.startPaused).toBe(changed);
     } finally {
       state.disposeState();
     }
@@ -97,7 +104,6 @@ describe('settings changes', () => {
     try {
       state.setSettings({
         shadingModel: ShadingModel.MetallicRoughness,
-        directionalSamples: true,
         gi: { enabled: false },
         gBuffer: { policy: SampleRetention.ReplaceOldest },
         reprojection: { pathReprojection: true },
@@ -120,17 +126,16 @@ describe('settings changes', () => {
       state.disposeState();
     }
   });
-  it.each(['legacyGI', 'cacheFill', 'uvGradientFill'] as const)(
+  it.each(['sharedGI', 'cacheFill', 'uvGradientFill'] as const)(
     'allocates only requested RGB derivative fields for active %s',
     (consumer) => {
-      const directional = consumer !== 'legacyGI';
+      const directional = consumer !== 'sharedGI';
       for (const jacobian of [false, true])
         for (const hessian of [false, true]) {
           const settings = normalizeSettings(defaultSettings, {
             shadingModel: directional
               ? ShadingModel.MetallicRoughness
               : ShadingModel.Diffuse,
-            directionalSamples: directional,
             gi: { enabled: !directional },
             gBuffer: { policy: SampleRetention.ReplaceOldest },
             reprojection: { pathReprojection: true },
@@ -142,9 +147,7 @@ describe('settings changes', () => {
             },
           });
           expect(cacheRecordWords(settings)).toBe(
-            (directional ? 127 : 13) +
-              (jacobian ? (directional ? 12 : 6) : 0) +
-              (hessian ? (directional ? 30 : 12) : 0)
+            (directional ? 127 : 20) + (jacobian ? 12 : 0) + (hessian ? 30 : 0)
           );
           expect(usesRadianceJacobian(settings)).toBe(jacobian);
           expect(usesRadianceHessian(settings)).toBe(hessian);
@@ -152,17 +155,16 @@ describe('settings changes', () => {
         }
     }
   );
-  it.each(['legacyGI', 'cacheFill', 'uvGradientFill'] as const)(
+  it.each(['sharedGI', 'cacheFill', 'uvGradientFill'] as const)(
     'rebuilds records and invalidates history when %s activates dormant derivatives',
     (consumer) => {
       const state = createAppState(),
-        directional = consumer !== 'legacyGI';
+        directional = consumer !== 'sharedGI';
       try {
         state.setSettings({
           shadingModel: directional
             ? ShadingModel.MetallicRoughness
             : ShadingModel.Diffuse,
-          directionalSamples: directional,
           gi: { enabled: false },
           gBuffer: { policy: SampleRetention.ReplaceOldest },
           reprojection: { pathReprojection: true },
@@ -175,22 +177,22 @@ describe('settings changes', () => {
         });
         const compact = cacheRecordWords(state.store),
           revision = state.runtime.historyRevision;
-        expect(compact).toBe(directional ? 127 : 9);
+        expect(compact).toBe(directional ? 127 : 17);
         state.setRuntime('counter', 12);
         const effect = state.setSettings(
-          consumer === 'legacyGI'
+          consumer === 'sharedGI'
             ? { gi: { enabled: true } }
             : { reconstructionOptions: { [consumer]: true } }
         );
         expect(effect).toBe('resources');
-        expect(cacheRecordWords(state.store)).toBe(directional ? 169 : 31);
+        expect(cacheRecordWords(state.store)).toBe(directional ? 169 : 62);
         expect(state.runtime.counter).toBe(0);
         expect(state.runtime.historyRevision).toBeGreaterThan(revision);
         expect(state.store.reconstructionOptions.storeJacobian).toBe(true);
         expect(state.store.reconstructionOptions.storeHessian).toBe(true);
         expect(
           state.setSettings(
-            consumer === 'legacyGI'
+            consumer === 'sharedGI'
               ? { gi: { enabled: false } }
               : { reconstructionOptions: { [consumer]: false } }
           )
@@ -251,7 +253,11 @@ describe('settings changes', () => {
   });
   it('discards retired GI options from old settings without mutating the input', () => {
     const old = {
+      directionalSamples: false,
+      transport: { method: 2 },
       gi: {
+        layerPairPropagation: true,
+        samplesPerBounce: 4,
         progressive: false,
         coverage: 1,
         cacheSize: 32,
@@ -263,12 +269,14 @@ describe('settings changes', () => {
       },
     };
     const settings = normalizeSettings(defaultSettings, old as any);
+    expect(settings).not.toHaveProperty('transport');
+    expect(settings).not.toHaveProperty('directionalSamples');
     expect(settings.gi.gain).toBe(0.6);
     for (const key of Object.keys(old.gi).filter((k) => k !== 'gain'))
       expect(key in settings.gi).toBe(false);
     expect(old.gi.cacheSize).toBe(32);
   });
-  it('uses shared cache quotas for GI while preserving the legacy GI capacity in unsupported camera modes', () => {
+  it('uses shared cache quotas for GI and uses ordinary history in unsupported camera modes', () => {
     const state = createAppState();
     try {
       state.setSettings({
@@ -284,24 +292,24 @@ describe('settings changes', () => {
       expect(supportsSixViewRescue(state.store)).toBe(true);
       expect(viewportSampleCapacity(state.store)).toBe(9);
       expect(usesRadianceGradients(state.store)).toBe(true);
-      expect(cacheRecordWords(state.store)).toBe(19);
+      expect(cacheRecordWords(state.store)).toBe(32);
       state.setSettings({
         reprojection: { secondaryPlanes: false, secondaryViews: false },
         multiview: { reprojectionCapacityScale: 5 },
       });
-      expect(viewportSampleCapacity(state.store)).toBe(2);
-      expect(cacheRecordWords(state.store)).toBe(13);
+      expect(viewportSampleCapacity(state.store)).toBe(10);
+      expect(cacheRecordWords(state.store)).toBe(9);
       state.setSettings({
         reprojection: { secondaryPlanes: true, secondaryViews: true },
         camera: { circleOfConfusion: 0.1 },
       });
       expect(supportsSixViewRescue(state.store)).toBe(false);
-      expect(viewportSampleCapacity(state.store)).toBe(2);
+      expect(viewportSampleCapacity(state.store)).toBe(10);
       state.setSettings({
         camera: { circleOfConfusion: 0 },
         gi: { enabled: false },
       });
-      expect(cacheRecordWords(state.store)).toBe(9);
+      expect(cacheRecordWords(state.store)).toBe(17);
     } finally {
       state.disposeState();
     }
@@ -743,16 +751,13 @@ describe('settings changes', () => {
       state.setRuntime('counter', 12);
       const revision = state.runtime.historyRevision;
       state.setSettings({
-        gi: { samplesPerBounce: 3 },
         pixelRenderProbability: 0.25,
       });
-      expect(state.store.gi.samplesPerBounce).toBe(3);
       expect(state.runtime.historyRevision).toBe(revision);
       expect(state.runtime.counter).toBe(12);
       expect(classifySettings({ camera: { circleOfConfusion: 0.1 } })).toBe(
         'resources'
       );
-      expect(classifySettings({ gi: { samplesPerBounce: 4 } })).toBe('display');
       expect(
         normalizeSettings(defaultSettings, { pixelRenderProbability: -1 })
           .pixelRenderProbability
@@ -772,7 +777,6 @@ describe('settings changes', () => {
       expect(state.store.camera.fov).toBe(1.2);
       expect(state.store.camera.speed).toBe(3);
       expect(state.store.gi.bouncesDepth).toBe(2);
-      expect(state.store.gi.samplesPerBounce).toBe(4);
       for (const key of ['fov', 'speed', 'bouncesDepth', 'samplesPerBounce'])
         expect(key in state.store).toBe(false);
     } finally {
@@ -798,64 +802,6 @@ describe('settings changes', () => {
     } finally {
       first.disposeState();
       second.disposeState();
-    }
-  });
-  it('validates experimental transport transactionally and preserves records for pause/display edits', () => {
-    const state = createAppState();
-    try {
-      state.setSettings({ gi: { enabled: true } });
-      expect(state.store.transport.method).toBe(TransportMethod.Off);
-      expect(classifySettings({ gi: { enabled: true } })).toBe('resources');
-      const giRevision = state.runtime.historyRevision;
-      state.setRuntime('counter', 12);
-      state.setSettings({
-        gi: { gain: 0.5, paused: true },
-      });
-      expect(state.runtime.counter).toBe(12);
-      expect(state.runtime.historyRevision).toBe(giRevision);
-      state.setSettings({ gi: { gain: 1, paused: false } });
-      state.setSettings({
-        transport: { method: TransportMethod.Deterministic },
-      });
-      state.setSettings({ blitView: BlitView.TransportResidual });
-      state.setSettings({ transport: { method: TransportMethod.Off } });
-      expect(state.store.gi.enabled).toBe(true);
-      expect(state.store.blitView).toBe(BlitView.Image);
-      state.setSettings({ gi: { enabled: false } });
-      expect(() =>
-        state.setSettings({
-          transport: { method: TransportMethod.Deterministic, verification: 0 },
-        })
-      ).toThrow('verification');
-      expect(state.store.transport.method).toBe(TransportMethod.Off);
-      state.setSettings({
-        transport: { method: TransportMethod.Deterministic },
-      });
-      const revision = state.runtime.historyRevision;
-      state.setSettings({ transport: { paused: true } });
-      state.setSettings({ exposure: 2 });
-      expect(state.runtime.historyRevision).toBe(revision);
-      state.setSettings({ transport: { step: 0.002, verification: 0.5 } });
-      expect(state.runtime.historyRevision).toBe(revision);
-      expect(() =>
-        state.setSettings({ shadingModel: ShadingModel.MetallicRoughness })
-      ).toThrow('diffuse');
-      expect(state.store.shadingModel).toBe(ShadingModel.Diffuse);
-      state.setSettings({
-        transport: {
-          correctness: TransportCorrectness.Consistency,
-          verification: 0,
-        },
-      });
-      expect(state.runtime.historyRevision).toBeGreaterThan(revision);
-      expect(
-        classifySettings({
-          transport: { method: TransportMethod.Off },
-          bvh: { maxDepth: 8 },
-        })
-      ).toBe('acceleration');
-    } finally {
-      state.disposeState();
     }
   });
   it('validates numbers and structural constraints', () => {
@@ -947,9 +893,23 @@ describe('settings changes', () => {
     expect((projected[1] / projected[3] + 1) * 180).toBeCloseTo(132);
     state.disposeState();
   });
+  it('allows the raw cache inspector only with adaptive storage', () => {
+    const active = normalizeSettings(defaultSettings, {
+      rayBudget: { enabled: true },
+      reprojection: { enabled: true, secondaryPlanes: true },
+      motionBlur: { enabled: false },
+      blitView: BlitView.CacheLayer,
+    });
+    expect(active.blitView).toBe(BlitView.CacheLayer);
+    expect(
+      normalizeSettings(active, {
+        rayBudget: { enabled: false },
+      }).blitView
+    ).toBe(BlitView.Image);
+  });
   it('rejects the removed diagnostic ID without renumbering saved views', () => {
     expect(BlitView.SampleVariance).toBe(8);
-    expect(BlitView.TransportWeight).toBe(9);
+    expect(BlitView.CacheLayer).toBe(15);
     expect(() =>
       normalizeSettings(defaultSettings, JSON.parse('{"blitView":7}'))
     ).toThrow('Invalid setting: blitView');

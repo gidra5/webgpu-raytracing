@@ -32,7 +32,7 @@ it.each([
       errors.push(e.error.message)
     );
     const cells = gpu.createStorageBuffer(
-        26 * 4,
+        20 * 4,
         'Pressure fixture cells',
         GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
       ),
@@ -58,7 +58,7 @@ it.each([
       const at = 4 + p * words;
       f[at] = !surplus && p < 2 ? 10 : 10 + p;
       f[at + 2] = -1;
-      raw[at + 3] = p === 3 ? 3 : 0;
+      raw[at + 3] = !surplus && p < 2 ? 2 : 0;
       raw[at + 7] = 1;
       raw[at + 8] = p + 1;
       f[at + fields.direction + 10] = 1;
@@ -66,15 +66,13 @@ it.each([
     }
     f[4 + 3 * words] = 0;
     raw[4 + 3 * words + fields.connection + 14] = 1;
-    const state = new Uint32Array(26);
+    const state = new Uint32Array(20);
     if (surplus) {
       state.set([1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0, 5, 0, 0]);
       state.set([1, 1, 1, 1, 1], 15);
-      state.set([0xffffffff, 0, 0, 0, 0xffffffff, 1], 20);
     } else {
       state.set([1, 2, 0, 3, 0, 0, 4, 0, 0, 5, 0, 0, 0, 0, 0]);
       state.set([0x101, 1, 1, 1, 0], 15);
-      state.set([0xffffffff, 0xffffffff, 0xffffffff, 0, 0xffffffff, 1], 20);
     }
     gpu.device.queue.writeBuffer(pool.buffer(), 0, raw);
     gpu.device.queue.writeBuffer(cells, 0, state);
@@ -91,19 +89,23 @@ it.each([
       struct Input{inverse:array<atomic<u32>,2>,transientControl:array<u32,4>}
       ${x.bindVarBuffer('storage', 'rayPriorities:Priorities', priorities)}
       ${x.bindVarBuffer('storage', 'rescueInput:Input', input)}
-      ${x.bindVarBuffer('storage', 'cells:array<u32,26>', cells)}
+      ${x.bindVarBuffer('storage', 'cells:array<u32,20>', cells)}
       ${x.bindVarBuffer('storage', 'reused:array<u32,2>', reused)}
       const CACHE_NONE=0xffffffffu;const CACHE_PRIMARY_CELLS=5u;const CACHE_AUX_CELLS=0u;
       const CONNECTION_CLOSED=0x40000000u;const CONNECTION_RESOLVED=0x80000000u;
       const pressureBudget=vec4u(${budget},0,0,0);
-      const viewportf=vec2f(1);const SAMPLE_CAPACITY=3u;
+      const viewportf=vec2f(2,1);const SAMPLE_CAPACITY=3u;
       fn rescueInvocation(id:vec3u)->u32{return id.x+id.y*256u*64u;}
-      fn rescueValue(at:u32)->u32{return cells[20u+at-4u];}
+      fn cacheQuerySample(slot:u32)->HistorySample{return cacheCurrent(slot);}
       fn rayCoverageTotal()->f32{return select(${surplus ? 4 : 1}.,0.,rayPriorities.control.initialDone==1u);}
       fn directionalSameView(s:HistorySample)->bool{return all(s.directionOutgoing==vec3f(0,0,1));}
-      fn projectHistorySample(s:HistorySample)->vec3f{return vec3f(.5,.5,1);}
+      fn projectHistorySample(s:HistorySample)->vec3f{
+        if s.birth==5u{return vec3f(1.5,.5,1);}
+        return vec3f(.5,.5,1);
+      }
+      fn displayPeel(pixel:vec2u)->u32{return 1u;}
       struct Surface{face:u32,object:u32}
-      fn primaryRasterSurface(pixel:vec2u,layer:u32)->Surface{return Surface(3u,1u);}
+      fn primaryRasterSurface(pixel:vec2u,layer:u32)->Surface{return Surface(select(0u,3u,layer==0u),1u);}
       fn cacheBase(cell:u32)->u32{return cell*3u;}
       fn cacheCounts(cell:u32)->vec3u{let n=cells[15u+cell];return vec3u(n&255u,(n>>8u)&255u,n>>16u);}
       fn cacheCount(cell:u32)->u32{let n=cacheCounts(cell);return n.x+n.y+n.z;}
@@ -117,7 +119,7 @@ it.each([
         s.birth=pointPoolLoad(at+8u);s.directionOutgoing=vec3f(0,0,1);return s;
       }
       ${specularQueryWGSL}${sampleOrderWGSL(SampleRetention.ReplaceOldest)}${removeSpecularSlotWGSL}
-      ${rayPressureWGSL(words, 64, 1)}
+      ${rayPressureWGSL(words, 64, 1, true)}
       @compute @workgroup_size(64) fn allocate(@builtin(global_invocation_id) id:vec3u){if id.x<${releasedCount}u{reused[id.x]=pointPoolAllocate();}}
     `;
     async function dispatch(entryPoint: string) {
@@ -152,9 +154,17 @@ it.each([
       await dispatch('rayReleasePressure');
       expect(new Uint32Array(await pool.readBytes(0, 16))[1]).toBe(0);
       expect((await read(input))[0]).toBe(surplus ? 3 : 1);
+      // Start without classified destinations and build approximate counts
+      // from the selected raster peel. The pending record is not a donor.
+      gpu.device.queue.writeBuffer(input, 0, new Uint32Array(2));
       gpu.device.queue.writeBuffer(priorities, 4, new Uint32Array([0]));
       await dispatch('rayPreparePressure');
+      await dispatch('rayCountPressure');
+      expect((await read(input))[0]).toBe(surplus ? 3 : 1);
       await dispatch('rayReleasePressure');
+      if (surplus)
+        expect(new Uint32Array(await pool.readBytes(0, 16))[1]).toBe(0);
+      await dispatch('rayReleaseSurplus');
       const released = new Uint32Array(await pool.readBytes());
       expect(released[1]).toBe(releasedCount);
       expect(released[0]).toBe(5);

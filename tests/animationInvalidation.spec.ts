@@ -77,8 +77,12 @@ it('invalidates once when switching from object motion to a camera-only clip', (
     tour = 1 - move;
   expect(scene.evaluate!(move, 1, false)).toBe('transforms');
   expect(scene.models[0].matrix![12]).toBeCloseTo(0.1);
+  expect(scene.visibilityBounds![0]).toBeCloseTo(-1);
+  expect(scene.visibilityBounds![6]).toBeCloseTo(-0.9);
   expect(scene.evaluate!(tour, 0.5, false)).toBe('transforms');
   expect(scene.models[0].matrix![12]).toBe(0);
+  expect(scene.visibilityBounds![0]).toBeCloseTo(-0.9);
+  expect(scene.visibilityBounds![6]).toBeCloseTo(-1);
   expect(scene.evaluate!(tour, 1, false)).toBe('camera');
 });
 

@@ -17,8 +17,6 @@ export type RayPriorityCapacities = {
   samples: number;
   /** Normalize point jobs by allocated population, rather than reserved slots. */
   pointRefinement?: boolean;
-  /** Uniform camera refresh is separate from the deficit pyramid. */
-  cameraRefresh?: number;
 };
 
 export function rayPriorityLayout(c: RayPriorityCapacities) {
@@ -79,16 +77,7 @@ fn rayTreePick(tree:u32,unit:f32)->u32{
   }return node;
 }
 fn rayCoverageTotal()->f32{return rayTreeTotal(0u);}
-fn rayCoverageSamplingTotal()->f32{return rayCoverageTotal()+f32(${c.pixels * (c.cameraRefresh ?? 0)});}
-fn rayCoveragePick(unit:f32)->u32{
-  ${
-    c.cameraRefresh
-      ? `let refresh=f32(${c.pixels * c.cameraRefresh});let total=rayCoverageSamplingTotal();let mass=unit*total;
-  if mass<refresh{return min(${c.pixels - 1}u,u32(mass/refresh*${c.pixels}.));}
-  return rayTreePick(0u,(mass-refresh)/max(rayCoverageTotal(),1e-20));`
-      : 'return rayTreePick(0u,unit);'
-  }
-}
+fn rayCoveragePick(unit:f32)->u32{return rayTreePick(0u,unit);}
 fn rayRefinementTotal()->f32{return rayTreeTotal(1u);}fn rayRefinementPick(unit:f32)->u32{return rayTreePick(1u,unit);}
 fn rayDiscoveryTotal()->f32{return rayTreeTotal(2u);}fn rayDiscoveryPick(unit:f32)->u32{return rayTreePick(2u,unit);}
 fn rayTargetHash(value:u32)->u32{
@@ -146,7 +135,7 @@ fn rayInitialTarget(owner:u32)->RayTarget{
 fn rayChooseTarget(random:u32,owner:u32)->RayTarget{
   if owner==0u{return RayTarget(0xffffffffu,0xffffffffu,0u);}
   if rayPriorities.control.initialDone==0u{let initial=rayInitialTarget(owner);if initial.kind!=0xffffffffu{return initial;}}
-  let coverage=8.*rayCoverageSamplingTotal()/${c.pixels * c.samples}.;
+  let coverage=8.*rayCoverageTotal()/${c.pixels * c.samples}.;
   let refinement=rayRefinementTotal()/${c.pointRefinement ? 'max(1.,f32(rayPriorities.control.reserved[0]))' : 'f32(rayTreeWord(1u,0u))'};
   let discovery=select(0.,.1,rayDiscoveryTotal()>0.);
   let total=coverage+refinement+discovery;

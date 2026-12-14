@@ -52,7 +52,7 @@ it('selects scene coherence defaults and uses PBR for the glass reference scene'
     coherentSampling: false,
   });
   expect(reference.shadingModel).toBe(ShadingModel.MetallicRoughness);
-  expect(reference.directionalSamples).toBe(true);
+  expect(reference).not.toHaveProperty('directionalSamples');
 });
 
 function document() {

@@ -49,27 +49,25 @@ it('denoises frozen samples, preserves deterministic detail, and adapts temporal
       oldObject,
       expected,
       frozenNoise = 0,
-      transport = 0,
       missing = 0,
       historyLimit = 32,
       sourceConfidence = 0,
     ] of [
-      [Filter.SVGF, 0, 0, 4, 0, 0, 0, 32, 1],
-      [Filter.SVGF, 0, 0, 1 + 3 / 11, 0, 0, 0, 32, 2],
-      [Filter.SVGF, 0, 0, 4, 0, 0, 0, 32, 3],
-      [Filter.SVGF, 0, 0, 4, 0, 0, 0, 32, 4],
+      [Filter.SVGF, 0, 0, 4, 0, 0, 32, 1],
+      [Filter.SVGF, 0, 0, 1 + 3 / 11, 0, 0, 32, 2],
+      [Filter.SVGF, 0, 0, 4, 0, 0, 32, 3],
+      [Filter.SVGF, 0, 0, 4, 0, 0, 32, 4],
       [Filter.SVGF, 0, 0, 1 + 3 / 11],
       [Filter.ASVGF, 0, 0, 1 + 3 / 11],
       [Filter.ASVGF, 1, 0, 4],
       [Filter.SVGF, 0, 1, 4],
-      [Filter.SVGF, 0, 0, 4, 0, 0, 0, 1],
+      [Filter.SVGF, 0, 0, 4, 0, 0, 1],
       [Filter.Atrous, 0, 0, 0, 1],
       [Filter.SVGF, 0, 0, 0, 1],
       [Filter.ASVGF, 0, 0, 0, 1],
       [Filter.SVGF, 0, 0, 0, 2],
-      [Filter.ASVGF, 0, 0, 0, 1, 1],
-      [Filter.SVGF, 0, 0, 1, 0, 0, 1],
-      [Filter.SVGF, 0, 1, 0, 0, 0, 1],
+      [Filter.SVGF, 0, 0, 1, 0, 1],
+      [Filter.SVGF, 0, 1, 0, 0, 1],
     ]) {
       const history = new ArrayBuffer(count * 64),
         floats = new Float32Array(history),
@@ -157,7 +155,7 @@ it('denoises frozen samples, preserves deterministic detail, and adapts temporal
         struct Face{plane:vec3f} const faces=array<Face,1>(Face(vec3f(0,0,1)));
         struct Frame{counter:u32} const frame=Frame(1u);
         fn fixtureGeometry(slot:u32)->HistorySample{let bucket=slot/SAMPLE_CAPACITY;return HistorySample(GIState(10u,1u,0u,0u),vec3f(f32(bucket%4u)+0.5,f32(bucket/4u)+0.5,-2),0u,${missing ? 0 : 1}u,0u,1u,vec3f(0),1.0);}
-        ${!transport ? 'fn loadCurrentGeometry(slot:u32)->HistorySample{return fixtureGeometry(slot);}' : ''}
+        fn loadCurrentGeometry(slot:u32)->HistorySample{return fixtureGeometry(slot);}
         fn loadCurrentSample(slot:u32)->HistorySample{var s=fixtureGeometry(slot);let bucket=slot/SAMPLE_CAPACITY;s.contribution=textureLoad(rawImage,vec2u(bucket%4u,bucket/4u),0).rgb;return s;}
         fn loadPreviousSample(slot:u32)->HistorySample{var s=fixtureGeometry(slot);s.birth=${sourceConfidence === 2 || (!sourceConfidence && !frozenNoise) ? 42 : 1}u;s.contribution=vec3f(1);return s;}
         fn projectHistorySampleInView(s:HistorySample,m:mat4x4f)->vec3f{return vec3f(s.position.xy,2);}
@@ -166,7 +164,7 @@ it('denoises frozen samples, preserves deterministic detail, and adapts temporal
         ${x.bindStorageTexture('rawImage', 'read-only', raw, true)}
         ${x.bindStorageTexture('outputImage', 'write-only', output, true)}
         ${filter === Filter.ASVGF ? x.bindStorageTexture('probes', 'read-only', probes, true) : ''}
-        ${temporalShader(filter, Boolean(transport), sourceConfidence < 3, Boolean(missing), { ...defaultReconstructionOptions, maxHistory: historyLimit }, sourceConfidence >= 3 ? 'gi' : 'mc')}
+        ${temporalShader(filter, sourceConfidence < 3, Boolean(missing), { ...defaultReconstructionOptions, maxHistory: historyLimit }, sourceConfidence >= 3 ? 'gi' : 'mc')}
       `,
       });
       const readback = device.createBuffer({
@@ -229,7 +227,7 @@ it('denoises frozen samples, preserves deterministic detail, and adapts temporal
         gpu.writeBuffer(
           camera,
           0,
-          new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+          new Float32Array([1, 0, 0, 0, 32, 0, 0, 0, 32, 0, 0, 0, 32])
         );
         const spatialEncoder = device.createCommandEncoder();
         for (const [iteration, step] of [1, 2, 4, 8].entries()) {

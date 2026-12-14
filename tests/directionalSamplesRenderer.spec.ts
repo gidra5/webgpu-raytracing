@@ -19,7 +19,6 @@ it.each([
     document.body.append(canvas);
     const state = createTestState();
     state.setSettings({
-      directionalSamples: true,
       randomSeed: 42,
       skybox: SkyboxType.None,
       sunIntensity: 0,
@@ -49,7 +48,7 @@ it.each([
       },
       rayBudget: { enabled: true, scaling: 'per-pixel', perPixel: 1 },
     });
-    expect(state.store.gi.enabled).toBe(false);
+    expect(state.store.gi.enabled).toBe(true);
     const renderer = await createRenderer(canvas, state),
       gpu = renderer.debugGPU!,
       errors: string[] = [];

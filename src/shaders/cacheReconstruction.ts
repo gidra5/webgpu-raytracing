@@ -249,6 +249,7 @@ export function cacheReconstructionShader(
     ${f.physical ? 'if materials[faces[sample.faceIdx].materialIdx].metallic<0.{sample.directionDirect=donor.directionDirect;}' : 'sample.direction=donor.direction;sample.directionPDF=donor.directionPDF;sample.directionDirect=donor.directionDirect;'}
     if cacheFindExact(sample)!=CACHE_NONE{sample.objectIdx=MISS_OBJECT;return sample;}
     let candidate=directionalTaylor(donor,sample);let bounded=cacheReconstructionLimit(sample,donor,chosen.cell,candidate);
+    ${f.gi ? 'sample.gi=GIState(0u,frame.counter+1u,0u,0u);sample.giError=1.;' : ''}
     sample.contribution=bounded.xyz;sample.directionUpdates=0u;sample.birth=frame.counter+1u;sample.weight=1.;sample.priority=0u;
     if bounded.w>=1.{
       let chart=radianceGradientChart(sample.faceIdx,sample.objectIdx);let delta=vec4f(radianceGradientUV(chart,sample.position-donor.position),directionalCoordinates(sample)-directionalCoordinates(donor));

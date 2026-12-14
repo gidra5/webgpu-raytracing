@@ -101,9 +101,10 @@ export function pointPoolWGSL(
     `
     }
     fn pointPoolInvalidateClassification(point:u32){if point<pointPool.capacity{let at=pointPool.capacity*${words}u+point;pointPoolStore(at,pointPoolLoad(at)&0xfffffff3u);}}
-    // The mark holds live-reference, prediction provenance, classification-valid
-    // and missing-current-direct bits (0, 1, 2 and 3 respectively), followed by
-    // a 28-bit classification-frame stamp.
+    // Bits 0..2 hold live-reference, prediction provenance and classification
+    // validity. Physical points add a missing-direct bit and 28-bit stamp.
+    // Diffuse points instead add a 5-bit layer and 24-bit stamp.
+    // Shared GI excludes both stamp modes and uses bits 4..8 for layer and plane.
     // Clearing only bit zero preserves provenance through ordinary reprojection.
     fn pointPoolMark(point:u32){pointPoolStore(pointPool.capacity*${words}u+point,pointPoolLoad(pointPool.capacity*${words}u+point)|(1u));}
     fn pointPoolUnmark(point:u32){pointPoolStore(pointPool.capacity*${words}u+point,pointPoolLoad(pointPool.capacity*${words}u+point)&(0xfffffffeu));}
@@ -201,6 +202,7 @@ export function createPointPool(
     const { words, maxBytes, reservePageBinding, splitOptical } = configured();
     const split = !!(
       splitOptical &&
+      reservePageBinding &&
       gpu.device.limits.maxStorageBuffersPerShaderStage >= 16 &&
       words !== undefined &&
       sparseRecordFields(words).optical

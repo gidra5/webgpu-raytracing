@@ -133,6 +133,10 @@ if (![16, 32, 64].includes(chunkSize))
 const server = await createServer({
   // Only this isolated Vite process injects the alternate map encoder.
   plugins: [
+    process.env.REUSE_LAB === '1' &&
+      (await import('./support/reuse-lab.mjs')).default,
+    process.env.COVERAGE_SWEEP === '1' &&
+      (await import('./support/coverage-sweep.mjs')).default,
     (!options.replay?.application || options.replay.originalOrder) && {
       name: 'benchmark-original-order',
       enforce: 'pre',

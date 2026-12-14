@@ -18,7 +18,6 @@ it('keeps the sky radiance when a saved glass chain resumes into a miss', async 
   const state = createTestState();
   state.setSettings({
     shadingModel: ShadingModel.MetallicRoughness,
-    directionalSamples: true,
     skybox: SkyboxType.Plain,
     sunIntensity: 0,
     environmentIntensity: 1,

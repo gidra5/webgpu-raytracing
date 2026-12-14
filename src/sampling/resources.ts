@@ -1,6 +1,6 @@
 import { batch, createEffect, createSignal, onCleanup } from 'solid-js';
 import type { GPUContext } from '../gpu';
-import { usesTransportHistory, type AppState } from '../store';
+import { type AppState } from '../store';
 import { SamplingClock, SamplingMethod, SOBOL_DIMENSIONS } from './types';
 import { rSequenceSteps, samplingUniformBytes } from './rsequence';
 import sobol from './sobol.json';
@@ -84,9 +84,7 @@ export function createSamplingResources(gpu: GPUContext, state: AppState) {
   );
   const [texture, setTexture] = createSignal(placeholder);
   const [method, setMethod] = createSignal(
-    usesTransportHistory(state.store)
-      ? SamplingMethod.WhiteNoise
-      : state.store.sampling.method
+      state.store.sampling.method
   );
   let active = SamplingMethod.Sobol,
     pack: PackID | undefined,
@@ -104,18 +102,13 @@ export function createSamplingResources(gpu: GPUContext, state: AppState) {
     | undefined;
   createEffect(() => {
     const requested = state.store.sampling.method;
-    const method = usesTransportHistory(state.store)
-      ? SamplingMethod.WhiteNoise
-      : requested;
+    const method = requested;
     const token = ++generation;
     pending = (async () => {
       let next: GPUTexture | undefined;
       let nextPack: PackID | undefined;
       let nextActive = method;
-      let reason =
-        method !== requested
-          ? 'Transport uses the independent compatibility sampler.'
-          : '';
+      let reason='';
       try {
         if (method <= SamplingMethod.STBN) {
           nextPack = method === SamplingMethod.FAST ? 'fast' : 'stbn';

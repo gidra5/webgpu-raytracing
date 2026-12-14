@@ -74,7 +74,8 @@ export function injectMigration(code, id) {
     return next;
   }
   if (!id.endsWith('/src/render.ts')) return;
-  const end = 'secondaryCache.begin(encoder, dispatchRescue, geometryChanged);';
+  const end = code.match(/secondaryCache\.begin\([^;]*\);/)?.[0];
+  if (!end) throw Error('Missing migration call');
   const at = code.indexOf(end);
   const start = code.indexOf(
     'if (',

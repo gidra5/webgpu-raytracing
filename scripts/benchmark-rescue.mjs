@@ -176,7 +176,7 @@ try {
             graceSamples: grace,
             policy: SampleRetention.KeepFirst,
           },
-          gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: samples },
+          gi: { enabled: false, bouncesDepth: 1 },
           reconstruction: ReconstructionFilter.None,
           reconstructionOptions: { emaEnabled: false, fillHoles: false },
           bloom: { enabled: false },

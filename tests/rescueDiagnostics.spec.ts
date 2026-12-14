@@ -19,7 +19,7 @@ it('captures GPU assignment failures separately from excluded domains and overfl
     multiview: { reprojectionCapacityScale: 1 },
     reprojection: { secondaryPlanes: true, secondaryDepthResolution: 16 },
     gBuffer: { layers: 2, samples: 1, policy: SampleRetention.KeepFirst },
-    gi: { enabled: false, samplesPerBounce: 1 },
+    gi: { enabled: false },
   });
   let renderer: Awaited<ReturnType<typeof createRenderer>> | undefined;
   try {

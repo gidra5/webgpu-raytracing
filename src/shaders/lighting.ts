@@ -4,7 +4,6 @@ import {
   MeshLightSampling,
   VisibilityMode,
   ShadingModel,
-  usesTransportHistory,
   type RendererSettings,
 } from '../store';
 export function visibilityOptions(
@@ -12,16 +11,14 @@ export function visibilityOptions(
   runtime = false
 ): [number | string, VisibilityMode] {
   let mode =
-    usesTransportHistory(settings) ||
-    (settings.shadingModel !== ShadingModel.Diffuse &&
-      settings.sampling.visibilityMode >= VisibilityMode.RatioRR)
+    settings.shadingModel !== ShadingModel.Diffuse &&
+    settings.sampling.visibilityMode >= VisibilityMode.RatioRR
       ? VisibilityMode.Off
       : settings.sampling.visibilityMode;
   if (
     mode === VisibilityMode.Off &&
     settings.meshLightSampling === MeshLightSampling.AnalyticDiffuse &&
-    settings.shadingModel === ShadingModel.Diffuse &&
-    !usesTransportHistory(settings)
+    settings.shadingModel === ShadingModel.Diffuse
   )
     mode = VisibilityMode.RatioScale;
   return [
@@ -36,7 +33,7 @@ export function visibilityOptions(
 }
 export const effectiveMeshSampling = (s: RendererSettings) =>
   s.meshLightSampling === MeshLightSampling.AnalyticDiffuse &&
-  (s.shadingModel !== ShadingModel.Diffuse || usesTransportHistory(s))
+  s.shadingModel !== ShadingModel.Diffuse
     ? MeshLightSampling.Area
     : s.meshLightSampling;
 export default (

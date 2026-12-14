@@ -19,7 +19,6 @@
     "assets:prepare": "node --max-old-space-size=8192 scripts/assets.mjs prepare",
     "assets:serve": "node scripts/serve-assets.mjs",
     "capture": "node scripts/capture.mjs",
-    "benchmark:transport": "node scripts/benchmark-transport.mjs",
     "benchmark:gi": "node scripts/benchmark-gi.mjs",
     "benchmark:multiview": "node scripts/benchmark-multiview.mjs",
     "benchmark:renderer": "node scripts/benchmark-renderer.mjs",

@@ -148,15 +148,6 @@ try {
     });
     if (!(await qualitySection.evaluate((e) => e.open)))
       await qualitySection.locator(':scope > summary').click();
-    const transportSection = page.locator('details').filter({
-      has: page.locator('summary', {
-        hasText: 'Sample transport (experimental)',
-      }),
-    });
-    if (!(await transportSection.evaluate((e) => e.open))) {
-      await transportSection.locator(':scope > summary').focus();
-      await page.keyboard.press('Enter');
-    }
     await page.getByLabel('Resolution scale', { exact: true }).fill('0.25');
     await page.keyboard.press('Tab');
     assert.equal(
@@ -164,6 +155,12 @@ try {
         () => window.rendererTest.state.store.resolutionScale
       ),
       0.25
+    );
+    await page.evaluate(() =>
+      window.rendererTest.state.setSettings({
+        rayBudget: { enabled: true },
+        reprojection: { enabled: true, secondaryPlanes: true },
+      })
     );
     const giSection = page.locator('details').filter({
       has: page.locator('summary', { hasText: /^GI accumulation$/ }),
@@ -182,20 +179,6 @@ try {
       0
     );
     await page.getByLabel('Bounces', { exact: true }).fill('1');
-    await page.keyboard.press('Tab');
-    const samplesControl = page.getByLabel('Samples per frame', {
-      exact: true,
-    });
-    await samplesControl.fill('2');
-    await page.keyboard.press('Tab');
-    assert.equal(
-      await page.evaluate(
-        () => window.rendererTest.state.store.gi.samplesPerBounce
-      ),
-      2
-    );
-    // Keep the two-sample workload by default; allow isolation at other counts.
-    await samplesControl.fill(process.env.VERIFY_SAMPLES_PER_FRAME ?? '2');
     await page.keyboard.press('Tab');
     for (const label of [
       'Depth layers',
@@ -261,20 +244,6 @@ try {
       path: '.cache/captures/ui-memory-limits-' + viewport.width + '.png',
     });
     await page.getByRole('tab', { name: 'Render', exact: true }).click();
-    assert.equal(
-      await page.getByLabel('Movement method', { exact: true }).inputValue(),
-      '0'
-    );
-    const giMetrics = await page.evaluate(async () => {
-      const t = window.rendererTest;
-      await t.renderer.renderFrame(performance.now());
-      return await t.renderer.inspectGI();
-    });
-    assert.ok(giMetrics.closestQueries > 0, JSON.stringify(giMetrics));
-    assert.ok(giMetrics.referencePaths > 0);
-    assert.ok(giMetrics.radianceCacheHits > 0);
-    assert.equal(giMetrics.invalidUpdates, 0);
-    assert.equal(giMetrics.negativeRadiance, 0);
     const coherenceBefore = await page.evaluate(() => ({
       value: window.rendererTest.state.store.gi.coherentSampling,
       revision: window.rendererTest.state.runtime.historyRevision,
@@ -288,108 +257,14 @@ try {
       return {
         value: t.state.store.gi.coherentSampling,
         revision: t.state.runtime.historyRevision,
-        metrics: await t.renderer.inspectGI(),
       };
     });
     assert.equal(coherenceAfter.value, !coherenceBefore.value);
     assert.equal(coherenceAfter.revision, coherenceBefore.revision);
-    assert.ok(coherenceAfter.metrics.referencePaths > 0);
-    assert.equal(coherenceAfter.metrics.invalidUpdates, 0);
-    assert.equal(coherenceAfter.metrics.negativeRadiance, 0);
-    assert.ok(giMetrics.inViewCacheMisses >= 0);
-    assert.ok(giMetrics.historyRetained >= 0);
-    const probabilityControl = page.getByLabel('Pixel rendering probability', {
-      exact: true,
-    });
-    await probabilityControl.fill('0');
     await page.keyboard.press('Tab');
-    const reprojectionOnly = await page.evaluate(async () => {
-      const t = window.rendererTest,
-        revision = t.state.runtime.historyRevision;
-      const before = await t.renderer.inspectSamples(20, 20);
-      await t.renderer.renderFrame(performance.now());
-      return {
-        before,
-        after: await t.renderer.inspectSamples(20, 20),
-        metrics: await t.renderer.inspectGI(),
-        revision,
-        afterRevision: t.state.runtime.historyRevision,
-      };
-    });
-    assert.deepEqual(reprojectionOnly.after, reprojectionOnly.before);
-    assert.equal(reprojectionOnly.metrics.referencePaths, 0);
-    assert.equal(reprojectionOnly.metrics.historyFreshPrimary, 0);
-    assert.equal(reprojectionOnly.afterRevision, reprojectionOnly.revision);
-    await probabilityControl.fill('1');
-    await page.keyboard.press('Tab');
-    await page
-      .getByRole('button', { name: 'Read GI statistics', exact: true })
-      .click();
-    await page.waitForFunction(() =>
-      document
-        .querySelector('.settings-panel')
-        ?.textContent?.includes('radiance-cache hits')
-    );
     await page.screenshot({
       path: '.cache/captures/ui-gi-' + viewport.width + '.png',
     });
-    await page.getByLabel('Movement method', { exact: true }).selectOption('2');
-    const selectedMethod = await page.evaluate(() => ({
-      method: window.rendererTest.state.store.transport.method,
-      error: window.rendererTest.state.runtime.error,
-    }));
-    assert.equal(selectedMethod.method, 2, JSON.stringify(selectedMethod));
-    assert.equal(
-      await page
-        .getByLabel('Shared indirect lighting', { exact: true })
-        .isChecked(),
-      true
-    );
-    assert.equal(
-      await page.getByLabel('Indirect coverage', { exact: true }).count(),
-      0
-    );
-    await page.evaluate(async () => {
-      await window.rendererTest.renderer.renderFrame(performance.now());
-    });
-    assert.equal(
-      await page.getByLabel('Movement method', { exact: true }).inputValue(),
-      '2'
-    );
-    assert.equal(
-      await page
-        .getByLabel('Verification probability', { exact: true })
-        .inputValue(),
-      '0.25'
-    );
-    await page
-      .getByRole('button', { name: 'Read transport statistics', exact: true })
-      .click();
-    await page.waitForFunction(() =>
-      document
-        .querySelector('.settings-panel')
-        ?.textContent?.includes('intersection queries')
-    );
-    const transportSize = await page
-      .locator('.settings-panel')
-      .evaluate((e) => ({
-        right: e.getBoundingClientRect().right,
-        bottom: e.getBoundingClientRect().bottom,
-        scroll: document.documentElement.scrollWidth,
-      }));
-    assert.ok(
-      transportSize.right <= viewport.width &&
-        transportSize.bottom <= viewport.height &&
-        transportSize.scroll <= viewport.width
-    );
-    assert.equal(
-      await page.evaluate(() => !!document.pointerLockElement),
-      false
-    );
-    await page.screenshot({
-      path: '.cache/captures/ui-transport-' + viewport.width + '.png',
-    });
-    await page.getByLabel('Movement method', { exact: true }).selectOption('0');
     assert.equal(
       await page
         .getByLabel('Shared indirect lighting', { exact: true })
@@ -409,7 +284,6 @@ try {
       memory,
       settingsPanel: 'fits',
       tabs: 'keyboard and mouse',
-      transport: 'keyboard disclosure, settings, statistics, viewport fit',
     });
   }
   await page.setViewportSize({ width: 640, height: 360 });
@@ -418,7 +292,7 @@ try {
     t.state.setSettings({
       resolutionScale: 0.25,
       camera: { projectionType: 1, circleOfConfusion: 0.08 },
-      gi: { enabled: false, samplesPerBounce: 2 },
+      gi: { enabled: false },
       gBuffer: { layers: 1, samples: 16, policy: 2 },
       pixelRenderProbability: 1,
     });

@@ -5,7 +5,8 @@ import { sparseRecordFields } from '../sparseHistory';
 export function rayPressureWGSL(
   words: number,
   capacity: number,
-  samples: number
+  samples: number,
+  singleDisplay = false
 ) {
   const f = sparseRecordFields(words);
   return /*wgsl*/ `
@@ -20,38 +21,69 @@ export function rayPressureWGSL(
   rescueInput.transientControl[1]=select(1u,(groups+255u)/256u,release>0u);
   rescueInput.transientControl[2]=1u;
 }
-fn rayPressureProtected(handle:u32)->bool{
-  // Classification already checked visibility and directional eligibility.
-  let destination=rescueValue(4u+handle);
-  if destination!=CACHE_NONE{return (atomicLoad(&rescueInput.inverse[destination])&0x7fffffffu)<=${samples}u;}
-  let at=(handle-1u)*${words}u;let state=pointPoolLoad(at+${f.connection + 14}u);
-  if state==0u||(state&(CONNECTION_CLOSED|CONNECTION_RESOLVED))!=0u{return false;}
-  // A current-view unfinished path is coverage in progress, not an eviction
-  // candidate just because it has not produced its first radiance observation.
-  var sample:HistorySample;
-  sample.position=bitcast<vec3f>(vec3u(pointPoolLoad(at),pointPoolLoad(at+1u),pointPoolLoad(at+2u)));
-  sample.directionOutgoing=bitcast<vec3f>(vec3u(pointPoolLoad(at+${f.direction + 8}u),pointPoolLoad(at+${f.direction + 9}u),pointPoolLoad(at+${f.direction + 10}u)));
-  if !directionalSameView(sample){return false;}
-  let p=projectHistorySample(sample);if p.z<=0.||any(p.xy<vec2f(0))||any(p.xy>=viewportf){return false;}
-  let surface=primaryRasterSurface(vec2u(p.xy),0u);
-  return surface.face==pointPoolLoad(at+3u)&&surface.object==(pointPoolLoad(at+7u)&0x7fffffffu);
+// Rank pressure candidates using the compact query header and current raster.
+// The second word is the pixel whose estimated coverage this point protects.
+// No dependence on the previous frame's classification or on path radiance.
+fn rayPressureCandidate(slot:u32,handle:u32)->vec2u{
+  if handle==0u{return vec2u(CACHE_NONE);}
+  let sample=cacheQuerySample(slot);
+  let p=projectHistorySample(sample);
+  if !(p.z>0.&&all(p.xy>=vec2f(0))&&all(p.xy<viewportf)){return vec2u(0u,CACHE_NONE);}
+  let xy=vec2u(p.xy);
+  let peel=${singleDisplay ? 'displayPeel(xy)' : '0u'};
+  if peel==CACHE_NONE{return vec2u(0u,CACHE_NONE);}
+  let surface=primaryRasterSurface(xy,peel);
+  let matches=surface.object==sample.objectIdx&&surface.face==sample.faceIdx;
+  let record=handle-1u;
+  let state=pointPoolRecordWord(record,${f.connection + 14}u);
+  let same=directionalSameView(sample);
+  let pending=state!=0u&&(state&(CONNECTION_CLOSED|CONNECTION_RESOLVED))==0u;
+  if pending&&same&&matches{return vec2u(CACHE_NONE);}
+  let weak=slot>=CACHE_PRIMARY_CELLS*SAMPLE_CAPACITY||peel!=0u;
+  if !matches||pending{return vec2u(select(1u,0u,weak),CACHE_NONE);}
+  if !same&&bitcast<f32>(pointPoolRecordWord(record,${f.direction + 3}u))<=0.{
+    // An optical map may still be useful even when the original ray changed.
+    ${f.optical ? `if pointPoolRecordWord(record,${f.optical}u)==0u{return vec2u(0u,CACHE_NONE);}` : 'return vec2u(0u,CACHE_NONE);'}
+  }
+  return vec2u(select(3u,2u,weak||!same),xy.x+u32(viewportf.x)*xy.y);
+}
+// This census runs only on pool pressure. The ordinary presentation pass
+// clears and repopulates inverse with exact results after admission.
+@compute @workgroup_size(64) fn rayCountPressure(@builtin(global_invocation_id) id:vec3u){
+  let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS||atomicLoad(&rayPriorities.control.pressureRemaining)==0u{return;}
+  let base=cacheBase(cell);let count=cacheCount(cell);
+  for(var k=0u;k<count;k++){
+    let candidate=rayPressureCandidate(base+k,cachePointHandle(base+k,true));
+    if candidate.y!=CACHE_NONE{atomicAdd(&rescueInput.inverse[candidate.y],1u);}
+  }
 }
 @compute @workgroup_size(64) fn rayReleasePressure(@builtin(global_invocation_id) id:vec3u){
-  let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS||atomicLoad(&rayPriorities.control.pressureRemaining)==0u{return;}
-  let count=cacheCount(cell);let base=cacheBase(cell);var slot=CACHE_NONE;var worst:HistorySample;
+  rayReleaseCell(rescueInvocation(id),false);
+}
+@compute @workgroup_size(64) fn rayReleaseSurplus(@builtin(global_invocation_id) id:vec3u){
+  rayReleaseCell(rescueInvocation(id),true);
+}
+fn rayReleaseCell(cell:u32,surplus:bool){
+  if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS||atomicLoad(&rayPriorities.control.pressureRemaining)==0u{return;}
+  let count=cacheCount(cell);let base=cacheBase(cell);var slot=CACHE_NONE;var worst:HistorySample;var rank=CACHE_NONE;
   for(var k=0u;k<count;k++){
-    let handle=cachePointHandle(base+k,true);if handle==0u||rayPressureProtected(handle){continue;}
-    let at=(handle-1u)*${words}u;var key:HistorySample;key.birth=pointPoolLoad(at+8u);${f.priority ? `key.priority=pointPoolLoad(at+${f.priority}u);` : ''}
-    if slot==CACHE_NONE||sampleBefore(worst,key){slot=k;worst=key;}
+    let handle=cachePointHandle(base+k,true);
+    let candidate=rayPressureCandidate(base+k,handle);
+    if candidate.x==CACHE_NONE||candidate.x>rank{continue;}
+    if candidate.y!=CACHE_NONE{
+      if !surplus||atomicLoad(&rescueInput.inverse[candidate.y])<=${samples}u{continue;}
+    }
+    var key:HistorySample;key.birth=pointPoolRecordWord(handle-1u,8u);${f.priority ? `key.priority=pointPoolRecordWord(handle-1u,${f.priority}u);` : ''}
+    if candidate.x<rank||sampleBefore(worst,key){rank=candidate.x;slot=k;worst=key;}
   }
   if slot==CACHE_NONE{return;}
-  let query=cacheCurrent(base+slot);var slots=0u;var visible=0u;var destination=CACHE_NONE;
-  // Evict a complete radiance-query group. Removing only one realized branch
-  // would change the represented reflection/refraction mixture.
+  let query=cacheQuerySample(base+slot);var slots=0u;var visible=0u;var destination=CACHE_NONE;
+  // Remove a complete query group, never one realized branch of a mixture.
   for(var k=0u;k<count;k++){
-    if !specularSameQuery(query,cacheCurrent(base+k)){continue;}
-    let handle=cachePointHandle(base+k,true);if rayPressureProtected(handle){return;}slots++;
-    let pixelDestination=rescueValue(4u+handle);if pixelDestination!=CACHE_NONE{visible++;destination=pixelDestination;}
+    if !specularSameQuery(query,cacheQuerySample(base+k)){continue;}
+    let candidate=rayPressureCandidate(base+k,cachePointHandle(base+k,true));
+    if candidate.x==CACHE_NONE{return;}slots++;
+    if candidate.y!=CACHE_NONE{if !surplus{return;}visible++;destination=candidate.y;}
   }
   var remaining=atomicLoad(&rayPriorities.control.pressureRemaining);
   var claimed=0u;
@@ -70,7 +102,7 @@ fn rayPressureProtected(handle:u32)->bool{
     }
   }
   for(var k=count;k>0u;k--){
-    if !specularSameQuery(query,cacheCurrent(base+k-1u)){continue;}
+    if !specularSameQuery(query,cacheQuerySample(base+k-1u)){continue;}
     let handle=cachePointHandle(base+k-1u,true);cacheRemoveSpecular(cell,k-1u);pointPoolRelease(handle-1u);
   }
 }

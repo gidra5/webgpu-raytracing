@@ -28,7 +28,7 @@ it('classifies visibility once per sample and matches inline presentation withou
           secondaryDepthResolution: 32,
         },
         gBuffer: { layers: 2, samples: 1, policy: SampleRetention.KeepFirst },
-        gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+        gi: { enabled: false, bouncesDepth: 1 },
         bloom: { enabled: false },
         motionBlur: { enabled: false },
       });

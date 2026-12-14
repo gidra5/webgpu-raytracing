@@ -44,9 +44,10 @@ export function cacheGIPublishLookup(
             let identity=pointPoolLoad(base+7u);if identity!=packedIdentity||pointPoolLoad(base+3u)!=point.faceIdx{continue;}
             let position=bitcast<vec3f>(vec3u(pointPoolLoad(base),pointPoolLoad(base+1u),pointPoolLoad(base+2u)));
             // Exact matching intentionally has no maturity/reference-mark test.
-            if exactPlane&&all(position==point.position){result.slot=physical|0x80000000u;return result;}
+            if exactPlane&&all(position==point.position)&&giMatchesDirection(point,physical){result.slot=physical|0x80000000u;return result;}
             if !priorCell||identity==MISS_OBJECT||!pointPoolReferenced(physical)||(pointPoolLoad(pointPool.capacity*${words}u+physical)&2u)!=0u{continue;}
             let delta=position-point.position;let metric=dot(delta,delta);if !(metric<=best){continue;}
+            if !giCompatibleDirection(point,physical){continue;}
             let birth=pointPoolLoad(base+8u);let updated=pointPoolLoad(base+${fields.state + 1}u);
             if birth==0u||birth>frame.counter||updated==0u||pointPoolLoad(base+${fields.state}u)<4u{continue;}
             let radiance=bitcast<vec3f>(vec3u(pointPoolLoad(base+4u),pointPoolLoad(base+5u),pointPoolLoad(base+6u)));

@@ -825,6 +825,10 @@ export async function createGPU(context: GPUCanvasContext) {
     const code = module.code;
     if (/\bpointPool\s*:\s*PointPool\b/.test(code)) {
       const count = (code.match(/\bvar\s*<\s*storage\b/g) ?? []).length;
+      if (count > device.limits.maxStorageBuffersPerShaderStage)
+        throw new Error(
+          `${x.entryPoint ?? 'main'} needs ${count} storage buffers. The device supports ${device.limits.maxStorageBuffersPerShaderStage} per shader stage.`
+        );
       pointPoolStorageBindings = Math.max(
         pointPoolStorageBindings,
         count -

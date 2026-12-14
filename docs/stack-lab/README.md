@@ -2,6 +2,8 @@
 
 [Measured results](results.md) collects the recall tiers, paired retention and frame timings for completed runs. [Run arguments](options.json) records the settings for the scripted sweeps.
 
+[Stack and DIRT](dirt.md) compares six-view construction on the same scenes and measures the additional cost of secondary planes.
+
 ## Relaxed depth ties and previous-frame overflow rejection
 
 The renderer still uses Stack. On dense meshes it now groups opaque and cutout draws by material requirements, partitions triangles by longest centroid axis, and skips extra auxiliary rescans on the scaled grid. The permutation is shared across instances and maps back to original face IDs. The hardware still selects the nearest front. Changing draw order can change which coincident triangle wins. Small scenes, including Reference, retain their original draw order.

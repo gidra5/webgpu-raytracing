@@ -24,7 +24,7 @@ it('reprojects flat mirror and glass paths over large translations with exact Sn
   try {
     const p = await gpu.computePipelineAsync({
       shader: (x) => `
-      ${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, false, sparseHistoryLayout([{ width: 1, height: 1, layers: 1 }], 1, 127, true))}
+      ${sampleHistoryTypes(1, 1, false, true, false, sparseHistoryLayout([{ width: 1, height: 1, layers: 1 }], 1, 127, true))}
       const f32max=3.402823e38;const PI=3.141592653589793;
       struct Face{p0:vec3f,e1:vec3f,e2:vec3f,plane:vec4f,materialIdx:u32}
       struct Model{world:mat4x4f,inverseWorld:mat4x4f}

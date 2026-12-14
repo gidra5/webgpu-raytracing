@@ -35,7 +35,7 @@ it.each([1.5, 2])(
         cellFootprint,
       },
       gBuffer: { layers: 4, samples: 1, policy: SampleRetention.KeepFirst },
-      gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+      gi: { enabled: false, bouncesDepth: 1 },
       reconstructionOptions: { fillHoles: false, emaEnabled: false },
       bloom: { enabled: false },
       motionBlur: { enabled: false },
@@ -198,7 +198,7 @@ it.each([SampleRetention.ReplaceOldest, SampleRetention.UniformReservoir])(
         secondaryDepthResolution: 16,
       },
       gBuffer: { layers: 2, samples: 1, policy },
-      gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+      gi: { enabled: false, bouncesDepth: 1 },
       bloom: { enabled: false },
       motionBlur: { enabled: false },
     });

@@ -1,7 +1,12 @@
 import { expect, it } from 'vitest';
 import { quat, vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
-import { NormalsType, SampleRetention, SkyboxType } from '../src/store';
+import {
+  cacheRecordWords,
+  NormalsType,
+  SampleRetention,
+  SkyboxType,
+} from '../src/store';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
 import { sparseRecordFields } from '../src/sparseHistory';
@@ -107,18 +112,23 @@ it.each([
       const poolWords = new Uint32Array(
         await renderer.readBuffer('Stable cache point pool')
       );
-      const words = policy === SampleRetention.UniformReservoir ? 14 : 13;
+      const words = cacheRecordWords(state.store);
       const fields = sparseRecordFields(words);
       const keys = new Set<string>();
       const prior = new Map<string, number[]>();
       let unique = 0;
       for (let point = 0; point < poolWords[0]; point++) {
         const at = 4 + point * words;
-        if (!poolWords[at + 8] || !poolWords[4 + poolWords[2] * words + point])
+        if (
+          !poolWords[at + 8] ||
+          !(poolWords[4 + poolWords[2] * words + point] & 1)
+        )
           continue;
-        const key = [...poolWords.slice(at, at + 4), poolWords[at + 7]].join(
-          '/'
-        );
+        const key = [
+          ...poolWords.slice(at, at + 4),
+          poolWords[at + 7],
+          ...poolWords.slice(at + fields.direction, at + fields.direction + 3),
+        ].join('/');
         expect(keys.has(key), 'duplicate physical point ' + key).toBe(false);
         keys.add(key);
         prior.set(key, [
@@ -132,13 +142,12 @@ it.each([
       const workset = renderer.memoryReport.resources.find(
         (r) => r.label === 'Shared cache GI workset'
       )!;
-      expect(workset.bytes).toBeLessThan(poolWords[2] * 21 + 2048);
+      expect(workset.bytes).toBe(poolWords[2] * 32);
       const samples = await renderer.inspectSecondary();
       expect(samples.some((s) => s.view > 0 && s.gi && !s.gi.primary)).toBe(
         true
       );
       expect(samples.some((s) => s.gi && s.gi.updates > 0)).toBe(true);
-      expect(await renderer.inspectGI()).toBeNull();
       expect(samples.every((s) => s.radiance.every(Number.isFinite))).toBe(
         true
       );
@@ -166,7 +175,11 @@ it.each([
       for (let point = 0; point < after[0]; point++) {
         const at = 4 + point * words;
         if (!(after[4 + after[2] * words + point] & 1)) continue;
-        const key = [...after.slice(at, at + 4), after[at + 7]].join('/');
+        const key = [
+          ...after.slice(at, at + 4),
+          after[at + 7],
+          ...after.slice(at + fields.direction, at + fields.direction + 3),
+        ].join('/');
         expect(
           surviving.has(key),
           'duplicate physical point after turning'

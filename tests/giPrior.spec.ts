@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createGPU } from '../src/gpu';
-import { giPriorWGSL } from '../src/shaders/giPrior';
+import { giPriorWGSL } from './support/giPrior';
 
 it('accepts only mature, local, same-triangle and same-side GI priors', async () => {
   const gpu = await createGPU(

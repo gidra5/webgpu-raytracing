@@ -34,7 +34,6 @@ it.each([82, 169])(
     );
     const settings = structuredClone(defaultSettings);
     settings.gi.enabled = false;
-    settings.directionalSamples = true;
     settings.gBuffer.layers = 1;
     const shader = secondaryCacheShader(
       settings,
@@ -50,7 +49,6 @@ it.each([82, 169])(
         metadataSlots: 4,
         freshSlots: 2,
         primaryFresh: 2,
-        queueSlots: 0,
         recordWords: words,
         cells: 0,
         primarySlots: 3,
@@ -102,7 +100,7 @@ it.each([82, 169])(
     try {
       const pipeline = gpu.computePipeline({
         shader: (bindings) => `
-      ${sampleHistoryTypes(1, 3, false, 0, undefined, false, true, false, layout)}
+      ${sampleHistoryTypes(1, 3, false, true, false, layout)}
       ${sparseSampleCodec('auxSparse', words)}
       const CACHE_NONE=0xffffffffu;const CACHE_SOURCE_COUNT=3u;
       const viewport=vec2u(1);const viewportf=vec2f(1);

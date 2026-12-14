@@ -25,7 +25,7 @@ it('detects lost, duplicated, unknown and changed-radiance orbit records', async
       secondaryDepthResolution: 8,
     },
     gBuffer: { samples: 1, layers: 2, policy: SampleRetention.KeepFirst },
-    gi: { enabled: false, samplesPerBounce: 1 },
+    gi: { enabled: false },
   });
   const renderer = await createRenderer(canvas, state);
   let validator: Awaited<ReturnType<typeof createRescueValidator>> | undefined;

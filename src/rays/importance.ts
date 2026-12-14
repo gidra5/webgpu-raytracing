@@ -17,16 +17,17 @@ export const refinementPriority = (
   updates: number,
   error: number,
   age: number,
-  visible: boolean
+  layer: number,
+  auxiliaryDistance = 0
 ) =>
-  (visible ? 1 : 0.25) *
+  (1 / ((1 + Math.max(0, layer)) * (1 + Math.max(0, auxiliaryDistance)))) *
   (1 / Math.sqrt(1 + Math.max(0, updates)) +
     Math.max(0, error) +
     Math.min(Math.max(age, 0) / 64, 1));
 
 export const priorityWGSL = /* wgsl */ `
-fn rayRefinementPriority(updates:u32,error:f32,age:u32,visible:bool)->f32 {
-  return select(.25,1.,visible)*(inverseSqrt(1.+f32(updates))+max(0.,error)+min(f32(age)/64.,1.));
+fn rayRefinementPriority(updates:u32,error:f32,age:u32,layer:u32,auxiliaryDistance:f32)->f32 {
+  return (1./((1.+f32(layer))*(1.+auxiliaryDistance)))*(inverseSqrt(1.+f32(updates))+max(0.,error)+min(f32(age)/64.,1.));
 }
 `;
 

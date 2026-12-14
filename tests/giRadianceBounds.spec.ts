@@ -4,7 +4,7 @@ import { defaultSettings } from '../src/store';
 import { pointPoolWGSL } from '../src/pointPool';
 import { cacheGIShader } from '../src/shaders/cacheGI';
 import { stableCacheGIAddress } from '../src/shaders/cacheGIStable';
-import { giPriorShader } from '../src/shaders/giPrior';
+import { giPriorShader } from './support/giPrior';
 import { cacheGIPublishLookup } from '../src/shaders/cacheGIPublishLookup';
 import { cacheReconstructionMathWGSL } from '../src/shaders/cacheReconstruction';
 import { cacheCellSignatureWGSL } from '../src/shaders/cacheCellSignature';
@@ -92,7 +92,6 @@ it('bounds GI and warm-prior Taylor colors using accepted candidates without ext
     primarySlots: 1,
     recordWords: words,
     primaryFresh: 0,
-    queueSlots: 0,
   });
   const lookupStruct = lookupSource.match(/struct GILookup\{[^}]+\}/)![0];
   const probeSource = stableCacheGIAddress(words);
@@ -147,6 +146,9 @@ it('bounds GI and warm-prior Taylor colors using accepted candidates without ext
         fn cacheCurrentCellPoints(cell:u32)->vec2u{return vec2u(0);}
         fn cacheCurrentCellPoint(range:vec2u,k:u32)->u32{visits++;return selected*4u+select(k,3u,selected==4u)+1u;}
         fn worldNormalForGeometry(geometry:Geometry)->vec3f{return vec3f(0,0,1);}
+        // Isolate spatial fitting with a single shared direction.
+        fn giMatchesDirection(point:HistorySample,index:u32)->bool{return true;}
+        fn giCompatibleDirection(point:HistorySample,index:u32)->bool{return true;}
         fn giFind(point:HistorySample)->u32{return CACHE_NONE;}
         ${declaration(derivativeSource, 'radianceGradientPointAt')}
         ${probeStruct}${declaration(probeSource, 'giProbeHandle')}

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createGPU } from '../src/gpu';
 import { pointPoolWGSL } from '../src/pointPool';
 import { stableCacheGIAddress } from '../src/shaders/cacheGIStable';
-import { giPriorShader } from '../src/shaders/giPrior';
+import { giPriorShader } from './support/giPrior';
 import { cacheGIPublishLookup } from '../src/shaders/cacheGIPublishLookup';
 import {
   radianceGradientMathWGSL,
@@ -185,6 +185,9 @@ it('reconstructs only mature nearby points with the same triangle, instance and 
         fn cacheCount(cell:u32)->u32{return 1u;}
         fn cacheCurrentCellPoints(cell:u32)->vec2u{return vec2u(0);}
         fn cacheCurrentCellPoint(range:vec2u,k:u32)->u32{return selected+1u;}
+        // Isolate spatial fitting with a single shared direction.
+        fn giMatchesDirection(point:HistorySample,index:u32)->bool{return true;}
+        fn giCompatibleDirection(point:HistorySample,index:u32)->bool{return true;}
         fn giFind(point:HistorySample)->u32{return CACHE_NONE;}
         ${declaration(source, 'radianceGradientPointAt')}
         ${declaration(source, 'radianceGradientLookup')}

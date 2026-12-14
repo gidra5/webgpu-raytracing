@@ -23,9 +23,10 @@ it('counts zero-channel GI observations while preserving signed corrections unde
   try {
     const module = device.createShaderModule({
       code: `
-        struct GIAccum {values:array<atomic<u32>,8>}
-        struct History {giAccum:array<GIAccum,4>}
-        @group(0) @binding(0) var<storage,read_write> currentHistory:History;
+        fn giPhysical(s:u32)->u32{return s;}
+      fn giAccumWord(p:u32,c:u32)->u32{return p*8u+c;}
+        struct History {values:array<atomic<u32>,32>}
+        @group(0) @binding(0) var<storage,read_write> cacheGI:History;
         ${giAtomicWGSL}
         @compute @workgroup_size(64)
         fn main(@builtin(global_invocation_id) id:vec3u) {

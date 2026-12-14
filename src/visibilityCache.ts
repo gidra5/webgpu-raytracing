@@ -4,14 +4,12 @@ import {
   VisibilityMode,
   MeshLightSampling,
   ShadingModel,
-  usesTransportHistory,
   type RendererSettings,
 } from './store';
 
 export const VISIBILITY_CELLS = 32768;
 export const VISIBILITY_BYTES = VISIBILITY_CELLS * 64;
 export const ratioVisibilityActive = (s: RendererSettings) =>
-  !usesTransportHistory(s) &&
   s.shadingModel === ShadingModel.Diffuse &&
   (s.sampling.visibilityMode >= VisibilityMode.RatioRR ||
     (s.meshLightSampling === MeshLightSampling.AnalyticDiffuse &&

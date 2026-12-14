@@ -381,7 +381,6 @@ try {
             enabled: !!variant.gi,
 
             bouncesDepth: variant.gi ? 1 : 2,
-            samplesPerBounce: 1,
 
             paused: false,
           },

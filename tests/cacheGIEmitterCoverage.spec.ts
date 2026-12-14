@@ -158,8 +158,7 @@ it('replenishes interior and silhouette coverage after camera movement with full
           'Ceiling emitter failures',
           frame,
           bad.slice(0, 20),
-          await renderer.inspectSamples(bad[0].x, bad[0].y),
-          await renderer.inspectGI()
+          await renderer.inspectSamples(bad[0].x, bad[0].y)
         );
       }
       expect(bad, 'ceiling emitter coverage, frame ' + frame).toEqual([]);

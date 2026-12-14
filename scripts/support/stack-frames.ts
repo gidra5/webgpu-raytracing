@@ -281,7 +281,6 @@ export async function replayFrames(
               ...(shade === 'diffuse'
                 ? {
                     shadingModel: ShadingModel.Diffuse,
-                    directionalSamples: false,
                     gi: { enabled: false },
                   }
                 : {}),
@@ -458,7 +457,7 @@ export async function replayFrames(
               await progress({
                 ...config,
                 phase: 'loaded',
-                directional: state.store.directionalSamples,
+                directional: state.store.rayBudget.enabled,
                 paths: state.store.reprojection.pathReprojection,
                 retention: state.store.gBuffer.policy,
                 shading: state.store.shadingModel,

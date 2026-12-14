@@ -14,7 +14,6 @@ it.each([false, true])(
     const state = createTestState();
     state.setSettings({
       shadingModel: ShadingModel.MetallicRoughness,
-      directionalSamples: true,
       randomSeed: 42,
       skybox: SkyboxType.None,
       sunIntensity: 0,

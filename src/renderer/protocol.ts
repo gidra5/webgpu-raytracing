@@ -47,8 +47,6 @@ export type RendererCommand =
         | 'start'
         | 'stop'
         | 'restartSampling'
-        | 'inspectGI'
-        | 'inspectTransport'
         | 'cacheSnapshot'
         | 'dispose';
     }

@@ -16,14 +16,63 @@ import {
   cacheRecordWords,
   defaultSettings,
   normalizeSettings,
-  usesLegacyGI,
+  usesSharedGI,
+  ProjectionType,
+  ShadingModel,
 } from '../src/store';
 
-it('switches the record layout and disables GI propagation while retaining all optional derivative combinations', () => {
+it('keeps the GI preference while switching in and out of adaptive camera modes', () => {
+  for (const shadingModel of [
+    ShadingModel.Diffuse,
+    ShadingModel.MetallicRoughness,
+  ]) {
+    const active = normalizeSettings(defaultSettings, {
+      shadingModel,
+      gi: { enabled: true },
+      camera: {
+        projectionType: ProjectionType.Perspective,
+        circleOfConfusion: 0,
+      },
+      motionBlur: { enabled: false },
+      rayBudget: { enabled: true },
+      reprojection: {
+        enabled: true,
+        secondaryPlanes: true,
+        secondaryViews: false,
+      },
+    });
+    expect(usesSharedGI(active)).toBe(true);
+    expect(
+      usesSharedGI(
+        normalizeSettings(active, {
+          reprojection: { secondaryViews: true, secondaryPlanes: false },
+        })
+      )
+    ).toBe(true);
+    for (const patch of [
+      ...[
+        ProjectionType.Fisheye,
+        ProjectionType.Panini,
+        ProjectionType.Orthographic,
+      ].map((projectionType) => ({ camera: { projectionType } })),
+      { camera: { circleOfConfusion: 0.1 } },
+      { motionBlur: { enabled: true } },
+      { rayBudget: { enabled: false } },
+      { reprojection: { enabled: false } },
+      { reprojection: { secondaryPlanes: false, secondaryViews: false } },
+    ]) {
+      const fallback = normalizeSettings(active, patch);
+      expect(fallback.gi.enabled).toBe(true);
+      expect(usesSharedGI(fallback)).toBe(false);
+      expect(usesSharedGI(normalizeSettings(fallback, active))).toBe(true);
+    }
+  }
+});
+
+it('supports directional GI propagation while retaining all optional derivative combinations', () => {
   for (const j of [false, true])
     for (const h of [false, true]) {
       const s = normalizeSettings(structuredClone(defaultSettings), {
-        directionalSamples: true,
         gi: { enabled: true },
         reprojection: { secondaryPlanes: true },
         rayBudget: { enabled: true },
@@ -33,9 +82,9 @@ it('switches the record layout and disables GI propagation while retaining all o
           storeHessian: h,
         },
       });
-      expect(s.gi.enabled).toBe(false);
-      expect(usesLegacyGI(s)).toBe(false);
-      expect(cacheRecordWords(s)).toBe(17 + (j ? 12 : 0) + (h ? 30 : 0));
+      expect(s.gi.enabled).toBe(true);
+      expect(usesSharedGI(s)).toBe(true);
+      expect(cacheRecordWords(s)).toBe(20 + (j ? 12 : 0) + (h ? 30 : 0));
       const f = sparseRecordFields(cacheRecordWords(s));
       expect(f.directional).toBe(true);
       expect(f.dimensions).toBe(4);
@@ -46,7 +95,8 @@ it('switches the record layout and disables GI propagation while retaining all o
 
 it.each([
   17, 18, 29, 30, 47, 48, 59, 60, 40, 41, 52, 53, 70, 71, 82, 83, 127, 128, 139,
-  140, 157, 158, 169, 170,
+  140, 157, 158, 169, 170, 20, 21, 32, 33, 50, 51, 62, 63, 44, 45, 56, 57, 74,
+  75, 86, 87, 131, 132, 143, 144, 161, 162, 173, 174,
 ])(
   'round trips all directed record words without merging directions (%i)',
   async (words) => {
@@ -73,7 +123,7 @@ it.each([
       const p = gpu.computePipeline({
         shader: (
           x
-        ) => `${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, f.priority, layout)}${sparseSampleCodec('codec', words)}${x.bindVarBuffer('storage', 'output:array<u32>', output)}
+        ) => `${sampleHistoryTypes(1, 1, false, true, f.priority, layout)}${sparseSampleCodec('codec', words)}${x.bindVarBuffer('storage', 'output:array<u32>', output)}
     @compute @workgroup_size(1)fn main(){var raw:array<u32,${words}>;for(var k=0u;k<${words}u;k++){raw[k]=bitcast<u32>(f32(k)+.25);}raw[7]=0x80000001u;raw[8]=12u;let s=codecDecode(raw);let result=codecEncode(s);for(var k=0u;k<${words}u;k++){output[k]=result[k];}}`,
       });
       const encoder = gpu.device.createCommandEncoder();
@@ -90,6 +140,8 @@ it.each([
       for (let k = 0; k < words; k++) {
         if (k === 7) expect(actual[k]).toBe(0x80000001);
         else if (k === 8) expect(actual[k]).toBe(12);
+        else if (f.optical && k === f.optical + 2)
+          expect(actual[k]).toBe(0); // Only the low byte identifies the optical event.
         else expect(floats[k]).toBe(k + 0.25);
       }
     } finally {
@@ -124,7 +176,7 @@ it('packs the symmetric Hessian without changing the Taylor quadratic and expose
   try {
     const pipeline = gpu.computePipeline({
       shader: (x) => `
-      ${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, false, layout)}
+      ${sampleHistoryTypes(1, 1, false, true, false, layout)}
       ${sparseSampleCodec('codec', words)}
       ${x.bindVarBuffer('storage', 'output:array<u32>', output)}
       @compute @workgroup_size(1)fn main(){var s:HistorySample;
@@ -233,7 +285,7 @@ it.each([false, true])(
     try {
       const p = gpu.computePipeline({
         shader: (x) => `
-      ${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, false, sparseHistoryLayout([{ width: 1, height: 1, layers: 1 }], 1, physical ? 40 : 17, true))}
+      ${sampleHistoryTypes(1, 1, false, true, false, sparseHistoryLayout([{ width: 1, height: 1, layers: 1 }], 1, physical ? 40 : 17, true))}
       ${physical ? `fn connectionPending(c:SpecularConnection)->bool{return c.state!=0u&&(c.state&0xc0000000u)==0u;}${specularStatisticsWGSL}` : ''}
       ${cacheExactShader(true, physical)}${x.bindVarBuffer('storage', 'output:array<u32>', output)}
       @compute @workgroup_size(1)fn main(){var a:HistorySample;a.position=vec3f(1,2,3);a.faceIdx=4u;a.direction=vec3f(0,0,1);a.objectIdx=5u;a.frontFace=1u;${physical ? 'a.directionOutgoing=vec3f(0,1,0);' : ''}var b=a;output[0]=u32(cacheExact(a,b));b.direction=normalize(vec3f(.1,0,1));output[1]=u32(cacheExact(a,b));b=a;b.position.x+=.1;output[2]=u32(cacheExact(a,b));b=a;b.frontFace=0u;output[3]=u32(cacheExact(a,b));b=a;${physical ? 'b.directionOutgoing=vec3f(1,0,0);' : ''}output[4]=u32(cacheExact(a,b));b=a;output[5]=u32(cacheExact(a,b));}`,

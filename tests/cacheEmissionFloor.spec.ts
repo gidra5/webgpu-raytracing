@@ -16,9 +16,11 @@ function declaration(source: string, name: string) {
   return source.slice(start, end);
 }
 
-it('uses the source indirect estimate when total-radiance Taylor crosses query emission, preserving signed estimates', async () => {
+it('combines incident radiance, BRDF weight and direct light once, excluding NEE emission', async () => {
   const settings = {
     ...testSettings,
+    rayBudget: { ...testSettings.rayBudget, enabled: true },
+    reprojection: { ...testSettings.reprojection, secondaryPlanes: true },
     gi: { ...testSettings.gi, enabled: true },
   };
   const source = declaration(
@@ -30,47 +32,26 @@ it('uses the source indirect estimate when total-radiance Taylor crosses query e
   gpu.device.addEventListener('uncapturederror', (event) =>
     errors.push(event.error.message)
   );
-  // Query emission is (6.5,12,15); source emission is (2.25,4,3).
-  // These differ in every channel and depend on exact position and identity.
   const cases = [
     {
-      taylor: [6, 14, 19],
-      source: [3.25, 7, 8],
-      expected: [1, 3, 5],
+      taylor: [2, 4, 6],
+      source: [3, 4, 5],
+      expected: [3, 5, 7],
       loads: 1,
-      emissions: 2,
-    },
-    {
-      taylor: [8.5, 16, 21],
-      source: [3.25, 7, 8],
-      expected: [2, 4, 6],
-      loads: 0,
       emissions: 1,
+      miss: false,
     },
     {
-      taylor: [6, 14, 19],
-      source: [1.25, 6, 6],
-      expected: [-0.5, 2, 4],
+      taylor: [-2, 0, 4],
+      source: [2, 1, 1],
+      expected: [0, 0, 2],
       loads: 1,
-      emissions: 2,
-    },
-    {
-      taylor: [6.5, 12, 15],
-      source: [3.25, 7, 8],
-      expected: [0, 0, 0],
-      loads: 0,
       emissions: 1,
+      miss: false,
     },
     {
-      taylor: [6, 14, 19],
-      source: [Infinity, 7, 8],
-      expected: [-0.5, 2, 4],
-      loads: 1,
-      emissions: 2,
-    },
-    {
-      taylor: [6, 14, 19],
-      source: [3.25, 7, 8],
+      taylor: [1, 2, 3],
+      source: [2, 2, 2],
       expected: [0, 0, 0],
       loads: 0,
       emissions: 0,
@@ -101,14 +82,14 @@ it('uses the source indirect estimate when total-radiance Taylor crosses query e
     const pipeline = gpu.computePipeline({
       shader: (x) => `
         const CACHE_NONE=0xffffffffu;const f32max=3.402823466e+38;
-        struct HistorySample{position:vec3f,faceIdx:u32,objectIdx:u32,frontFace:u32,contribution:vec3f}
+        struct HistorySample{directionDirect:vec3f,direction:vec3f,directionPDF:f32}
         struct Ray{pos:vec3f,dir:vec3f}
         struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}
         struct GILookup{slot:u32,radiance:vec3f,frontFace:u32}
         struct RayCachedRadiance{found:bool,radiance:vec3f}
         struct Fixture{taylor:vec4f,source:vec4f}
         struct Result{value:vec4f,metadata:vec4u}
-        var<private> giNodesReady:bool;var<private> selected:u32;
+        var<private> selected:u32;
         var<private> sourceLoads:u32;var<private> emissionCalls:u32;
         ${x.bindVarBuffer('read-only-storage', 'fixtures:array<Fixture>', fixture)}
         ${x.bindVarBuffer('storage', 'output:array<Result>', output)}
@@ -117,19 +98,14 @@ it('uses the source indirect estimate when total-radiance Taylor crosses query e
         }
         fn giLoad(slot:u32)->HistorySample{
           sourceLoads++;
-          return HistorySample(vec3f(1,2,3),2u,3u,0u,fixtures[slot].source.xyz);
-        }
-        fn giEmission(point:HistorySample)->vec3f{
-          emissionCalls++;
-          return point.position*vec3f(.25,.5,1)+vec3f(f32(point.faceIdx),f32(point.objectIdx),f32(point.frontFace));
-        }
+          return HistorySample(fixtures[slot].source.xyz,vec3f(0,0,1),.5); } struct Surface{normal:vec3f,metallic:f32,emission:vec3f} var<private> surfaceLod:f32; fn textureLOD(h:BVHIntersectionResult,r:Ray)->f32{return 0.;} fn surfaceAt(h:BVHIntersectionResult,r:Ray)->Surface{emissionCalls++;return Surface(vec3f(0,0,1),0.,vec3f(1));} fn brdf(s:Surface,v:vec3f,d:vec3f)->vec3f{return vec3f(.25);}
         ${source}
         @compute @workgroup_size(1)fn main(@builtin(global_invocation_id) id:vec3u){
           selected=id.x;
           let hit=BVHIntersectionResult(true,vec3f(2,0,0),5u,7u);
           let ray=Ray(vec3f(4,6,8),vec3f(1,2,3));
           let result=rayCachedRadiance(hit,ray);
-          output[id.x]=Result(vec4f(result.radiance,0),vec4u(u32(result.found),sourceLoads,emissionCalls,u32(giNodesReady)));
+          output[id.x]=Result(vec4f(result.radiance,0),vec4u(u32(result.found),sourceLoads,emissionCalls,0u));
         }
       `,
     });
@@ -157,7 +133,7 @@ it('uses the source indirect estimate when total-radiance Taylor crosses query e
       expect(
         Array.from(integers.slice(at + 4, at + 8)),
         `lookup work case ${index}`
-      ).toEqual([Number(!fixture.miss), fixture.loads, fixture.emissions, 1]);
+      ).toEqual([Number(!fixture.miss), fixture.loads, fixture.emissions, 0]);
     });
     readback.unmap();
   } finally {

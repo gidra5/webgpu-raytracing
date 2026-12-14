@@ -18,7 +18,7 @@ it('evaluates peeled single-sided diffuse surfaces in their outward hemisphere w
     randomSeed: 42,
     camera: { jitterStrength: 0, near: 0.01, far: 50 },
     gBuffer: { layers: 3, samples: 1, policy: SampleRetention.KeepFirst },
-    gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+    gi: { enabled: false, bouncesDepth: 1 },
     reprojection: { secondaryPlanes: false },
     bloom: { enabled: false },
     motionBlur: { enabled: false },

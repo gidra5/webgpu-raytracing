@@ -50,7 +50,6 @@ it('reclassifies recovered totals after a scratch rebuild and preserves the ordi
         metadataSlots: 4,
         freshSlots: 0,
         primaryFresh: 0,
-        queueSlots: 0,
         recordWords: 13,
         cells: 0,
         primarySlots: 3,
@@ -94,7 +93,7 @@ it('reclassifies recovered totals after a scratch rebuild and preserves the ordi
         fn cacheBase(cell:u32)->u32{return 0u;}
         fn cachePreviousCount(cell:u32)->u32{let n=rescueInput.cellCounts[0];return (n&255u)+((n>>8u)&255u)+((n>>16u)&255u);}
         fn cachePointHandle(source:u32,current:bool)->u32{return source+1u;}
-        fn cacheReference(cell:u32,k:u32,point:u32){refs[k]=point;}
+        fn cacheLinkReference(cell:u32,k:u32,point:u32){refs[k]=point;}
         fn rescueSetValue(index:u32,value:u32){}
         fn cacheSetOwnerState(point:u32,state:u32){}
         fn cacheSetOwnerPacked(point:u32,state:u32){}
@@ -109,7 +108,7 @@ it('reclassifies recovered totals after a scratch rebuild and preserves the ordi
           admissions++;let packed=rescueInput.cellCounts[1];
           var n=vec3u(packed&255u,(packed>>8u)&255u,(packed>>16u)&255u);
           if n[sample.group]>=1u{return false;}
-          let count=n.x+n.y+n.z;cacheReference(cell,count,source+1u);
+          let count=n.x+n.y+n.z;cacheLinkReference(cell,count,source+1u);
           n[sample.group]++;rescueInput.cellCounts[1]=n.x|(n.y<<8u)|(n.z<<16u);return true;
         }
         ${copy}

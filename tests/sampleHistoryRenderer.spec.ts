@@ -528,7 +528,6 @@ it.each([false, true])(
         enabled,
         paused: true,
         bouncesDepth: 1,
-        samplesPerBounce: 1,
       },
     });
     const renderer = await createRenderer(canvas, state);

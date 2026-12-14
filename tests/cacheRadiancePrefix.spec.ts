@@ -32,7 +32,6 @@ it('loads optical payloads only for inexact completed-cache queries and preserve
   settings.rayBudget.enabled = true;
   settings.reprojection.secondaryPlanes = true;
   settings.reprojection.pathReprojection = true;
-  settings.directionalSamples = true;
   settings.shadingModel = ShadingModel.MetallicRoughness;
   settings.reconstructionOptions.storeJacobian = false;
   settings.reconstructionOptions.storeHessian = false;
@@ -66,7 +65,7 @@ it('loads optical payloads only for inexact completed-cache queries and preserve
   try {
     const pipeline = await gpu.computePipelineAsync({
       shader: (bindings) => `
-      ${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, false, layout)}
+      ${sampleHistoryTypes(1, 1, false, true, false, layout)}
       ${sparseSampleCodec('auxSparse', words)}
       const CACHE_NONE=0xffffffffu;const f32max=3.402823e38;const CONNECTION_RESOLVED=0x80000000u;const CONNECTION_CLOSED=0x40000000u;
       struct Ray{pos:vec3f,dir:vec3f}struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}struct Geometry{point:vec3f,weight:f32,face:u32,object:u32}

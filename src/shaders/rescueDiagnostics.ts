@@ -31,6 +31,7 @@ export default (s: RendererSettings, r: SecondaryCacheLayout) =>
     let p=rescueLocal(sample.position);let display=projectHistorySample(sample);
     if p.z<rescueConfig.bounds.z||p.z>rescueConfig.bounds.w||any(abs(p.xy/p.z)>rescueConfig.bounds.xy)||display.z<=0.0||any(display.xy<vec2f(0))||any(display.xy>=viewportf){atomicAdd(&rescueInput.counters[3],1u);return;}
     atomicAdd(&rescueInput.counters[4],1u);counter=frame.counter;
+    ${r.singleDisplay ? 'cacheDisplayLayer=' + (s.gBuffer.layers - 1) + 'u;' : ''}
     let visible=visibleSampleLayer(sample,0xffffffffu);let primary=rescueInPrimary(sample);
     var currentCount=0u;
     if visible<${s.gBuffer.layers}u{

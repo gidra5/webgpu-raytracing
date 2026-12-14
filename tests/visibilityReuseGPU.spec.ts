@@ -407,7 +407,6 @@ it('reuses only proven layer-zero rotation segments and falls back at clipping, 
         primarySlots: 1,
         recordWords: 13,
         primaryFresh: 1,
-        queueSlots: 0,
       });
       const face = faceModule(settings),
         material = materialModule(1);
@@ -458,21 +457,24 @@ it('reuses only proven layer-zero rotation segments and falls back at clipping, 
         results[id.x*3u+2u]=vec4u(bitcast<u32>(difference),actual.faceIdx,actual.objectIdx,sample.frontFace);
       }`,
       });
-      const encoder = gpu.device.createCommandEncoder();
-      gpu.computePass(encoder, {}, (pass) => {
-        pass.setPipeline(pipeline.pipeline);
-        pipeline.bindGroups.forEach((group, index) =>
-          pass.setBindGroup(index, group)
-        );
-        pass.dispatchWorkgroups(1);
-      });
-      encoder.copyBufferToBuffer(output, read);
-      gpu.device.queue.submit([encoder.finish()]);
-      await read.mapAsync(GPUMapMode.READ);
-      const data = read.getMappedRange().slice(0),
-        actual = new Uint32Array(data),
-        actualFloats = new Float32Array(data);
-      read.unmap();
+      const evaluateVisibility = async () => {
+        const encoder = gpu.device.createCommandEncoder();
+        gpu.computePass(encoder, {}, (pass) => {
+          pass.setPipeline(pipeline.pipeline);
+          pipeline.bindGroups.forEach((group, index) =>
+            pass.setBindGroup(index, group)
+          );
+          pass.dispatchWorkgroups(1);
+        });
+        encoder.copyBufferToBuffer(output, read);
+        gpu.device.queue.submit([encoder.finish()]);
+        await read.mapAsync(GPUMapMode.READ);
+        const data = read.getMappedRange().slice(0);
+        read.unmap();
+        return new Uint32Array(data);
+      };
+      const actual = await evaluateVisibility(),
+        actualFloats = new Float32Array(actual.buffer);
       cases.forEach((test, index) => {
         const at = index * 12,
           label = test.name + ' / layers ' + layers;
@@ -520,6 +522,75 @@ it('reuses only proven layer-zero rotation segments and falls back at clipping, 
             label + ' fallback preserves reference queries'
           ).toBe(actual[at + 4]);
       });
+      if (layers === 8) {
+        // Query the real refitted scene independently from the cached decision.
+        // A changed surface invalidates its own endpoint even if its ID survives.
+        const frontIndex = cases.findIndex((t) => t.object === front);
+        const rearIndex = cases.findIndex((t) => t.object === rear);
+        const maskedIndex = cases.findIndex((t) => t.object === masked);
+        const rank = (a: Uint32Array, i: number) => a[i * 12 + 1];
+        const resetView = makeStructuredView(
+          defs.structs.Material,
+          materialData,
+          0
+        );
+        resetView.set({ color: [0.3, 0.5, 1], emission: [4, 1, 0] });
+        gpu.writeBuffer(materials, 0, materialData);
+        const relit = await evaluateVisibility();
+        for (let i = 0; i < cases.length; i++)
+          expect(rank(relit, i), cases[i].name).toBe(rank(actual, i));
+
+        // Turn the previous cutout into a blocker without moving its triangle.
+        texels.fill(255);
+        gpu.device.queue.writeTexture(
+          { texture },
+          texels,
+          { bytesPerRow: 32 },
+          [8, 1, 1]
+        );
+        expect(rank(actual, maskedIndex)).toBe(0);
+        expect(rank(await evaluateVisibility(), maskedIndex)).toBe(1);
+
+        // Move one instance without modifying the other instances of its mesh.
+        const pose = models[front].matrix!;
+        pose[12] = 4;
+        scene.updateGeometry(false);
+        const moved = await evaluateVisibility();
+        expect(rank(moved, frontIndex)).toBe(0xffffffff);
+        expect(rank(moved, rearIndex)).toBe(0);
+        const moveEndpoint = async (dx: number, dz: number) => {
+          floats[56 * frontIndex] += dx;
+          floats[56 * frontIndex + 2] += dz;
+          gpu.writeBuffer(inputs, 0, input);
+          return evaluateVisibility();
+        };
+        expect(rank(await moveEndpoint(4, 0), frontIndex)).toBe(0);
+        pose[12] = 0;
+        scene.updateGeometry(false);
+        const restored = await moveEndpoint(-4, 0);
+        expect(rank(restored, rearIndex)).toBe(1);
+
+        // Tilt this face around its left edge. Recompute the point from
+        // unchanged barycentric coordinates on the deformed triangle.
+        for (const v of opaque.vertices) v[2] = 0.25 * (v[0] + 1);
+        opaque.faces = opaque.faces.map(({ points, idx, materialIdx }) =>
+          createFace({
+            idx,
+            materialIdx,
+            points,
+            p0: opaque.vertices[points[0].position],
+            p1: opaque.vertices[points[1].position],
+            p2: opaque.vertices[points[2].position],
+          })
+        );
+        opaque.bvh = facesBVH(opaque.faces, opaque.vertices, [], 0, {
+          maxDepth: 32,
+          leafSoftMaxSize: 1,
+        });
+        scene.updateGeometry(true);
+        expect(rank(await evaluateVisibility(), frontIndex)).toBe(0xffffffff);
+        expect(rank(await moveEndpoint(0, 0.3), frontIndex)).toBe(0);
+      }
       expect(errors).toEqual([]);
     }
     read.destroy();

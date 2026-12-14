@@ -23,7 +23,6 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
     completeJobIntegratorWGSL({
       bounces: 2,
       progressive: false,
-      directional: true,
       physicalDirectional: true,
       lightCount: 0,
       emitterCount: 1,

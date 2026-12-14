@@ -67,7 +67,7 @@ it.each([
           graceSamples: nominal * (grace - 1),
           policy: SampleRetention.KeepFirst,
         },
-        gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: nominal },
+        gi: { enabled: false, bouncesDepth: 1 },
         reconstruction: ReconstructionFilter.None,
         reconstructionOptions: { emaEnabled: false, fillHoles: false },
         bloom: { enabled: false },

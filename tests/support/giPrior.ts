@@ -1,4 +1,4 @@
-/** Bounded initialization from an established diffuse field; never a display splat. */
+/** Independent, unfused reference for the production GI publication lookup. */
 export function giPriorShader(
   stable = false,
   native = false,
@@ -39,7 +39,8 @@ export function giPriorShader(
           for(var k=0u;k<count;k++){
             ${
               stable
-                ? `let candidate=giProbeHandle(cacheCurrentCellPoint(range,k),point,best,true,frame.counter,4u,select(0xffffffffu,frame.counter,frozenPrevious));
+                ? `let handle=cacheCurrentCellPoint(range,k);if handle==0u||!giCompatibleDirection(point,handle-1u){continue;}
+            let candidate=giProbeHandle(handle,point,best,true,frame.counter,4u,select(0xffffffffu,frame.counter,frozenPrevious));
             if candidate.slot!=CACHE_NONE{${bound ? 'cacheReconstructionSupportAdd(&support,candidate.radiance);' : ''}best=candidate.metric;result=GIPrior(candidate.radiance,true);${gradients ? 'winner=candidate.slot;origin=candidate.position;' : ''}}`
                 : `let candidate=giLoad(base+k);
             if candidate.birth==0u||candidate.birth>frame.counter||candidate.objectIdx!=point.objectIdx||candidate.faceIdx!=point.faceIdx||candidate.frontFace!=point.frontFace{continue;}

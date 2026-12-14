@@ -16,8 +16,7 @@ import {
 import type { GPUContext, PipelineBuilder } from './gpu';
 import {
   ProjectionType,
-  usesLegacyGI,
-  usesTransportHistory,
+  usesSharedGI,
   supportsSixViewRescue,
   usesSixViewRescue,
   type AppState,
@@ -40,11 +39,10 @@ export function primaryGeometryActive(s: AppState['store']) {
   return (
     s.camera.projectionType === ProjectionType.Perspective &&
     s.camera.circleOfConfusion === 0 &&
-    (!usesLegacyGI(s) ||
+    (!usesSharedGI(s) ||
       (s.reprojection.enabled &&
         supportsSixViewRescue(s) &&
-        (s.reprojection.secondaryPlanes || usesSixViewRescue(s)))) &&
-    !usesTransportHistory(s)
+        (s.reprojection.secondaryPlanes || usesSixViewRescue(s))))
   );
 }
 export function validateGeometryMaps(

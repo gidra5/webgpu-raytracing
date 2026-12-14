@@ -25,7 +25,6 @@ function declaration(source: string, name: string) {
 
 it('finds staged specular updates by canonical owner without changing spatial-oracle matches or fresh creators', async () => {
   const settings = structuredClone(defaultSettings);
-  settings.directionalSamples = true;
   settings.shadingModel = ShadingModel.MetallicRoughness;
   settings.gBuffer = {
     layers: 2,
@@ -57,7 +56,6 @@ it('finds staged specular updates by canonical owner without changing spatial-or
       metadataSlots: 11,
       freshSlots: 2,
       primaryFresh: 2,
-      queueSlots: 0,
       recordWords: words,
       inverseSlots: 8,
       capacity: 3,
@@ -72,6 +70,7 @@ it('finds staged specular updates by canonical owner without changing spatial-or
     65535
   );
   const helpers = [
+    'cacheLinkReference',
     'cacheReference',
     'cacheQuerySample',
     'cacheFindUpdateOwner',
@@ -98,7 +97,7 @@ it('finds staged specular updates by canonical owner without changing spatial-or
   try {
     const job = await gpu.computePipelineAsync({
       shader: (x) => `
-      ${sampleHistoryTypes(4, 3, false, 0, undefined, false, true, false, primary)}${sparseSampleCodec('auxSparse', words)}
+      ${sampleHistoryTypes(4, 3, false, true, false, primary)}${sparseSampleCodec('auxSparse', words)}
       const CACHE_NONE=0xffffffffu;const CACHE_SOURCE_COUNT=48u;const CACHE_PRIMARY_CELLS=8u;const CACHE_AUX_CELLS=8u;const SPECULAR_UPDATE=0x80000000u;
       ${specularQueryWGSL}${declaration(specularAdmissionWGSL, 'specularUpdateMatches')}
       struct Config{pad:vec4u}const rescueConfig=Config(vec4u(0,0,0,2));

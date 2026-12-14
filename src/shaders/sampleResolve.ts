@@ -1,23 +1,35 @@
 import {
   ProjectionType,
   SampleRetention,
-  usesLegacyGI,
   usesDirectionalPBR,
   viewportSampleCapacity,
   type RendererSettings,
 } from '../store';
 import { sampleRetentionWGSL } from './sampleHistory';
-import { GI_WORKGROUP_SIZE } from './giAccumulation';
 import { SamplingPass, SampleDimension } from '../sampling/types';
+/** Match the blit's single-sided backface rule before gathering. A raster miss
+ * still permits subpixel hits at that peel. Empty samples never expose a deeper face. */
+export function displayPeelWGSL(layers: number, materialTable = 'materials') {
+  return /*wgsl*/ `
+  fn displayPeel(pixel:vec2u)->u32{
+    for(var depth=0u;depth<${layers}u;depth++){
+      let surface=primaryRasterSurface(pixel,depth);
+      if surface.object==MISS_OBJECT||${materialTable}[faces[surface.face].materialIdx].doubleSided!=0u||
+         dot(surface.normal,surface.position-viewMatrix[3].xyz)<0.0{return depth;}
+    }
+    return 0xffffffffu;
+  }`;
+}
 /** Backward gather of immutable records, followed by sampling/reconstruction. */
 export default (
   settings: RendererSettings,
   secondary = false,
-  raster = false
-) =>
-  /* wgsl */ `
+  raster = false,
+  singleDisplay = false
+) => /* wgsl */ `
   ${sampleRetentionWGSL(viewportSampleCapacity(settings), settings.gBuffer.policy, settings.gBuffer.samples)}
 
+  ${singleDisplay ? displayPeelWGSL(settings.gBuffer.layers) : ''}
   fn visibleSampleLayer(s: HistorySample, oldLayer: u32) -> u32 {
     ${usesDirectionalPBR(settings) ? 'if s.objectIdx!=MISS_OBJECT&&!directionalEligible(s){return 0xffffffffu;}' : ''}
     return visibleSampleLayerGeometry(s,oldLayer);
@@ -74,6 +86,7 @@ export default (
     // FINITE_VISIBILITY_BOUND_END
     for (var l = 0u; l < ${settings.gBuffer.layers}u; l++) {
 
+      ${singleDisplay ? 'if l>cacheDisplayLayer{return 0xffffffffu;}' : ''}
       var hit = primaryScene(ray, interval);
       // FINITE_VISIBILITY_RETRY_BEGIN
       // A finite bound can expose BVH slab roundoff even when the exact
@@ -176,7 +189,7 @@ export default (
     return abs(dot(delta,layerAnchor.normal))<=tolerance+curvature;
   }
 
-  @compute @workgroup_size(${usesLegacyGI(settings) ? GI_WORKGROUP_SIZE : 16}, ${usesLegacyGI(settings) ? GI_WORKGROUP_SIZE : 16})
+  @compute @workgroup_size(${16}, ${16})
   fn main(@builtin(global_invocation_id) globalId: vec3u) {
     let pixel = globalId.xy + frame.offset;
     if any(pixel >= viewport) { return; }
@@ -187,7 +200,6 @@ export default (
     var count = 0u;
 
     rng_state = seed + idx;
-    ${usesLegacyGI(settings) ? 'var visibleHistory=0u;' : ''}
 
     ${
       secondary
@@ -199,10 +211,8 @@ export default (
           let slot=idx*SAMPLE_CAPACITY+i;
           if previousSampleBirth(slot)==0u {continue;}
           var s=loadPreviousSample(slot);
-          ${usesLegacyGI(settings) ? 'if s.birth!=0u&&!all(abs(s.contribution)<vec3f(3.402823e38)){continue;}' : ''}
-          ${usesLegacyGI(settings) ? 'giRetainReference' : 'retainSample'}(&selected,&count,s);
+          retainSample(&selected,&count,s);
         }
-        ${usesLegacyGI(settings) ? 'giTryPending(&selected,&count,idx,pixel,layer);' : ''}
       }else{
         let layerAnchor=historyAnchor(pixel);
         let anchor=layerAnchor.sample;
@@ -265,10 +275,8 @@ export default (
                     }`
                     }
                     s.contribution=loadPreviousRadiance(slot);
-                    ${usesLegacyGI(settings) ? 'if !all(abs(s.contribution)<vec3f(3.402823e38)){continue;}s.gi=previousHistory.states[previousNodeSlot(slot)];s.gi.flags=previousHistory.states[slot].flags;visibleHistory++;' : ''}
-                    ${usesLegacyGI(settings) ? 'giRetainReference' : 'retainSample'}(&selected,&count,s);
+                    retainSample(&selected,&count,s);
                   }
-                  ${usesLegacyGI(settings) ? `${!settings.reprojection.visibilityCheck ? 'if gatherAttempt==0u{' : ''}giTryPending(&selected,&count,bucket,pixel,oldLayer);${!settings.reprojection.visibilityCheck ? '}' : ''}` : ''}
                 }
               }
             }
@@ -281,16 +289,14 @@ export default (
     }
 
     rng_state = seed + idx;
-    if pixelRenders(pixel)&&!${settings.reprojection.debug} ${usesLegacyGI(settings) ? '&& (giParameters.paused==0u||counter==0u||frame.motion!=0u)' : ''} {
-      for (var i = 0u; i < ${settings.gi.samplesPerBounce}u; i++) {
-        ${usesLegacyGI(settings) && settings.camera.jitterStrength === 0 && settings.camera.circleOfConfusion === 0 ? 'if counter>0u&&frame.motion==0u&&giHasPrimary(&selected,count){break;}' : ''}
-        ${settings.gBuffer.policy === SampleRetention.KeepFirst ? `${secondary ? `if rescueCoreSelected(idx,&selected,count)>=${settings.gBuffer.samples}u` : `if count >= ${settings.gBuffer.samples}u`} ${usesLegacyGI(settings) ? '&& giHasPrimary(&selected,count)' : ''} { break; }` : ''}
+    if pixelRenders(pixel)&&!${settings.reprojection.debug}  {
+      for (var i = 0u; i < ${1}u; i++) {
+        ${settings.gBuffer.policy === SampleRetention.KeepFirst ? `${secondary ? `if rescueCoreSelected(idx,&selected,count)>=${settings.gBuffer.samples}u` : `if count >= ${settings.gBuffer.samples}u`}  { break; }` : ''}
         beginSampling(pixel,layer,${SamplingPass.Camera}u,i);
         let film = cameraSampleFilm(pixel,sample2D(${SampleDimension.Film}u),${settings.camera.jitterStrength});
         let ray = cameraRay(film, viewMatrix);
         var hit: BVHIntersectionResult;
         let contribution = tracePath(&hit, ray);
-        ${usesLegacyGI(settings) ? 'if !all(abs(contribution)<vec3f(3.402823e38)){continue;}' : ''}
         // For a miss, position stores the environment ray's world direction.
         let position = select(ray.dir, ray.pos + ray.dir * hit.barycentric.x, hit.hit);
         let object = select(MISS_OBJECT, hit.objectIdx, hit.hit);
@@ -301,7 +307,7 @@ export default (
           frontFace = u32(dot(normal, ray.dir) < 0.0);
         }
         let s = HistorySample(position, face, contribution, object,
-          counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${usesLegacyGI(settings) ? ',GIState(0u,0u,0u,' + (secondary ? 'giDisplayFlags(giTraceSunFlags,layer)' : 'giTraceSunFlags') + ')' + (secondary ? ',1.0' : '') : ''}${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
+          counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
         ${
           secondary
             ? `if !hit.hit{
@@ -312,48 +318,23 @@ export default (
             : ''
         }
 
-        ${secondary ? 'rescueObserveFresh(idx,i,s);rescueRetainFresh(idx,&selected,&count,s);' : usesLegacyGI(settings) ? 'giRetainPrimary(&selected,&count,s);' : 'retainFreshSample(&selected, &count, s);'}
+        ${secondary ? 'rescueObserveFresh(idx,i,s);rescueRetainFresh(idx,&selected,&count,s);' : 'retainFreshSample(&selected, &count, s);'}
       }
     }
 
     ${secondary ? 'rescueReleasePrimary(idx,&selected,count);' : ''}
-    ${usesLegacyGI(settings) ? '// GI commit owns reconstruction after its frozen-field update.' : 'var sum=vec3f(0);var weight=0.0;'}
-    ${usesLegacyGI(settings) ? 'var retainedHistory=0u;var freshPrimary=0u;' : ''}
+    var sum=vec3f(0);var weight=0.0;
     for (var i = 0u; i < SAMPLE_CAPACITY; i++) {
-      ${usesLegacyGI(settings) ? 'if pixelRenders(pixel){selected[i]=giInitializeSample(selected[i],idx*SAMPLE_CAPACITY+i);}' : ''}
       storeCurrentSample(idx * SAMPLE_CAPACITY + i, selected[i]);
-      ${usesLegacyGI(settings) ? 'if selected[i].birth!=0u{if selected[i].birth<=counter{retainedHistory++;}else if giPrimary(selected[i]){freshPrimary++;}}' : ''}
-      ${
-        !usesLegacyGI(settings)
-          ? `if i < count {
+      ${`if i < count {
         sum += selected[i].contribution * selected[i].weight;
         weight += selected[i].weight;
-      }`
-          : ''
-      }
+      }`}
     }
-    ${
-      usesLegacyGI(settings)
-        ? `
-    if frame.motion!=0u&&counter>0u {
-
-
-
-    }`
-        : ''
-    }
-    ${
-      !usesLegacyGI(settings)
-        ? `
+    ${''}
+    ${`
     textureStore(imageTexture, pixel, layer, vec4f(sum, weight));
-    `
-        : ''
-    }
+    `}
 
   }
-`.replaceAll(
-    'giHasPrimary(&selected,count)',
-    secondary
-      ? 'giHasPrimaryForCell(idx,&selected,count)'
-      : 'giHasPrimary(&selected,count)'
-  );
+`;

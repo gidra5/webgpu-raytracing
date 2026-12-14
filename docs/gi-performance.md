@@ -1,5 +1,7 @@
 # GI accumulation performance
 
+> Historical experiment. This implementation has been retired. For the current renderer see [Shared GI accumulation](gi-accumulation.md).
+
 These are historical measurements of the pixel-scheduled renderer. For the current adaptive query budgets, occupied-sample allocation and dispatch-size comparisons, see [adaptive ray scheduling](ray-scheduling.md).
 
 The target is roughly 1.5–2× continuous one-bounce tracing at matched resolution,

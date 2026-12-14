@@ -3,22 +3,22 @@ export const giAtomicWGSL = /* wgsl */ `
   fn giAtomicAdd(slot:u32,component:u32,value:f32) {
     // Zero channels still count as observations, but need no accumulator CAS.
     if value==0.||!(abs(value)<3.402823e38){return;}
-    var old=atomicLoad(&currentHistory.giAccum[slot].values[component]);
+    var old=atomicLoad(&cacheGI.values[giAccumWord(giPhysical(slot),component)]);
     loop {
       let sum=bitcast<f32>(old)+value;
       if !(abs(sum)<3.402823e38) {
         // Reject the whole slot's correction at commit if any channel overflows.
-        atomicStore(&currentHistory.giAccum[slot].values[7],1u);
+        atomicStore(&cacheGI.values[giAccumWord(giPhysical(slot),7)],1u);
         return;
       }
-      let exchange=atomicCompareExchangeWeak(&currentHistory.giAccum[slot].values[component],old,bitcast<u32>(sum));
+      let exchange=atomicCompareExchangeWeak(&cacheGI.values[giAccumWord(giPhysical(slot),component)],old,bitcast<u32>(sum));
       if exchange.exchanged{break;}old=exchange.old_value;
     }
   }
   fn giPublish(slot:u32,delta:vec3f) {
     if !all(abs(delta)<vec3f(3.402823e38)){return;}
     giAtomicAdd(slot,0u,delta.x);giAtomicAdd(slot,1u,delta.y);giAtomicAdd(slot,2u,delta.z);
-    atomicAdd(&currentHistory.giAccum[slot].values[3],1u);
+    atomicAdd(&cacheGI.values[giAccumWord(giPhysical(slot),3)],1u);
 
   }
 `;

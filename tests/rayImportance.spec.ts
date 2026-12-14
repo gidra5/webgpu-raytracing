@@ -17,10 +17,12 @@ it('uses compact mip levels for rectangular populations and favors underdevelope
     words: 13,
   });
   expect(importanceLayout(1920 * 1080).words).toBeLessThan(1920 * 1080 * 1.334);
-  expect(refinementPriority(0, 1, 0, true)).toBe(2);
-  expect(refinementPriority(0, 1, 0, false)).toBe(0.5);
-  expect(refinementPriority(1000, 0, 64, true)).toBeGreaterThan(1);
-  expect(refinementPriority(1000, 0, 0, true)).toBeLessThan(0.04);
+  expect(refinementPriority(0, 1, 0, 0)).toBe(2);
+  expect(refinementPriority(0, 1, 0, 0, 1)).toBe(1);
+  expect(refinementPriority(0, 1, 0, 3, 1)).toBe(0.25);
+  expect(refinementPriority(0, 1, 0, 3)).toBe(0.5);
+  expect(refinementPriority(1000, 0, 64, 0)).toBeGreaterThan(1);
+  expect(refinementPriority(1000, 0, 0, 0)).toBeLessThan(0.04);
 });
 
 it('descends GPU sums with exact weighted ownership, zero leaves, and dynamic priorities', async () => {

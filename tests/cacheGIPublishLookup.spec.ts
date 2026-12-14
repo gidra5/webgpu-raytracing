@@ -6,13 +6,13 @@ import { pointPoolWGSL } from '../src/pointPool';
 import { sparseHistoryLayout, sparseRecordFields } from '../src/sparseHistory';
 import secondaryCacheShader from '../src/shaders/secondaryCache';
 import { stableCacheGIAddress } from '../src/shaders/cacheGIStable';
-import { giPriorShader } from '../src/shaders/giPrior';
+import { giPriorShader } from './support/giPrior';
 import { cacheGIPublishLookup } from '../src/shaders/cacheGIPublishLookup';
 import {
   cacheGIShader,
   setCacheGILookupOwnerFirst,
 } from '../src/shaders/cacheGI';
-import { rayCacheWGSL } from '../src/rays/cache';
+
 import { cacheLookupPlaneWGSL } from '../src/shaders/cacheViewProjection';
 import { cacheCellSignatureWGSL } from '../src/shaders/cacheCellSignature';
 
@@ -29,7 +29,7 @@ function declaration(source: string, name: string) {
   return source.slice(first, end);
 }
 
-it.each([13, 14])(
+it.each([20, 21])(
   'matches separate production exact/prior queries across maturity and view seams (%i words)',
   async (recordWords) => {
     const gpu = await createGPU(
@@ -40,7 +40,7 @@ it.each([13, 14])(
       errors.push(event.error.message)
     );
     const fields = sparseRecordFields(recordWords);
-    const cases = 13;
+    const cases = 15;
     const capacity = 32;
     const counts = new Uint32Array(8);
     const handles = new Uint32Array(8 * capacity);
@@ -54,6 +54,7 @@ it.each([13, 14])(
       updates?: number;
       updated?: number;
       marked?: boolean;
+      reverse?: boolean;
     };
     const records: Candidate[] = [];
     const add = (
@@ -115,6 +116,12 @@ it.each([13, 14])(
     add(12, 2, -0.125, 120);
     add(12, 2, 0.125, 121);
     prior[12] = 121; // Prior ties retain the existing last-match rule.
+    // Coincident observations of another direction must neither merge nor seed.
+    add(13, 2, 0, 130, { reverse: true });
+    add(13, 2, 0.125, 131);
+    prior[13] = 131;
+    add(14, 2, 0, 140, { reverse: true });
+    exact[14] = add(14, 2, 0, 141);
     const poolData = new Uint32Array(4 + records.length * (recordWords + 2));
     const floats = new Float32Array(poolData.buffer);
     poolData.set([records.length, 0, records.length, 0]);
@@ -125,6 +132,7 @@ it.each([13, 14])(
       floats.set([record.value, record.value * 2, record.value * 3], base + 4);
       poolData[base + 7] = (7 | ((record.front ?? 1) << 31)) >>> 0;
       poolData[base + 8] = record.birth ?? 1;
+      floats[base + fields.direction + 2] = record.reverse ? -1 : 1;
       poolData[base + fields.state] = record.updates ?? 4;
       poolData[base + fields.state + 1] = record.updated ?? 9;
       poolData[4 + records.length * recordWords + i] = Number(
@@ -136,6 +144,7 @@ it.each([13, 14])(
     for (let i = 0; i < cases; i++) {
       queryFloats.set([i >= 11 ? 0 : 0.1, 0.1, 4], i * 12);
       queries.set([i, 7, 1], i * 12 + 3);
+      queryFloats[i * 12 + 10] = 1;
     }
     const buffer = (data: Uint32Array) => {
       const result = gpu.createStorageBuffer(
@@ -183,7 +192,6 @@ it.each([13, 14])(
           metadataSlots: 0,
           freshSlots: 0,
           primaryFresh: 0,
-          queueSlots: 0,
           recordWords,
           cells: 0,
           primarySlots: 6,
@@ -215,9 +223,9 @@ it.each([13, 14])(
       primarySlots: 6,
       recordWords,
       primaryFresh: 0,
-      queueSlots: 0,
     });
     const lookupStruct = lookupSource.match(/struct GILookup\{[^}]+\}/)![0];
+    const address = stableCacheGIAddress(recordWords);
     const nearestLookup = declaration(lookupSource, 'giLookupResult');
     let originalLookup: string;
     setCacheGILookupOwnerFirst(false);
@@ -227,7 +235,6 @@ it.each([13, 14])(
           primarySlots: 6,
           recordWords,
           primaryFresh: 0,
-          queueSlots: 0,
         }),
         'giLookupResult'
       );
@@ -240,14 +247,10 @@ it.each([13, 14])(
       'fn giLookupResult(',
       'fn giLookupOriginal('
     );
-    const cachedRadiance = declaration(
-      rayCacheWGSL(settings, 1, 2, true, 1),
-      'rayCachedRadiance'
-    );
     try {
       const pipeline = gpu.computePipeline({
         shader: (x) => `
-        struct HistorySample{position:vec3f,faceIdx:u32,objectIdx:u32,frontFace:u32,contribution:vec3f}
+        struct HistorySample{position:vec3f,faceIdx:u32,objectIdx:u32,frontFace:u32,direction:vec3f}
         struct Ray{pos:vec3f,dir:vec3f}struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}
         struct Geometry{position:vec3f,depth:f32,faceIdx:u32,objectIdx:u32}struct RayCachedRadiance{found:bool,radiance:vec3f}
         struct Parameters{warmStart:u32}struct Frame{counter:u32}struct Config{bounds:vec4f,pad:vec4u}struct PlaneConfig{plane:u32}
@@ -257,7 +260,7 @@ it.each([13, 14])(
         const cachePlaneKinds=array<vec4u,4>(vec4u(0),vec4u(0),vec4u(1,0,0,0),vec4u(1,0,0,0));
         const cacheViewPlaneRanges=array<vec2u,6>(vec2u(0,2),vec2u(2,2),vec2u(0),vec2u(0),vec2u(0),vec2u(0));
         ${cacheLookupPlaneWGSL}
-        var<private> giParameters:Parameters;var<private> frame:Frame;var<private> rescueConfig:Config;var<private> selectedQuery:u32;var<private> giNodesReady:bool;var<private> nearestMode:bool;
+        var<private> giParameters:Parameters;var<private> frame:Frame;var<private> rescueConfig:Config;var<private> selectedQuery:u32;var<private> nearestMode:bool;
         ${pointPoolWGSL(recordWords)}
         ${x.bindVarBuffer('storage', 'pointPool:PointPool', pool)}
         ${x.bindVarBuffer('read-only-storage', 'cellCounts:array<u32>', cellCounts)}
@@ -287,18 +290,16 @@ it.each([13, 14])(
         fn cacheCurrentPointHandle(slot:u32)->u32{return handles[slot];}
         fn cacheInDomain(point:HistorySample)->bool{return true;}
         fn worldNormalForGeometry(geometry:Geometry)->vec3f{return vec3f(0,0,1);}
-        // Cached radiance is reconstructed at the query. A location-dependent
-        // emitter verifies subtraction at that query, with matching identity.
-        fn giEmission(point:HistorySample)->vec3f{return vec3f(point.position.xy+vec2f(f32(point.faceIdx),f32(point.objectIdx))*.01,f32(point.frontFace)*.01);}
-        fn auxSparseDecode(words:array<u32,${recordWords}>)->HistorySample{return HistorySample(bitcast<vec3f>(vec3u(words[0],words[1],words[2])),words[3],words[7]&0x7fffffffu,words[7]>>31u,bitcast<vec3f>(vec3u(words[4],words[5],words[6])));}
-        ${exactLookup}${stableCacheGIAddress(recordWords)}${giPriorShader(true, true)}${cacheGIPublishLookup(recordWords, true)}
-        ${lookupStruct}${nearestLookup}${originalLookup!}${cachedRadiance}
+        fn auxSparseDecode(words:array<u32,${recordWords}>)->HistorySample{return HistorySample(bitcast<vec3f>(vec3u(words[0],words[1],words[2])),words[3],words[7]&0x7fffffffu,words[7]>>31u,vec3f(0,0,bitcast<f32>(words[${fields.direction + 2}])));}
+        fn cacheExact(a:HistorySample,b:HistorySample)->bool{return all(a.direction==b.direction);}
+        ${exactLookup}${address.match(/struct GIProbe\{[^}]+\}/)![0]}${['giPhysical', 'giFind', 'giMatchesDirection', 'giCompatibleDirection', 'giProbeHandle'].map((n) => declaration(address, n)).join('\n')}${giPriorShader(true, true)}${cacheGIPublishLookup(recordWords, true)}
+        ${lookupStruct}${nearestLookup}${originalLookup!}
         @compute @workgroup_size(1)fn main(@builtin(global_invocation_id) id:vec3u){
           selectedQuery=id.x%${cases}u;let mode=id.x/${cases}u;giParameters.warmStart=select(1u,0u,mode==2u);frame.counter=select(10u,0u,mode==1u);
           rescueConfig.bounds=vec4f(1,1,.01,100);rescueConfig.pad.w=4u;let point=queries[selectedQuery];
           nearestMode=false;let combined=giFindPublish(point);let exact=giFind(point);let separate=giRetainedPrior(point,false);
           let hit=BVHIntersectionResult(true,vec3f(0),point.faceIdx,point.objectIdx);let ray=Ray(point.position,vec3f(0,0,-1));
-          nearestMode=true;let lookup=giLookupResult(hit,ray);let original=giLookupOriginal(hit,ray);let incoming=rayCachedRadiance(hit,ray);
+          nearestMode=true;let lookup=giLookupResult(hit,ray);let original=giLookupOriginal(hit,ray);let incoming=RayCachedRadiance(lookup.slot!=CACHE_NONE,lookup.radiance);
           output[id.x]=Result(vec4u(combined.slot,exact,u32(combined.priorFound),u32(separate.found)),vec4f(combined.prior,0),vec4f(separate.radiance,0),
             vec4u(lookup.slot,lookup.reason,lookup.frontFace,u32(incoming.found)),vec4f(lookup.radiance,0),vec4f(lookup.position,0),vec4f(incoming.radiance,0),
             vec4u(u32(lookup.slot==original.slot),u32(all(lookup.radiance==original.radiance)),u32(all(lookup.position==original.position)),u32(lookup.frontFace==original.frontFace)));
@@ -359,13 +360,6 @@ it.each([13, 14])(
             );
             expect(Array.from(values.slice(at + 20, at + 23))).toEqual(
               Array.from(floats.slice(base, base + 3))
-            );
-            const emission = [(i >= 11 ? 0 : 0.1) + i * 0.01, 0.1 + 0.07, 0.01];
-            emission.forEach((value, c) =>
-              expect(values[at + 24 + c]).toBeCloseTo(
-                floats[base + 4 + c] - value,
-                4
-              )
             );
           }
           expect(integers[at], `fused exact case ${i}, mode ${mode}`).toBe(

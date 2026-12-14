@@ -4,7 +4,11 @@
  */
 export function gradientReconstructionShader(
   targetDifferent: boolean,
-  visiblePeel?: { firstLayer: number; layerCount: number }
+  visiblePeel?: {
+    firstLayer: number;
+    layerCount: number;
+    singleDisplay?: boolean;
+  }
 ) {
   const firstLayer = visiblePeel
     ? Math.max(0, Math.min(visiblePeel.firstLayer, visiblePeel.layerCount - 1))
@@ -28,7 +32,7 @@ export function gradientReconstructionShader(
       if depth>=${visiblePeel.layerCount}u{return;}
       surface=primaryRasterSurface(id.xy,depth);
     }
-    if gradientPixelHasObservation(pixel,depth){return;}
+    if gradientPixelHasObservation(pixel,${visiblePeel.singleDisplay ? '0u' : 'depth'}){return;}
     let front=dot(surface.normal,surface.position-viewMatrix[3].xyz)<0.0;
     `
         : `
@@ -46,7 +50,7 @@ export function gradientReconstructionShader(
     counter=frame.counter;layer=depth;
     let estimate=radianceGradientLookup(point);
     if !estimate.found||!all(abs(estimate.radiance)<vec3f(3.402823e38)){return;}
-    textureStore(${targetDifferent ? 'gradientOutput' : 'imageTexture'},id.xy,depth,vec4f(estimate.radiance,0));
+    textureStore(${targetDifferent ? 'gradientOutput' : 'imageTexture'},id.xy,${visiblePeel?.singleDisplay ? '0u' : 'depth'},vec4f(estimate.radiance,0));
   }
 `;
 }

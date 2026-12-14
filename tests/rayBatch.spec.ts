@@ -8,7 +8,6 @@ import { defaultSettings, ShadingModel } from '../src/store';
 it('bounds optical dispatches and suffix storage without reducing the frame budget', () => {
   const settings = structuredClone(defaultSettings);
   settings.shadingModel = ShadingModel.MetallicRoughness;
-  settings.directionalSamples = true;
   settings.rayBudget.enabled = true;
   settings.rayBudget.scaling = 'fixed';
   settings.rayBudget.fixed = 262144;

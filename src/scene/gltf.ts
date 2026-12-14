@@ -25,7 +25,7 @@ import {
   type PunctualLight,
 } from './geometry';
 import { evaluateClip, type AnimationClip } from './animation';
-import { refitMesh } from './acceleration';
+import { instanceBounds, refitMesh } from './acceleration';
 
 export type SceneCamera = {
   name: string;
@@ -46,6 +46,8 @@ export type SceneAsset = {
   environmentURL?: string;
   environmentIntensity?: number;
   clips?: AnimationClip[];
+  /** World-space bounds before and after the most recent geometry update. */
+  visibilityBounds?: Float32Array;
   evaluate?: (
     clip: number,
     time: number,
@@ -545,9 +547,27 @@ export function sceneFromDocument(
     ...node.getWeights(),
   ];
   let signature = '';
+  const visibilityBounds = clips.length ? new Float32Array(12) : undefined;
+  const deforming = new Set(deformers.map((d) => d.model));
+  function unionBounds(changed: Model[], offset: number) {
+    const values = visibilityBounds!;
+    values.fill(Infinity, offset, offset + 3);
+    values.fill(-Infinity, offset + 3, offset + 6);
+    for (const model of changed) {
+      const { min, max } = instanceBounds(model);
+      for (let axis = 0; axis < 3; axis++) {
+        values[offset + axis] = Math.min(values[offset + axis], min[axis]);
+        values[offset + 3 + axis] = Math.max(
+          values[offset + 3 + axis],
+          max[axis]
+        );
+      }
+    }
+  }
   return {
     name,
     models,
+    visibilityBounds,
     materials: sceneMaterials,
     textures: textures.map((t) => ({
       name: t.getName(),
@@ -590,6 +610,20 @@ export function sceneFromDocument(
             )
               changed |= GEOMETRY;
           });
+          // Even a deformation that leaves its enclosing box unchanged can
+          // change visibility inside it. Include every refitted mesh.
+          const dirty: Model[] = [];
+          if (changed & (GEOMETRY | TRANSFORMS)) {
+            for (const { node, model } of instances) {
+              const matrix = node.getWorldMatrix();
+              if (
+                (changed & GEOMETRY && deforming.has(model.source ?? model)) ||
+                matrix.some((v, k) => v !== model.matrix?.[k])
+              )
+                dirty.push(model);
+            }
+            unionBounds(dirty, 0);
+          }
           if (changed & GEOMETRY) deform();
           else {
             if (changed & TRANSFORMS)
@@ -597,6 +631,7 @@ export function sceneFromDocument(
                 model.matrix = node.getWorldMatrix();
             if (changed & LIGHTS) updateLights();
           }
+          if (changed & (GEOMETRY | TRANSFORMS)) unionBounds(dirty, 6);
           if (changed & CAMERA)
             cameraNodes.forEach((n, i) =>
               Object.assign(cameras[i], {

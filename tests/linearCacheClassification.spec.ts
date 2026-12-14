@@ -33,7 +33,6 @@ function declaration(source: string, name: string) {
 
 it('matches cell classification while rejecting hidden and offscreen points before optical mapping', async () => {
   const settings = structuredClone(defaultSettings);
-  settings.directionalSamples = true;
   settings.shadingModel = ShadingModel.MetallicRoughness;
   settings.gBuffer = {
     layers: 2,
@@ -71,7 +70,6 @@ it('matches cell classification while rejecting hidden and offscreen points befo
     metadataSlots: 19,
     freshSlots: 2,
     primaryFresh: 2,
-    queueSlots: 0,
     recordWords: words,
     inverseSlots: 8,
     capacity: 3,
@@ -189,7 +187,7 @@ it('matches cell classification while rejecting hidden and offscreen points befo
     const shader = (
       x: Parameters<Parameters<typeof gpu.computePipelineAsync>[0]['shader']>[0]
     ) => `
-      ${sampleHistoryTypes(4, 3, false, 0, undefined, false, true, false, primary)}${sparseSampleCodec('auxSparse', words)}
+      ${sampleHistoryTypes(4, 3, false, true, false, primary)}${sparseSampleCodec('auxSparse', words)}
       const CACHE_NONE=0xffffffffu;const CACHE_SOURCE_COUNT=48u;const CACHE_INPUT_COUNT=50u;
       const CACHE_PRIMARY_CELLS=8u;const CACHE_AUX_CELLS=8u;const viewport=vec2u(2);const viewportf=vec2f(2);
       struct Frame{counter:u32,motion:u32}var<private> frame:Frame;var<private> counter:u32;var<private> census:u32;

@@ -42,7 +42,6 @@ it('preserves branch mass through equivalent-path merging and a full one-slot re
   );
   const settings = structuredClone(defaultSettings);
   settings.shadingModel = ShadingModel.MetallicRoughness;
-  settings.directionalSamples = true;
   settings.reprojection.pathReprojection = false;
   settings.reconstructionOptions.storeJacobian = false;
   settings.reconstructionOptions.storeHessian = false;
@@ -69,7 +68,6 @@ it('preserves branch mass through equivalent-path merging and a full one-slot re
       metadataSlots: 6,
       freshSlots: 1,
       primaryFresh: 1,
-      queueSlots: 0,
       recordWords: 40,
       inverseSlots: 1,
       capacity: 3,
@@ -89,7 +87,7 @@ it('preserves branch mass through equivalent-path merging and a full one-slot re
   try {
     const pipeline = await gpu.computePipelineAsync({
       shader: (x) => `
-      ${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, false, sparseHistoryLayout([{ width: 1, height: 1, layers: 1 }], 1, 40, true))}
+      ${sampleHistoryTypes(1, 1, false, true, false, sparseHistoryLayout([{ width: 1, height: 1, layers: 1 }], 1, 40, true))}
       ${sparseSampleCodec('auxSparse', 40)}
       fn connectionPending(c:SpecularConnection)->bool{return c.state!=0u&&(c.state&0xc0000000u)==0u;}
       ${specularStatisticsWGSL}${cacheExactShader(true, true)}${sampleOrderWGSL(SampleRetention.UniformReservoir)}

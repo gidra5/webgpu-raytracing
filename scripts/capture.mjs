@@ -44,13 +44,9 @@ try {
       const start = performance.now();
       // Existing capture controls describe pixel sampling. Opt into adaptive
       // budgets explicitly through CAPTURE_SETTINGS.rayBudget.enabled.
-      const adaptive =
-        settings.rayBudget?.enabled ?? settings.directionalSamples === true;
+      const adaptive = settings.rayBudget?.enabled ?? false;
       settings = {
         ...settings,
-        directionalSamples:
-          settings.directionalSamples ??
-          (adaptive ? state.store.directionalSamples : false),
         rayBudget: { enabled: adaptive, ...settings.rayBudget },
       };
       state.setSettings(settings);
@@ -97,10 +93,7 @@ try {
           Math.floor((frames - 2) / 2)
         ],
         framesRendered: state.runtime.counter,
-        samplesPerFrame: state.store.gi.samplesPerBounce,
         retainedCapacity: state.store.gBuffer.samples,
-        transportMetrics: await renderer.inspectTransport(),
-        giMetrics: await renderer.inspectGI(),
         retainedSampleProbe: await renderer.inspectSamples(
           Math.floor(state.runtime.view[0] / 2),
           Math.floor(state.runtime.view[1] / 2),

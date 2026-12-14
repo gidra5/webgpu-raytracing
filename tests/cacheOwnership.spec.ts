@@ -41,7 +41,7 @@ it.each([
         secondaryDepthResolution: 64,
         cellFootprint: 2,
       },
-      gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+      gi: { enabled: false, bouncesDepth: 1 },
       reconstructionOptions: { fillHoles: false, emaEnabled: false },
       bloom: { enabled: false },
       motionBlur: { enabled: false },

@@ -173,7 +173,6 @@ export function sceneCamera(scene: SceneAsset, direction = [0.5, 0.25, 2.2]) {
 export function resourcePreferences(settings: AppState['store']) {
   return {
     gi: { ...settings.gi },
-    transport: { ...settings.transport },
     sampling: { ...settings.sampling },
     rayBudget: { ...settings.rayBudget },
     meshLightSampling: settings.meshLightSampling,
@@ -220,7 +219,6 @@ export function settingsForScene(
     return {
       ...structuredClone(referencePreset.settings),
       ...resources,
-      directionalSamples: true,
       rayBudget: {
         ...defaultSettings.rayBudget,
         ...resources?.rayBudget,
@@ -231,7 +229,6 @@ export function settingsForScene(
         policy: referencePreset.settings.gBuffer.policy,
       },
       gi: { ...gi, enabled: false, bouncesDepth: Math.max(8, gi.bouncesDepth) },
-      transport: { ...referencePreset.settings.transport },
     };
   const camera = sceneCamera(scene);
   const preset = sceneCatalog.find((s) => s.id === id) as

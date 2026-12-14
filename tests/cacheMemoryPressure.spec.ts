@@ -22,7 +22,6 @@ it.each([false, true])(
     const state = createTestState();
     state.setSettings({
       shadingModel: gi ? ShadingModel.Diffuse : ShadingModel.MetallicRoughness,
-      directionalSamples: !gi,
       normalsType: NormalsType.Flat,
       skybox: SkyboxType.None,
       sunIntensity: 0,

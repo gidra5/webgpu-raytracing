@@ -1,0 +1,4 @@
+mode,variant,accuracyFrames,queries,frontFalsePositive,frontFalseNegative,frontFPRpct,frontFNRpct,wrongAmongFrontPct,exactLayerRecallPct,wrongRank,allLayersFalsePositive,allLayersFalseNegative,classifierMeanMs,medianMs,meanPairedSavingsPct,queuePct,fallbackMeanMs,timingFrames
+all,Production,32,107865571,0,0,0,0,0,100,0,0,0,184.6952,181.7351,28.75969,100,183.2315,28
+moving,Production,16,55968926,0,0,0,0,0,100,0,0,0,193.9158,196.616,33.17531,100,192.3251,14
+still,Production,16,51896645,0,0,0,0,0,100,0,0,0,175.4745,177.1585,23.14778,100,174.1379,14

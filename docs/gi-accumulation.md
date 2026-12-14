@@ -1,45 +1,20 @@
 # Shared GI accumulation
 
-Enable **Render → GI accumulation → Shared indirect lighting** with sample transport off and diffuse shading. GI uses progressive BRDF gathering. Secondary planes and views participate in lookup, admission and refinement; they do not launch independent camera lighting passes.
+The adaptive renderer uses directional records for diffuse and metallic/roughness shading. **Render → GI accumulation → Shared indirect lighting** enables refinement of diffuse points. Reflective and transmissive packets use the optical continuation and path weighting rules. GI can be off while optical paths still advance.
 
-## Lighting and updates
+## Frame order
 
-At **Bounces = 1**, each update includes a connection to the next surface and its lighting. Retained endpoints supply frozen reflected radiance; uncovered endpoints receive fresh direct lighting. Repeated updates propagate higher bounce orders through represented surfaces. Larger bounce limits allow longer fresh continuations. Lookup requires compatible instance, triangle and oriented side and reconstructs nearby lighting, so finite spatial resolution remains an approximation.
+1. Build or reuse geometry, migrate stored points and reclaim released slots.
+2. Build sampling priorities. A camera cell gets one unit per free own slot. A diffuse point with n updates, residual e and age a gets (1 / sqrt(1 + n) + e + min(a / 64, 1)) / ((1 + layer) × (1 + distance)). Layer is zero based. Distance is zero on the primary grid and measured in units of the linear depth range on the other grids.
+3. Run camera, discovery, diffuse refinement and optical jobs under one job allowance. Stage corrections before updating existing points and admitting new points. Repeat for subsequent batches.
+4. Classify retained points for display once, even on frames with no lighting jobs. Present and reconstruct the selected visible surface.
 
-Next-event estimation owns direct emitter contributions. Cached continuation excludes endpoint emission already represented by NEE. BRDF weights and PDFs belong to the new connection, never to the cached endpoint's previous receiver. Environment sampling retains its MIS density.
+## Directional estimates
 
-Each selected point receives one damped stochastic update:
+A diffuse point keeps incident RGB along its sampled direction, the direction and sampling density, and a separate direct term. A lookup evaluates the receiver's BRDF and cosine divided by that density and adds the direct term. Exact updates require the same position, surface side and direction. Warm starts can borrow incident lighting from an established compatible nearby direction. They do not copy the neighbor's update count.
 
-`R_new = R_snapshot + alpha * (observation - R_snapshot)`
+A generated point starts at zero observations. Its first observation replaces the estimate in place. Concurrent observations share two RGB correction sums, a count and an overflow flag per point. Each batch commits a single averaged update. Step gain, offset, exponent and residual error EMA rate remain adjustable. The inspector returns stored incident RGB.
 
-where `alpha = min(1, gain / (updates + offset)^exponent)`. Concurrent observations publish signed corrections into transient atomic staging. A separate commit averages them and advances the point's learning counter once. Unsampled points do not age. The residual is not amplified by inverse selection probability.
+## Compatibility
 
-The independent-reference mode, pair preconditioner, multi-node selection walks and visibility-neighbor caches are removed. Shared GI always uses progressive BRDF gathering with full-scene fresh continuation where retained lighting is unavailable. Old serialized settings discard `progressive`, `coverage`, `layerProbability`, `cacheSize`, `walkDepth`, `referencesPerPath` and `coupling`.
-
-## Shared nodes and camera references
-
-A shared point is keyed by its exact `f32` position, instance, triangle and oriented side. Hash collisions are checked against the full key. Diffuse points have no outgoing-direction key or observation identity. Fresh finite-depth seeds initialize a new point; they do not overwrite an evolved matching point.
-
-Tracing records eligible secondary-hit radiance suffixes without camera-prefix throughput and queues them for retention. A retained exact match receives a correction rather than another independently evolving GI state. New secondary points receive a valid local estimate before lookup can use them. Completed visible camera observations may contribute even when storage rejects them.
-
-On the sparse cache path, ownership is transient. A GPU hash chooses a canonical point for the update round, duplicate references resolve to it, and commit synchronizes their estimates. No allocation address is stored as a persistent connection or owner. Camera movement remaps geometry while preserving retained radiance and update counts. Geometry and lighting changes keep their existing invalidation behavior. Compatibility lens/projection histories retain their existing columnar ownership representation.
-
-## Storage and error statistics
-
-Sparse GI records use **52 bytes**, or **56 bytes with Reservoir retention**: position, triangle, radiance, packed instance/side, birth, update count, last update, flags and one `f32` residual-error statistic. Only Reservoir stores a retention priority. GI-off sparse records use 36 or 40 bytes respectively.
-
-Every layer allocates payload for occupied sample slots. Layer-zero cell lookup remains dense; deeper cells use tile masks and compact cell handles. Own, neighbor and grace counts remain independent admission limits. Empty quota slots keep handles but no radiance/geometry payload. The adaptive scheduler checks allocation before publishing a batch and requests growth when needed; compatibility rendering retries an overflowed allocation attempt.
-
-Normalized RGB residual error is tracked with an EMA, initialized conservatively to 1. **Residual error EMA rate** defaults to 0.1. This statistic is intended for adaptive scheduling; it does not scale the physical observation or change its BRDF/light PDF.
-
-## Controls and resources
-
-- **Bounces** limits fresh continuation length. **Render → Sampling** selects complete-sample or lighting-query allowances for the adaptive path, with complete shader-local jobs and no saved path payloads between frames. Samples per frame and pixel rendering probability remain controls for compatibility rendering. See [adaptive ray scheduling](ray-scheduling.md) for supported configurations and budget semantics.
-- **Warm start new GI points** starts from nearby compatible retained lighting, then refines normally. It is optional and spatially approximate.
-- **Coherent GI rays** correlates nearby BRDF/environment directions while preserving marginal PDFs. It can improve software traversal and produce correlated noise.
-- **GI step schedule** exposes gain, offset and exponent, restricted to 0.51–1. Residual error EMA rate is independent of the radiance step.
-- **Pause GI updates**, restart and explicit statistics remain available. Display-only changes preserve learning.
-
-Deterministic directional-sun visibility is reused only at the exact retained point until geometry or lighting invalidates it. Arbitrary point-to-point visibility links are not retained. Reprojection and presentation perform their own geometric checks. Supporting points must remain represented for indirect lighting to propagate through them.
-
-Finite capacity, replacement, visibility and interpolation errors affect convergence and image quality. The ordinary path tracer remains available with GI disabled for comparison at a fixed bounce limit. Experimental sample transport remains separate. See [retained samples](sample-history.md) for migration and admission rules, and [historical GI measurements](gi-performance.md) for the earlier implementation's timings.
+Scheduling requires enabled reprojection, secondary planes or secondary views, and a perspective pinhole camera without motion blur. Other modes retain ordinary tracing. The GI preference remains stored when switching to a camera outside that domain. The separate primary GI, layer-pair and experimental transport implementations have been retired.

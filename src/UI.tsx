@@ -19,10 +19,6 @@ import {
   BlitView,
   SampleRetention,
   ShadingModel,
-  TransportMethod,
-  TransportCorrectness,
-  usesTransportHistory,
-  usesLegacyGI,
   usesAdaptiveCache,
   supportsCacheShading,
   viewportSampleCapacity,
@@ -40,14 +36,12 @@ import {
   raySchedulerInactiveReason,
 } from './rays/settings';
 import { secondaryCacheActive } from './secondaryCache';
-import { sampleHistoryLayout, guideTileCount } from './shaders/sampleHistory';
+import { sampleHistoryLayout } from './shaders/sampleHistory';
 export type UIActions = {
   renderPaused?: () => boolean;
   toggleRendering?: () => void;
   cacheSnapshot?: () => Promise<CacheSnapshot | undefined>;
   restartSampling?: () => Promise<void>;
-  inspectTransport?: () => Promise<unknown>;
-  inspectGI?: () => Promise<unknown>;
   selectScene: (id: string, profile?: 'full' | 'preview') => Promise<void>;
   selectedScene?: () => string;
   quality?: () => 'full' | 'preview';
@@ -82,13 +76,6 @@ export default function UI(props: { actions: UIActions }) {
         (sampleHistoryLayout(
           pixels,
           viewportSampleCapacity(store),
-          usesTransportHistory(store),
-          guideTileCount(
-            runtime.view[0],
-            runtime.view[1],
-            store.gBuffer.layers
-          ),
-          usesLegacyGI(store) ? store.gi : undefined,
           store.camera.circleOfConfusion > 0
         ).bytes +
           pixels * 16)) /
@@ -852,16 +839,6 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Sampling',
               <>
-                {check('Directional samples', 'directionalSamples')}
-                <Show when={store.directionalSamples}>
-                  <p class="hint">
-                    Stores incoming lighting by position and direction. GI
-                    propagation is disabled. UV derivatives also include two
-                    direction coordinates. Mirror and glass observations are
-                    tied to their outgoing view; Replace oldest refreshes them
-                    as the camera moves.
-                  </p>
-                </Show>
                 {check(
                   'Store UV Jacobian',
                   'reconstructionOptions.storeJacobian'
@@ -871,10 +848,10 @@ export default function UI(props: { actions: UIActions }) {
                   'reconstructionOptions.storeHessian'
                 )}
                 <p class="hint">
-                  The Jacobian adds {store.directionalSamples ? 48 : 24} bytes
+                  The Jacobian adds {usesAdaptiveCache(store) ? 48 : 24} bytes
                   per sample; the Hessian adds{' '}
-                  {store.directionalSamples ? 192 : 48}.
-                  <Show when={store.directionalSamples}>
+                  {usesAdaptiveCache(store) ? 120 : 48}.
+                  <Show when={usesAdaptiveCache(store)}>
                     {' '}
                     Directional records use object UV plus two hemisphere
                     coordinates, including spatial/angular cross derivatives.
@@ -933,10 +910,7 @@ export default function UI(props: { actions: UIActions }) {
                   'Analytic diffuse + ratio shadows':
                     MeshLightSampling.AnalyticDiffuse,
                 })}
-                <Show when={store.transport.method !== TransportMethod.Off}>
-                  <p>Sample transport uses area-light sampling.</p>
-                </Show>
-                <fieldset disabled={usesTransportHistory(store)}>
+                <fieldset>
                   <For
                     each={
                       [
@@ -1023,11 +997,6 @@ export default function UI(props: { actions: UIActions }) {
                   finite-sample approximation; ratio RR keeps the residual
                   correction.
                 </p>
-                <Show when={usesTransportHistory(store)}>
-                  <p class="hint">
-                    Visibility RR is inactive during sample transport.
-                  </p>
-                </Show>
                 <Show
                   when={
                     store.shadingModel !== ShadingModel.Diffuse &&
@@ -1086,7 +1055,6 @@ export default function UI(props: { actions: UIActions }) {
               false,
               [
                 'pixelRenderProbability',
-                'directionalSamples',
                 'reconstructionOptions.storeJacobian',
                 'reconstructionOptions.storeHessian',
                 'rayBudget.unit',
@@ -1345,115 +1313,23 @@ export default function UI(props: { actions: UIActions }) {
             )}
 
             {group(
-              'Sample transport (experimental)',
-              <>
-                {select('Movement method', 'transport.method', TransportMethod)}
-                <p class="hint">
-                  Transport records use more memory. Start at half resolution;
-                  per-buffer GPU limits still apply.
-                </p>
-                <Show when={store.transport.method !== TransportMethod.Off}>
-                  {select(
-                    'Correctness',
-                    'transport.correctness',
-                    TransportCorrectness
-                  )}
-                  {check('Move within pixels', 'transport.spatial')}
-                  {check('Pause refinement', 'transport.paused')}
-                  <fieldset>
-                    {number(
-                      'Refinements per frame',
-                      'transport.refinements',
-                      1,
-                      64,
-                      1
-                    )}
-                  </fieldset>
-                  <Show
-                    when={
-                      store.transport.method !== TransportMethod.Deterministic
-                    }
-                  >
-                    {number(
-                      'Movement step',
-                      'transport.step',
-                      0.000001,
-                      1 / 32,
-                      0.000001
-                    )}
-                  </Show>
-                  {number(
-                    'Verification probability',
-                    'transport.verification',
-                    0,
-                    1,
-                    0.01
-                  )}
-                  {number(
-                    'Guide update fraction',
-                    'transport.guideBlend',
-                    0,
-                    1,
-                    0.05
-                  )}
-                  <Show when={store.transport.verification > 0}>
-                    {check(
-                      'Verify uncertain predictions',
-                      'transport.adaptiveVerification'
-                    )}
-                    <p class="hint">
-                      The verification probability is a minimum when this is
-                      enabled; missing or incompatible predictions are verified
-                      fully.
-                    </p>
-                  </Show>
-                  <p class="hint">
-                    {runtime.transportTarget}. Lighting predictions travel with
-                    samples; independent rays correct their errors. Requires
-                    diffuse shading and a pinhole camera.
-                  </p>
-
-                  <Show
-                    when={
-                      store.transport.correctness ===
-                      TransportCorrectness.Consistency
-                    }
-                  >
-                    <p class="hint">
-                      Guide changes can cause mixing bias. Without verification,
-                      cache approximation error remains; extra frames alone do
-                      not guarantee physical convergence.
-                    </p>
-                  </Show>
-                </Show>
-              </>,
-              false,
-              [
-                'transport.method',
-                'transport.correctness',
-                'transport.spatial',
-                'transport.paused',
-                'transport.refinements',
-                'transport.step',
-                'transport.verification',
-                'transport.guideBlend',
-                'transport.adaptiveVerification',
-              ]
-            )}
-            {group(
               'GI accumulation',
               <>
                 {check(
                   'Shared indirect lighting',
                   'gi.enabled',
-                  () => store.directionalSamples
+                  () => !usesAdaptiveCache(store)
                 )}
-                {number('Bounces', 'gi.bouncesDepth', 1, 16, 1)}
-                <Show when={!raySchedulerActive(store)}>
-                  {number('Samples per frame', 'gi.samplesPerBounce', 1, 16, 1)}
+                <Show when={!usesAdaptiveCache(store)}>
+                  <p class="hint">
+                    Shared GI requires adaptive scheduling, a pinhole
+                    perspective camera, and secondary planes or views. Motion
+                    blur must be off.
+                  </p>
                 </Show>
+                {number('Bounces', 'gi.bouncesDepth', 1, 16, 1)}
                 <Show when={store.gi.enabled}>
-                  <Show when={store.transport.method === TransportMethod.Off}>
+                  <Show when={usesAdaptiveCache(store)}>
                     {check('Pause GI updates', 'gi.paused')}
                     <>
                       <Show when={secondaryCacheActive(store)}>
@@ -1465,16 +1341,6 @@ export default function UI(props: { actions: UIActions }) {
                         </p>
                       </Show>
                       {check('Coherent GI rays', 'gi.coherentSampling')}
-                      <Show when={raySchedulerActive(store)}>
-                        {check(
-                          'Layer-pair propagation (experimental)',
-                          'gi.layerPairPropagation'
-                        )}
-                        <p class="hint">
-                          Transfers GI corrections to facing layer neighbors.
-                          Exact connections are checked once and reused.
-                        </p>
-                      </Show>
                       <p class="hint">
                         Correlates nearby directions to speed traversal. Disable
                         to compare independent ray noise.
@@ -1512,30 +1378,18 @@ export default function UI(props: { actions: UIActions }) {
                   independently of sample movement. Depth layers and retained
                   capacity control coverage.
                 </p>
-                <Show
-                  when={
-                    store.transport.method !== TransportMethod.Off &&
-                    !store.gi.enabled
-                  }
-                >
-                  <p class="hint">
-                    Direct lighting only; indirect propagation is disabled.
-                  </p>
-                </Show>
               </>,
               false,
               [
                 'gi.enabled',
                 'gi.warmStart',
                 'gi.coherentSampling',
-                'gi.layerPairPropagation',
                 'gi.paused',
                 'gi.gain',
                 'gi.offset',
                 'gi.exponent',
                 'gi.errorRate',
                 'gi.bouncesDepth',
-                'gi.samplesPerBounce',
               ]
             )}
             {group(
@@ -1543,7 +1397,7 @@ export default function UI(props: { actions: UIActions }) {
               <>
                 <Show
                   when={
-                    store.directionalSamples &&
+                    usesAdaptiveCache(store) &&
                     store.shadingModel === ShadingModel.MetallicRoughness
                   }
                 >
@@ -1651,9 +1505,7 @@ export default function UI(props: { actions: UIActions }) {
                 {check('Reproject retained samples', 'reprojection.enabled')}
                 <fieldset
                   disabled={
-                    !store.reprojection.enabled ||
-                    !supportsCacheShading(store) ||
-                    usesTransportHistory(store)
+                    !store.reprojection.enabled || !supportsCacheShading(store)
                   }
                 >
                   <Show
@@ -1759,7 +1611,6 @@ export default function UI(props: { actions: UIActions }) {
                   Exact projected pixels determine display ownership. Without
                   rescue planes, the optional visibility check validates every
                   candidate; empty buckets also retry exact visibility.
-                  Experimental sample transport uses its separate path.
                 </p>
               </>,
               false,
@@ -1824,8 +1675,9 @@ export default function UI(props: { actions: UIActions }) {
                     Object.entries(BlitView).filter(
                       ([key, value]) =>
                         Number.isNaN(Number(key)) &&
-                        (usesTransportHistory(store) ||
-                          Number(value) < BlitView.TransportWeight)
+                        (Number(value) === BlitView.CacheLayer
+                          ? usesAdaptiveCache(store)
+                          : true)
                     )
                   )
                 )}
@@ -1836,6 +1688,14 @@ export default function UI(props: { actions: UIActions }) {
                   store.gBuffer.layers - 1,
                   1
                 )}
+                <Show when={usesAdaptiveCache(store)}>
+                  <p class="hint">
+                    CacheLayer shows the mean stored color in each primary cell,
+                    including layer zero. Image and PrevImage show stored cells
+                    when you select a deeper layer. HistorySamples shows cell
+                    occupancy.
+                  </p>
+                </Show>
                 {check('Show instance BVH', 'debugBVH')}
                 {check('Detailed cache statistics', 'debugCacheStatistics')}
                 {check('Visibility boundaries (diagnostic)', 'debugVisibility')}

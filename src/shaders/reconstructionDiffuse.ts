@@ -1,5 +1,5 @@
 import type { RendererSettings } from '../store';
-import { SkyboxType, usesLegacyGI } from '../store';
+import { SkyboxType, usesSharedGI } from '../store';
 
 export const diffuseTypes = /* wgsl */ `
   struct DiffuseGuide {albedo:vec4f,emission:vec4f,direct:vec4f,source:vec4f}
@@ -13,9 +13,16 @@ export const diffuseTypes = /* wgsl */ `
 export function diffusePrepareShader(
   settings: RendererSettings,
   environment: boolean,
-  runtime = false
+  runtime = false,
+  presented = false
 ) {
-  const gi = usesLegacyGI(settings);
+  const gi = usesSharedGI(settings) && !presented;
+  const observation = presented
+    ? `var s=loadPresentedGeometry(bucket);
+      let raw=textureLoad(presentedSignal,id.xy,id.z);
+      s.weight=1.;s.contribution=raw.rgb/max(raw.w,1.);
+      if s.birth==0u&&raw.w>0.{s.birth=1u;s.objectIdx=MISS_OBJECT;}`
+    : 'let s=loadCurrentSample(bucket*SAMPLE_CAPACITY+i);';
   return /* wgsl */ `
   ${diffuseTypes}
   fn diffuseWord(h:u32,v:u32)->u32{return (h^v)*16777619u;}
@@ -59,8 +66,8 @@ export function diffusePrepareShader(
     if any(id.xy>=viewport){return;}layer=id.z;counter=frame.counter;
     let bucket=id.x+id.y*viewport.x+id.z*viewport.x*viewport.y;
     var total=vec3f(0);var weight=0.0;var geometryKey=0u;var progress=0u;
-    for(var i=0u;i<SAMPLE_CAPACITY;i++){
-      let s=loadCurrentSample(bucket*SAMPLE_CAPACITY+i);
+    for(var i=0u;i<${presented ? '1u' : 'SAMPLE_CAPACITY'};i++){
+      ${observation}
       if s.birth==0u${gi ? '||(s.gi.flags&GI_SECONDARY)!=0u' : ''}{continue;}
       total+=s.contribution*s.weight;weight+=s.weight;${gi ? 'progress+=s.gi.updates;' : ''}
       var h=diffuseWord(2166136261u,s.birth);h=diffuseWord(h,s.objectIdx);h=diffuseWord(h,s.faceIdx);
@@ -76,8 +83,8 @@ export function diffusePrepareShader(
     let reuse=counter>0u&&guide.source.y>0.0&&bitcast<u32>(guide.source.x)==geometryKey&&frame.motion==0u;
     if !reuse||guide.source.z!=f32(progress) {
       var albedo=vec3f(0);var emission=vec3f(0);var direct=vec3f(0);
-      for(var i=0u;i<SAMPLE_CAPACITY;i++){
-        let s=loadCurrentSample(bucket*SAMPLE_CAPACITY+i);
+      for(var i=0u;i<${presented ? '1u' : 'SAMPLE_CAPACITY'};i++){
+        ${observation}
         if s.birth==0u${gi ? '||(s.gi.flags&GI_SECONDARY)!=0u' : ''}{continue;}
         if s.objectIdx==MISS_OBJECT{albedo+=vec3f(s.weight);direct+=s.contribution*s.weight;continue;}
         let surface=diffuseSurface(s);albedo+=surface.base*s.weight;emission+=surface.emission*s.weight;

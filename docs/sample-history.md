@@ -6,9 +6,9 @@ Each pixel in each depth layer retains individual path samples instead of carryi
 
 **Secondary views** is a separate toggle under **Render → Reprojection**. It extends the GPU rescue cache to the enabled Back, Right, Left, Up and Down directions. **Secondary rescue planes** independently adds XZ±/YZ± planes to each enabled direction; with that toggle off, the additional directions use XY only. Secondary directions preserve viewport and bounce observations; empty geometry-map cells launch no independent lighting paths. With GI enabled, populated retained nodes also receive the shared GI updates.
 
-For this GPU path, **Render → Reprojection → Secondary view layout** configures enabled directions, base axis resolutions and a single layer count per additional view. Forward keeps the viewport resolution, camera peels and secondary depth resolution. All directions share the own/neighbor/grace quotas. The former CPU multiview backend, per-plane customization, deep scaling and selection modes have been removed. The GPU view extension currently requires diffuse, perspective, pinhole rendering with sample transport disabled. GI accumulation is supported.
+The adaptive cache uses a perspective pinhole camera without motion blur. Enable the ray budget and secondary planes or views to use it. Diffuse and metallic/roughness shading both store directional samples.
 
-The baseline descriptions below use GI accumulation and sample movement disabled. Optional [GI accumulation](gi-accumulation.md) adds state and separates primary observations from secondary GI nodes; sparse-cache storage is described in [GI across secondary planes and views](#gi-across-secondary-planes-and-views). The separate [sample transport experiment](sample-transport.md) uses 320-byte records and integration measures. Insertion policy and refinement are separate in both modes.
+See [GI accumulation](gi-accumulation.md) for the active shared path. Older sections below also describe historical layouts and experiments.
 
 ## Records and reconstruction
 
@@ -28,7 +28,7 @@ The columns are `births` (4 bytes), `surfaces` (triangle/packed instance-side, 8
 
 There is no observation identity in ordinary history or original-path GI. Birth retains its complete 32-bit range for chronological retention. GI references at the same exact position and oriented triangle share one node's radiance and update count, independent of their birth or lens coordinate. See [shared GI nodes](gi-accumulation.md#shared-nodes-and-camera-references). The separate transport experiment retains its existing path identities.
 
-There is one record for each independently traced camera/path sample. `gi.samplesPerBounce` sets new samples per frame and is exposed under **Render → GI accumulation** alongside `gi.bouncesDepth`, even with shared GI disabled. Those paths are no longer averaged together before storage. Pixel jitter samples film locations within each pixel; it no longer moves the entire camera origin. A zero jitter strength samples the pixel center while retaining independent lighting/path samples. Camera configuration, including jitter, is grouped under `camera` in code.
+There is one record for each independently traced camera/path sample. The adaptive ray budget controls job count independently of path depth. Pixel jitter samples film locations within each pixel; it no longer moves the entire camera origin. A zero jitter strength samples the pixel center while retaining independent lighting/path samples. Camera configuration, including jitter, is grouped under `camera` in code.
 
 With an open aperture, a separate two-float column retains the lens coordinate using eight bytes per sample: baseline 44 bytes, GI 60 bytes, plus four bytes if reservoir priorities are enabled. Projection inverts the original thin-lens ray using that coordinate, rather than projecting every point through the lens center. Pinhole records retain the smaller layout.
 
@@ -60,9 +60,9 @@ All policies have finite retained storage. Without inherited observations, stati
 
 If approximate matching leaves a bucket empty, retry the same projected candidates with exact BVH layer checks. A pixel can contain multiple visible subpixel surfaces; one jittered anchor must not reject all the others. Only empty buckets take this fallback. It can recover existing samples even when pixel rendering probability is zero, without tracing a new path, duplicating a point into adjacent pixels, or importing a genuinely hidden layer. It does not create coverage where no stored point projects into the pixel. The rendering probability stays strict, so such genuine gaps refill gradually when sampling selects them.
 
-Enable **Check cached sample visibility** to use BVH checks of every candidate's original point, side, triangle, and current depth layer, rather than just the empty-bucket retry. **Surface matching tolerance** applies to both methods. The current pixel's anchor ray is necessary in either mode. **Gather radius (pixels)** accepts fractional values from 0–4; its startup value is defined in `src/store.ts`. It controls the source search in the previous frame, independently of the fixed one-pixel destination footprint. Radius and visibility-toggle edits preserve history. The experimental transport path retains its separate forward-bin algorithm.
+Enable **Check cached sample visibility** to use BVH checks of every candidate's original point, side, triangle, and current depth layer, rather than just the empty-bucket retry. **Surface matching tolerance** applies to both methods. The current pixel's anchor ray is necessary in either mode. **Gather radius (pixels)** accepts fractional values from 0–4; its startup value is defined in `src/store.ts`. It controls the source search in the previous frame, independently of the fixed one-pixel destination footprint. Radius and visibility-toggle edits preserve history.
 
-Two alternating GPU buffers prevent read/write races. The ordinary path neither constructs forward lists nor allocates their heads/links. Transport retains those arrays. No history mode stores a representative geometry array: normal/depth/previous-depth diagnostics derive it from retained samples and the corresponding camera position. This is a view-local cache, not persistent offscreen storage.
+Two alternating GPU buffers prevent read/write races. The ordinary path neither constructs forward lists nor allocates their heads/links. No history mode stores a representative geometry array: normal/depth/previous-depth diagnostics derive it from retained samples and the corresponding camera position. This is a view-local cache, not persistent offscreen storage.
 
 Every projection uses the original stored sample location, within floating-point accuracy; gathering never averages or snaps positions. Camera transforms and inverse projection use native WGSL `f32` vectors and matrices. Motion tests check retained-record provenance and coverage under approximate gathering, including movement between depth layers. They do not require exhaustive recovery or exact one-pixel assignment. Diagnostics use an actual retained sample's geometry, not an averaged surface position.
 
@@ -82,7 +82,7 @@ Keeping positions does not by itself provide an unbiased estimator across arbitr
 
 `gBuffer.samples` accepts integer capacities from 1 to 64. `gBuffer.layers` remains the geometric depth-layer count. `gBuffer.policy` selects `SampleRetention.ReplaceOldest`, `UniformReservoir`, or `KeepFirst`. `reprojection.enabled` controls cross-view reuse. The old buffered-frame count and color-filter/correction controls were removed; two buffer ownership slots are fixed, and there is no averaged geometry to correct. The older filter's regression reference remains in test support.
 
-The legacy single-view buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace`. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. The rescue path instead uses the sparse 36/40-byte records and three quotas described below. GI without secondary structures and sample transport retain their existing viewport workset layouts. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
+The legacy single-view buffers allocate capacity for all pixel/layer lists. With GI, lens, and reservoir disabled, each ownership buffer uses `36*C` bytes per pixel/layer, plus column alignment, where `C=N*grace`. For grace 1, two layers and N=4 use 506.25 MiB of history at 1280×720, or about 1.98 GiB at 2560×1440. The rescue path instead uses the sparse 36/40-byte records and three quotas described below. Display images and scene resources are separate. History has no application byte budget. Actual GPU texture, storage-binding and per-buffer limits are checked before settings commit. The Memory tab shows the resource breakdown and device limits. Total available VRAM is not exposed by WebGPU. See [GPU memory reporting](gpu-memory.md).
 
 `renderer.inspectSamples(x, y, layer)` returns original records, normalization-weight sum, reconstructed mean, and luminance sample variance for one history pixel. Coordinates use the renderer's bottom-left film convention; image captures have top-left row order. Readback is explicit and is not part of ordinary rendering. Capture JSON now includes a center-pixel `retainedSampleProbe` alongside settings/camera/timings.
 
@@ -115,7 +115,7 @@ Reconstruction does not replace confirmed empty sky with neighboring surfaces.
 An unsampled opaque surface still blocks the sky and remains empty at rendering
 probability zero. Plain sky is the same constant gray radiance used by surface
 paths (`0.2 × environmentIntensity`); disabled sky is black. Camera misses use
-the background lookup in adaptive, legacy and transport rendering. Resumed
+the background lookup in adaptive and ordinary viewport rendering. Resumed
 specular chains use the secondary-ray environment lookup even when the miss is
 the first segment of that job, preserving the result across job boundaries.
 No separate directional-history buffer is allocated.
@@ -437,8 +437,7 @@ from either side; cutouts still apply. Single-sided backs encountered by seconda
 paths absorb the path. Presentation still classifies each retained
 observation against the current ray's ordered intersections. For a closed cube,
 layer 0 is the entry and layer 1 normally its exit; layers are intersection order,
-not a global front/back partition. Lens/custom projection, legacy GI without secondary structures, and sample
-transport retain their existing geometry-query paths.
+not a global front/back partition. Lens and custom projections use the ordinary viewport tracer.
 
 Keep first previously treated storage occupancy as visible coverage. After an
 occlusion change, hidden or neighboring observations could fill a primary bucket
@@ -525,8 +524,7 @@ probability to zero preserves migration but suppresses new lighting work.
 All active cache layout controls live under **Render → Reprojection**. The
 **Secondary view layout** disclosure stages axis/layer edits until Apply; the
 old separate Multiview cache settings section is removed. Saved settings retain
-their existing multiview keys for compatibility. Lens, custom projection and
-PBR restrictions remain, and experimental sample transport keeps its own path.
+their existing multiview keys for compatibility. Lens and custom projections continue to use viewport history.
 
 Keep first preserves existing point records in a stationary cache; GI continues
 updating their radiance and counters. Retained GI records are presented once.
@@ -611,9 +609,7 @@ outside the progressive secondary-cache GI path.
 
 ### Directional reflections and refractions
 
-Render → Sampling → Directional samples now enables the adaptive reprojection
-cache for metallic/roughness shading as well as diffuse shading. The reference
-scene enables this path with Replace oldest and GI propagation disabled.
+All adaptive samples are directional. Enabling shared GI still allows optical continuation. Disabling ray scheduling uses ordinary path tracing.
 Reflection and refraction events at primary and subsequent hits publish their
 position, incoming direction and completed incident-light estimate through the
 existing cache admission passes. No persistent path queue or new GPU buffer is
@@ -644,9 +640,7 @@ lighting. New observations can therefore refresh full cells for the new
 view. Primary own slots prefer currently usable observations over invisible
 secondary packets, including when both were born in the same frame. Other
 planes and overflow groups continue retaining alternate directions. A zero ray budget still launches no lighting work; a moved mirror or glass
-surface can remain empty until a compatible observation is rendered. Camera
-movement preserves the sampling clock. The compatibility PBR path remains
-available with Directional samples disabled.
+surface can remain empty until a compatible observation is rendered.
 
 Jacobian and Hessian options retain four input coordinates. Reflection and
 transmission use separate hemisphere charts, avoiding the stereographic pole at
@@ -767,7 +761,7 @@ For the ordinary cache path on devices with at least sixteen storage bindings,
 the second pool binding is present from startup as a sixteen-byte placeholder.
 Its split point comes from the first buffer's runtime array length. Growing or
 activating the second physical page therefore only rebinds resources, without
-changing shader source or recompiling the tracing/cache kernels. Legacy GI and
+changing shader source or recompiling the tracing/cache kernels. Shared GI and
 lower binding limits retain deferred paging/binding-limit checks.
 The frame's job allowance is unchanged. Fourteen coefficients per
 scalar output are paired into f16 storage; all arithmetic uses f32. Nonfinite or

@@ -14,7 +14,7 @@ import { SampleRetention } from '../src/store';
 
 it('preserves birth ranges, HDR values, sides and lens data in column readback', () => {
   for (const lens of [false, true]) {
-    const layout = sampleHistoryLayout(1, 3, false, 0, {}, lens);
+    const layout = sampleHistoryLayout(1, 3, lens);
     const data = new ArrayBuffer(layout.sampleBytes * 3),
       u = new Uint32Array(data),
       f = new Float32Array(data);
@@ -36,7 +36,6 @@ it('preserves birth ranges, HDR values, sides and lens data in column readback',
       );
       f.set([1.25, -2.5, 100000], at('positions', i));
       f.set([65536, 1e-8, 17.25], at('radiance', i));
-      u.set([0xffffffff, 65537, 0, 7], at('states', i));
       if (lens) f.set([0.125, -0.75], at('lenses', i));
     }
     const unpacked = unpackHistoryReadback(data, layout, 3),
@@ -51,14 +50,13 @@ it('preserves birth ranges, HDR values, sides and lens data in column readback',
       expect(values[o + 10]).toBe(1);
       expect(out[o + 11]).toBe(i === 1 ? 1 : 0);
       expect(values[o + 4]).toBe(65536);
-      expect(out[o + 12]).toBe(0xffffffff);
       if (lens)
-        expect(Array.from(values.slice(o + 16, o + 18))).toEqual([
+        expect(Array.from(values.slice(o + 12, o + 14))).toEqual([
           0.125, -0.75,
         ]);
     }
     const fields = makeShaderDataDefinitions(
-      structs + sampleHistoryTypes(1, 3, false, 0, {}, lens, true)
+      structs + sampleHistoryTypes(1, 3, lens, true)
     ).structs.SampleHistory.fields;
     expect(fields.geometry).toBeUndefined();
     expect(fields.weight).toBeUndefined();
@@ -87,27 +85,10 @@ it('matches GPU sample/history alignment, including odd viewport sizes', () => {
     for (const capacity of [1, 4, 7])
       for (const lens of [false, true])
         for (const reservoir of [false, true]) {
-          const layout = sampleHistoryLayout(
-            pixels,
-            capacity,
-            false,
-            0,
-            undefined,
-            lens,
-            reservoir
-          );
+          const layout = sampleHistoryLayout(pixels, capacity, lens, reservoir);
           const defs = makeShaderDataDefinitions(
             structs +
-              sampleHistoryTypes(
-                pixels,
-                capacity,
-                false,
-                0,
-                undefined,
-                lens,
-                false,
-                reservoir
-              )
+              sampleHistoryTypes(pixels, capacity, lens, false, reservoir)
           );
           expect(defs.structs.HistorySample.size).toBe(
             LOGICAL_SAMPLE_BYTES + (lens ? 16 : 0)

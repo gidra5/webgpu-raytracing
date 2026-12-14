@@ -36,7 +36,7 @@ it.each([
         graceSamples: graceLimit,
         policy,
       },
-      gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 4 },
+      gi: { enabled: false, bouncesDepth: 1 },
       bloom: { enabled: false },
       motionBlur: { enabled: false },
     });

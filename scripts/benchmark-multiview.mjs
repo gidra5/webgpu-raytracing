@@ -55,7 +55,7 @@ try {
           pixelRenderProbability: 0.125,
           sampling: { method: 4 },
           gBuffer: { samples: 1, layers: 2, policy },
-          gi: { enabled: false, bouncesDepth: 2, samplesPerBounce: 1 },
+          gi: { enabled: false, bouncesDepth: 2 },
           reprojection: { secondaryViews, secondaryPlanes },
         });
         const pose = {

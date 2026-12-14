@@ -341,16 +341,6 @@ export enum ShadingModel {
   Diffuse,
   MetallicRoughness,
 }
-export enum TransportMethod {
-  Off,
-  ScoreMixture,
-  Deterministic,
-  Metropolis,
-}
-export enum TransportCorrectness {
-  FiniteCorrect,
-  Consistency,
-}
 export enum BlitView {
   Image,
   PrevImage,
@@ -361,12 +351,7 @@ export enum BlitView {
   HistorySamples,
   // Keep serialized diagnostic IDs stable.
   SampleVariance = 8,
-  TransportWeight,
-  TransportResidual,
-  TransportVerification,
-  TransportDisplacement,
-  TransportAcceptance,
-  TransportCoverage,
+  CacheLayer = 15,
 }
 export enum BloomEstimator {
   ReservoirPSF,
@@ -408,7 +393,6 @@ export const defaultSettings = {
     visibilityWarmup: 4,
   },
   shadingModel: ShadingModel.Diffuse,
-  directionalSamples: true,
   meshLightSampling: MeshLightSampling.Area,
   randomSeed: 0,
   exposure: 1,
@@ -457,25 +441,12 @@ export const defaultSettings = {
     enabled: false,
     warmStart: true,
     coherentSampling: true,
-    layerPairPropagation: false,
     gain: 1,
     offset: 1,
     exponent: 0.51,
     errorRate: 0.1,
     paused: false,
     bouncesDepth: 1,
-    samplesPerBounce: 1,
-  },
-  transport: {
-    method: TransportMethod.Off,
-    correctness: TransportCorrectness.FiniteCorrect,
-    spatial: true,
-    step: 0.001,
-    verification: 0.25,
-    adaptiveVerification: true,
-    guideBlend: 0.25,
-    refinements: 1,
-    paused: false,
   },
   bvh: { maxDepth: 32, leafSoftMaxSize: 4 },
   debugBVH: false,
@@ -542,44 +513,25 @@ export function validateCameraProjection(
   }
 }
 /** Shared radiance records can be used with or without sample movement. */
-export function usesSampleField(settings: RendererSettings) {
-  return (
-    settings.gi.enabled || settings.transport.method !== TransportMethod.Off
-  );
-}
-export function usesTransportHistory(settings: RendererSettings) {
-  return settings.transport.method !== TransportMethod.Off;
-}
-export function usesLegacyGI(settings: RendererSettings) {
-  return (
-    settings.gi.enabled &&
-    !settings.directionalSamples &&
-    !usesTransportHistory(settings)
-  );
-}
+export const usesSharedGI = (s: RendererSettings) =>
+  s.gi.enabled && usesAdaptiveCache(s);
 /** PBR uses the reprojection cache only with direction-resolved records. */
 export const supportsCacheShading = (s: RendererSettings) =>
-  s.shadingModel === ShadingModel.Diffuse || s.directionalSamples;
+  s.shadingModel === ShadingModel.Diffuse || usesAdaptiveCache(s);
 export const usesDirectionalPBR = (s: RendererSettings) =>
-  usesDirectionalSamples(s) &&
-  s.shadingModel === ShadingModel.MetallicRoughness;
+  usesAdaptiveCache(s) && s.shadingModel === ShadingModel.MetallicRoughness;
 /** Ordinary viewport history separates inherited capacity from fresh N.
- * Sparse caches use three quotas, including GI; legacy GI keeps its workset.
+ * Sparse caches use three quotas, including GI.
  */
 export function viewportSampleCapacity(settings: RendererSettings) {
-  return settings.reprojection.enabled &&
-    supportsCacheShading(settings) &&
-    !usesTransportHistory(settings)
+  return settings.reprojection.enabled && supportsCacheShading(settings)
     ? (settings.reprojection.secondaryPlanes || usesSixViewRescue(settings)) &&
       settings.camera.projectionType === ProjectionType.Perspective &&
       settings.camera.circleOfConfusion === 0
       ? settings.gBuffer.samples +
         settings.gBuffer.neighborSamples +
         settings.gBuffer.graceSamples
-      : usesLegacyGI(settings)
-        ? settings.gBuffer.samples
-        : settings.gBuffer.samples *
-          settings.multiview.reprojectionCapacityScale
+      : settings.gBuffer.samples * settings.multiview.reprojectionCapacityScale
     : settings.gBuffer.samples;
 }
 
@@ -595,8 +547,7 @@ export function supportsSixViewRescue(s: RendererSettings) {
   return (
     supportsCacheShading(s) &&
     s.camera.projectionType === ProjectionType.Perspective &&
-    s.camera.circleOfConfusion === 0 &&
-    !usesTransportHistory(s)
+    s.camera.circleOfConfusion === 0
   );
 }
 export type SettingsPatch = {
@@ -611,8 +562,6 @@ export function usesAdaptiveCache(s: RendererSettings) {
     s.rayBudget.enabled &&
     s.reprojection.enabled &&
     (s.reprojection.secondaryPlanes || s.reprojection.secondaryViews) &&
-    supportsCacheShading(s) &&
-    !usesTransportHistory(s) &&
     s.camera.circleOfConfusion === 0 &&
     s.camera.projectionType === ProjectionType.Perspective &&
     !s.motionBlur.enabled
@@ -621,7 +570,7 @@ export function usesAdaptiveCache(s: RendererSettings) {
 // Preserve the requested derivatives while omitting their record payload when
 // no rendering pass consumes them. Optical path gradients are separate data.
 const hasRadianceDerivativeConsumer = (s: RendererSettings) =>
-  usesLegacyGI(s) ||
+  usesSharedGI(s) ||
   s.reconstructionOptions.cacheFill ||
   s.reconstructionOptions.uvGradientFill;
 export const usesRadianceJacobian = (s: RendererSettings) =>
@@ -636,20 +585,19 @@ export const usesRadianceGradients = (s: RendererSettings) =>
   usesRadianceJacobian(s) || usesRadianceHessian(s);
 export const usesRadianceDerivativeFit = (s: RendererSettings) =>
   usesRadianceGradients(s);
-export const usesDirectionalSamples = (s: RendererSettings) =>
-  s.directionalSamples && usesAdaptiveCache(s);
+
 export const rayLightingDepth = (s: RendererSettings) =>
-  Math.max(usesDirectionalSamples(s) ? 2 : 1, s.gi.bouncesDepth);
+  Math.max(usesAdaptiveCache(s) && !usesSharedGI(s) ? 2 : 1, s.gi.bouncesDepth);
 /** Geometry and GI-state offsets stay fixed. Optional RGB Jacobian and full
  * Hessian coefficients extend the canonical record without another point table. */
 export function cacheRecordWords(s: RendererSettings) {
   return (
     9 +
     Number(s.gBuffer.policy === SampleRetention.UniformReservoir) +
-    (usesLegacyGI(s) ? 4 : 0) +
-    (usesDirectionalSamples(s) ? (usesDirectionalPBR(s) ? 31 : 8) : 0) +
-    (usesRadianceJacobian(s) ? (usesDirectionalSamples(s) ? 12 : 6) : 0) +
-    (usesRadianceHessian(s) ? (usesDirectionalSamples(s) ? 30 : 12) : 0) +
+    (usesSharedGI(s) ? (usesDirectionalPBR(s) ? 4 : 3) : 0) +
+    (usesAdaptiveCache(s) ? (usesDirectionalPBR(s) ? 31 : 8) : 0) +
+    (usesRadianceJacobian(s) ? 12 : 0) +
+    (usesRadianceHessian(s) ? 30 : 0) +
     (usesDirectionalPBR(s) && s.reprojection.pathReprojection
       ? OPTICAL_PATH_WORDS
       : 0)
@@ -658,6 +606,8 @@ export function cacheRecordWords(s: RendererSettings) {
 /** Accept old capture JSON at the boundary; application state only uses nested settings. */
 export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
   const next = { ...input } as Record<string, any>;
+  delete next.directionalSamples;
+  delete next.transport;
   // Old capture files may contain the retired application allocation caps.
   for (const name of ['textureMaxSize', 'textureBudgetMiB', 'historyBudgetMiB'])
     delete next[name];
@@ -714,6 +664,8 @@ export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
   if (next.gi) {
     next.gi = { ...next.gi };
     for (const name of [
+      'samplesPerBounce',
+      'layerPairPropagation',
       'progressive',
       'coverage',
       'layerProbability',
@@ -734,7 +686,6 @@ export type SettingsEffect =
   | 'acceleration';
 const ranges: Record<string, [number, number, boolean?]> = {
   'gi.bouncesDepth': [1, 16, true],
-  'gi.samplesPerBounce': [1, 16, true],
   'gi.errorRate': [0.001, 1],
   randomSeed: [0, 0xffffffff, true],
   'sampling.visibilityCheckProbability': [0.01, 1],
@@ -785,10 +736,6 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'gi.gain': [0.001, 1],
   'gi.offset': [1, 1000],
   'gi.exponent': [0.51, 1],
-  'transport.step': [0.000001, 1 / 32],
-  'transport.verification': [0, 1],
-  'transport.guideBlend': [0, 1],
-  'transport.refinements': [1, 64, true],
   depthLayer: [0, 3, true],
   'bvh.maxDepth': [2, 32, true],
   'bvh.leafSoftMaxSize': [1, 64, true],
@@ -833,8 +780,6 @@ export function normalizeSettings(
   validateMultiview(next.multiview);
   if (typeof next.startPaused !== 'boolean')
     throw new Error('Invalid setting: startPaused');
-  if (typeof next.gi.layerPairPropagation !== 'boolean')
-    throw new Error('Invalid GI layer-pair propagation setting');
   if (
     typeof next.rayBudget.enabled !== 'boolean' ||
     !['queries', 'samples'].includes(next.rayBudget.unit) ||
@@ -926,49 +871,12 @@ export function normalizeSettings(
       throw new Error('Invalid camera setting: ' + key);
   if (!Object.values(SampleRetention).includes(next.gBuffer.policy))
     throw new Error('Invalid sample retention policy');
-  for (const [key, enumeration] of Object.entries({
-    method: TransportMethod,
-    correctness: TransportCorrectness,
-  }))
-    if (!Object.values(enumeration).includes(next.transport[key]))
-      throw new Error('Invalid transport ' + key);
-  if (typeof next.directionalSamples !== 'boolean')
-    throw new Error('Invalid directional samples toggle');
-  if (next.directionalSamples) {
-    next.gi.enabled = false;
-    if (!current.directionalSamples && patch.gBuffer?.policy === undefined)
-      next.gBuffer.policy = SampleRetention.ReplaceOldest;
-    if (!usesAdaptiveCache(next))
-      throw new Error(
-        'Directional samples require adaptive ray scheduling and the directional reprojection cache.'
-      );
-  }
-  if (usesSampleField(next)) {
-    if (next.shadingModel !== ShadingModel.Diffuse)
-      throw new Error(
-        'GI accumulation and sample transport currently require diffuse shading.'
-      );
-    if (
-      usesTransportHistory(next) &&
-      (next.camera.circleOfConfusion !== 0 ||
-        ![ProjectionType.Perspective, ProjectionType.Orthographic].includes(
-          next.camera.projectionType
-        ))
-    )
-      throw new Error(
-        'Sample transport requires a pinhole perspective or orthographic camera; standalone GI supports the other camera modes.'
-      );
-    if (
-      usesTransportHistory(next) &&
-      next.transport.correctness === TransportCorrectness.FiniteCorrect &&
-      next.transport.verification === 0
-    )
-      throw new Error(
-        'Finite-correct transport needs a verification probability greater than zero.'
-      );
-  }
   next.depthLayer = Math.min(next.depthLayer, next.gBuffer.layers - 1);
-  if (!usesTransportHistory(next) && next.blitView >= BlitView.TransportWeight)
+  if (
+    (next.blitView === BlitView.CacheLayer && !usesAdaptiveCache(next)) ||
+    (next.blitView > BlitView.SampleVariance &&
+      next.blitView !== BlitView.CacheLayer)
+  )
     next.blitView = BlitView.Image;
   return next;
 }
@@ -981,7 +889,6 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
     (patch.reprojection && 'layerResolutionScale' in patch.reprojection) ||
     (patch.camera && 'circleOfConfusion' in patch.camera) ||
     (patch.gi && 'enabled' in patch.gi) ||
-    (patch.transport && 'method' in patch.transport) ||
     (patch.gBuffer &&
       ('layers' in patch.gBuffer ||
         'samples' in patch.gBuffer ||
@@ -1022,18 +929,10 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
       'gi.paused',
       'gi.warmStart',
       'gi.coherentSampling',
-      'gi.layerPairPropagation',
       'gi.gain',
       'gi.offset',
       'gi.exponent',
       'gi.errorRate',
-      'gi.samplesPerBounce',
-      'transport.paused',
-      'transport.step',
-      'transport.verification',
-      'transport.adaptiveVerification',
-      'transport.guideBlend',
-      'transport.refinements',
     ].includes(path);
   if (!paths.every(preservesHistory)) return 'history';
   return paths.some((path) => controls.includes(path)) ? 'controls' : 'display';
@@ -1064,7 +963,6 @@ export function createAppState() {
       memoryBytes: 0,
       memory: null as GPUMemoryReport | null,
       historyBufferLimitBytes: 0,
-      transportTarget: '',
       gpuDescription: '',
       renderThread: 'main' as 'main' | 'worker',
       timestampSupported: false,
@@ -1124,6 +1022,20 @@ export function createAppState() {
       // Full settings snapshots also contain unchanged switches. Compare the
       // resolved record ABI so numeric budget edits preserve accumulation,
       // while entering/leaving the adaptive cache rebuilds its point records.
+      // Changing a pinhole field of view moves the projected pixels without
+      // changing any eye-to-point segment. Keep only compatible cache records.
+      const zoomOnly =
+        Object.keys(changed).length === 1 &&
+        !!changed.camera &&
+        usesAdaptiveCache(next) &&
+        !usesDirectionalPBR(next) &&
+        !usesSharedGI(next) &&
+        Object.keys(next.camera).every(
+          (key) =>
+            key === 'fov' ||
+            key === 'fovOrientation' ||
+            current.camera[key] === next.camera[key as keyof typeof next.camera]
+        );
       const effect =
         cacheRecordWords(current) !== cacheRecordWords(next)
           ? 'resources'
@@ -1132,7 +1044,8 @@ export function createAppState() {
         setStore(reconcile(next));
         if (effect === 'acceleration')
           setRuntime('accelerationRevision', (v) => v + 1);
-        if (!['display', 'controls'].includes(effect)) resetCounter();
+        if (!zoomOnly && !['display', 'controls'].includes(effect))
+          resetCounter();
       });
       return effect;
     };

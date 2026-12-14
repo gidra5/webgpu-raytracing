@@ -124,53 +124,20 @@ import { sampleHistoryLayout } from '../src/shaders/sampleHistory';
 import { sampleHistoryMemoryLayout } from '../src/shaders/sampleHistoryMemory';
 
 it('reflects history sections and record strides for every active layout', () => {
-  for (const transport of [false, true])
-    for (const gi of [undefined, {}])
-      for (const lens of [false, true])
-        for (const reservoir of [false, true]) {
-          const layout = sampleHistoryLayout(
-            15,
-            3,
-            transport,
-            2,
-            gi,
-            lens,
-            reservoir
-          );
-          const sections = sampleHistoryMemoryLayout(
-            15,
-            3,
-            transport,
-            2,
-            gi,
-            lens,
-            true,
-            reservoir
-          );
-          const end = Math.max(...sections.map((s) => s.offset + s.bytes));
-          expect(end).toBe(layout.bytes);
-          expect(sections.reduce((sum, s) => sum + s.bytes, 0)).toBe(
-            layout.bytes
-          );
-          for (const array of layout.sampleArrays) {
-            const section = sections.find((s) => s.name === array.name)!;
-            expect(section.offset).toBe(array.offset);
-            expect(section.stride).toBe(array.stride);
-            expect(section.count).toBe(layout.slots);
-          }
-          if (transport) {
-            expect(sections.find((s) => s.name === 'samples')!.stride).toBe(
-              layout.sampleBytes
-            );
-            expect(sections.find((s) => s.name === 'guides')!.offset).toBe(
-              layout.guideOffset
-            );
-          }
-          if (gi && !transport)
-            expect(
-              sections.find((s) => s.name === 'giCandidates')!.stride
-            ).toBe(layout.giCandidateBytes);
-        }
+  for (const lens of [false, true])
+    for (const reservoir of [false, true]) {
+      const layout = sampleHistoryLayout(15, 3, lens, reservoir);
+      const sections = sampleHistoryMemoryLayout(15, 3, lens, true, reservoir);
+      const end = Math.max(...sections.map((s) => s.offset + s.bytes));
+      expect(end).toBe(layout.bytes);
+      expect(sections.reduce((sum, s) => sum + s.bytes, 0)).toBe(layout.bytes);
+      for (const array of layout.sampleArrays) {
+        const section = sections.find((s) => s.name === array.name)!;
+        expect(section.offset).toBe(array.offset);
+        expect(section.stride).toBe(array.stride);
+        expect(section.count).toBe(layout.slots);
+      }
+    }
 });
 
 it('reports allocations in size order and updates when resources are retagged or released', () => {

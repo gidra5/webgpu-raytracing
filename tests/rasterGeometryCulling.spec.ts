@@ -159,7 +159,7 @@ async function captureGeometry(culling: boolean) {
       secondaryDepthResolution: 32,
     },
     gBuffer: { layers: 3, samples: 1, policy: SampleRetention.KeepFirst },
-    gi: { enabled: true, bouncesDepth: 1, samplesPerBounce: 1 },
+    gi: { enabled: true, bouncesDepth: 1 },
     rayBudget: { enabled: true, scaling: 'per-pixel', perPixel: 0 },
     bloom: { enabled: false },
     motionBlur: { enabled: false },

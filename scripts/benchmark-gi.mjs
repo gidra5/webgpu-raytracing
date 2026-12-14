@@ -233,10 +233,16 @@ try {
             console.log('[benchmark] ' + scene + ' ' + variant.name);
             t.state.setSettings({
               randomSeed: 20250802,
-              rayBudget: { enabled: false },
+              rayBudget: {
+                enabled: true,
+                scaling: 'per-pixel',
+                perPixel: options.probability,
+              },
               pixelRenderProbability: options.probability,
               resolutionScale: 1,
               reprojection: {
+                enabled: true,
+                secondaryPlanes: true,
                 secondaryViews: false,
                 visibilityCheck: options.visibilityCheck,
                 searchRadius: options.searchRadius,
@@ -253,14 +259,12 @@ try {
                   ? (variant.coherent ?? false)
                   : (options.coherentSampling ?? sceneCoherence),
                 bouncesDepth: variant.bouncesDepth,
-                samplesPerBounce: 1,
 
                 gain: 1,
                 offset: 1,
                 exponent: 0.51,
                 paused: false,
               },
-              transport: { method: 0 },
               ...(options.samplers
                 ? {
                     sampling: {
@@ -316,13 +320,6 @@ try {
               throw new Error('Nonfinite benchmark radiance');
             if (t.state.runtime.error || validation.length)
               throw new Error(validation.join('\n') || t.state.runtime.error);
-            const metrics = variant.enabled
-              ? await t.renderer.inspectGI()
-              : null;
-            if (metrics && (metrics.invalidUpdates || metrics.negativeRadiance))
-              throw new Error(
-                'Invalid GI updates or negative retained radiance'
-              );
             if (t.state.runtime.historyRevision !== historyRevision)
               throw new Error('Benchmark unexpectedly reset lighting history');
             const sampling = JSON.parse(
@@ -382,7 +379,7 @@ try {
               profilingComplete: !profileOverflow,
               memoryBytes: t.renderer.memoryBytes,
               memory: t.renderer.memoryReport,
-              metrics,
+
               historyRevision,
               finalHistoryRevision: t.state.runtime.historyRevision,
               meanRadiance:

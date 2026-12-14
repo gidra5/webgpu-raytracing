@@ -14,8 +14,6 @@ import {
   ReconstructionFilter,
   EMAMotionMode,
   SampleRetention,
-  TransportMethod,
-  TransportCorrectness,
   SamplingMethod,
   MeshLightSampling,
   VisibilityMode,
@@ -667,15 +665,6 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       )
     ).toBe(false);
     input('Secondary views').click();
-    edit('Samples per frame', '3');
-    expect(appState.store.gi.samplesPerBounce).toBe(3);
-    expect(
-      input('Samples per frame').closest('details')?.querySelector('summary')
-        ?.textContent
-    ).toBe('GI accumulation');
-    expect(input('Bounces').closest('details')).toBe(
-      input('Samples per frame').closest('details')
-    );
     const probabilityRevision = appState.runtime.historyRevision;
     edit('Pixel rendering probability', '0.25');
     expect(appState.store.pixelRenderProbability).toBe(0.25);
@@ -818,7 +807,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     appState.setRuntime('sceneId', 'reference');
   }
 });
-it('exposes conditional transport controls, restores rejected edits and resets the experimental section', () => {
+it('exposes directional GI scheduling controls without legacy transport', () => {
   appState.setSettings(structuredClone(defaultSettings));
   const host = document.createElement('div');
   document.body.append(host);
@@ -841,20 +830,8 @@ it('exposes conditional transport controls, restores rejected edits and resets t
     [...host.querySelectorAll('label')].find(
       (e) => e.querySelector('span')?.textContent === name
     );
-  const choose = (name: string, value: number) => {
-    const element = label(name)!.querySelector('select')!;
-    element.value = String(value);
-    element.dispatchEvent(new Event('change', { bubbles: true }));
-    return element;
-  };
   try {
     host.querySelector<HTMLButtonElement>('#tab-Render')!.click();
-    const section = [...host.querySelectorAll('details')].find(
-      (e) =>
-        e.querySelector('summary')?.textContent ===
-        'Sample transport (experimental)'
-    )!;
-    expect(section.open).toBe(false);
     const giSection = [...host.querySelectorAll('details')].find(
       (e) => e.querySelector('summary')?.textContent === 'GI accumulation'
     )!;
@@ -865,10 +842,15 @@ it('exposes conditional transport controls, restores rejected edits and resets t
     const independentGI = label('Shared indirect lighting')!.querySelector(
       'input'
     )!;
+    appState.setSettings({
+      rayBudget: { enabled: true },
+      reprojection: { enabled: true, secondaryPlanes: true },
+      gi: { enabled: false },
+    });
+    expect(label('Directional samples')).toBeUndefined();
     expect(independentGI.disabled).toBe(false);
     independentGI.click();
     expect(appState.store.gi.enabled).toBe(true);
-    expect(appState.store.transport.method).toBe(TransportMethod.Off);
     expect(label('Indirect coverage')).toBeUndefined();
     expect(label('Layer connection probability')).toBeUndefined();
     expect(label('Visibility neighbors/sample')).toBeUndefined();
@@ -882,8 +864,6 @@ it('exposes conditional transport controls, restores rejected edits and resets t
     expect(appState.runtime.historyRevision).toBe(warmRevision);
     warm.click();
     expect(appState.store.gi.warmStart).toBe(true);
-    appState.setSettings({ reprojection: { secondaryPlanes: false } });
-    expect(label('Warm start new GI points')).toBeUndefined();
     const coherent = label('Coherent GI rays')!.querySelector('input')!;
     expect(coherent.checked).toBe(true);
     const coherenceRevision = appState.runtime.historyRevision;
@@ -900,47 +880,6 @@ it('exposes conditional transport controls, restores rejected edits and resets t
     expect(label('Step gain')!.querySelector('input')!.validity.valid).toBe(
       true
     );
-    section.open = true;
-    expect(
-      label('Movement method')!
-        .querySelector('select')!
-        .getAttribute('aria-label')
-    ).toBe('Movement method');
-    choose('Movement method', TransportMethod.Deterministic);
-    expect(label('Movement step')).toBeUndefined();
-    expect(label('Verification probability')).toBeDefined();
-    let probability = label('Verification probability')!.querySelector(
-      'input'
-    )!;
-    probability.value = '0';
-    probability.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(appState.store.transport.verification).toBe(0.25);
-    expect(probability.value).toBe('0.25');
-    choose('Correctness', TransportCorrectness.Consistency);
-    probability = label('Verification probability')!.querySelector('input')!;
-    probability.value = '0';
-    probability.dispatchEvent(new Event('change', { bubbles: true }));
-    expect(appState.store.transport.verification).toBe(0);
-    const select = choose('Correctness', TransportCorrectness.FiniteCorrect);
-    expect(select.value).toBe(String(TransportCorrectness.Consistency));
-    const gi = label('Shared indirect lighting')!.querySelector('input')!;
-    gi.click();
-    expect(appState.store.gi.enabled).toBe(false);
-    expect(label('Indirect coverage')).toBeUndefined();
-    expect(label('Bounces')).toBeDefined();
-    expect(label('Samples per frame')).toBeDefined();
-    gi.click();
-    expect(label('Indirect coverage')).toBeUndefined();
-    expect(label('Bounces')).toBeDefined();
-    appState.setSettings({ gi: { enabled: true, bouncesDepth: 6 } });
-    giSection.querySelector<HTMLButtonElement>('.reset')!.click();
-    expect(appState.store.gi.enabled).toBe(defaultSettings.gi.enabled);
-    expect(appState.store.gi.bouncesDepth).toBe(
-      defaultSettings.gi.bouncesDepth
-    );
-    expect(appState.store.transport.method).toBe(TransportMethod.Deterministic);
-    section.querySelector<HTMLButtonElement>('.reset')!.click();
-    expect(appState.store.transport.method).toBe(TransportMethod.Off);
     expect(document.pointerLockElement).toBeNull();
   } finally {
     dispose();

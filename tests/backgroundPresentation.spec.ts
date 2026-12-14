@@ -35,7 +35,7 @@ it('queries visible sky without retaining misses, filling opaque holes, or alloc
       secondaryDepthResolution: 16,
     },
     gBuffer: { layers: 4, samples: 1, policy: SampleRetention.KeepFirst },
-    gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+    gi: { enabled: false, bouncesDepth: 1 },
     reconstructionOptions: { fillHoles: true, emaEnabled: false },
     bloom: { enabled: false },
     motionBlur: { enabled: false },

@@ -17,9 +17,10 @@ fn cacheMergeSpecularAt(cell:u32,slot:u32,updated:HistorySample){
   var destinationSlot=slot;let base=cacheBase(cell);let handle=cachePointHandle(base+destinationSlot,true);if handle==0u{return;}
   var value=updated;
   if specularComplete(value){
-    var k=0u;
-    loop{
-      if k>=cacheCount(cell){break;}if k==destinationSlot{k++;continue;}
+    // Each iteration consumes one original slot, including when removal shifts the tail.
+    var k=0u;let original=cacheCount(cell);
+    for(var visited=0u;visited<original;visited++){
+      if k==destinationSlot{k++;continue;}
       if !specularSameQuery(value,cacheQuerySample(base+k)){k++;continue;}
       let other=cacheCurrent(base+k);
       if !specularEquivalent(value,other){k++;continue;}

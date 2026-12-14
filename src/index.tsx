@@ -266,9 +266,6 @@ function App() {
       actions={{
         renderPaused,
         toggleRendering,
-        inspectTransport: async () =>
-          (workerRenderer ?? renderer)?.inspectTransport(),
-        inspectGI: async () => (workerRenderer ?? renderer)?.inspectGI(),
         cacheSnapshot: async () =>
           (workerRenderer ?? renderer)?.cacheSnapshot(),
         restartSampling: async () => {

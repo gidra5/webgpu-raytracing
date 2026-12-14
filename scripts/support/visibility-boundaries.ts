@@ -89,7 +89,6 @@ export async function benchmarkVisibilityBoundaries(
     ...structuredClone(referencePreset.settings),
     resolutionScale: 1,
     shadingModel: ShadingModel.Diffuse,
-    directionalSamples: false,
     debugVisibility: false,
     debugVisibilityLocal: false,
     rayBudget: { enabled: true, scaling: 'fixed', fixed: 128 },

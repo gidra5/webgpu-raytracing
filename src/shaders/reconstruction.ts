@@ -60,11 +60,11 @@ export const reconstructionTypes = /* wgsl */ `
 /** Geometry-only visibility for pixels with no radiance observations. These
  * anchors guide reconstruction without adding synthetic retained samples. */
 export const anchorShader = (
-  transport: boolean,
   o: ReconstructionOptions = defaultReconstructionOptions,
   gi = false,
   presented = false,
-  raster = false
+  raster = false,
+  singleDisplay = false
 ) => /* wgsl */ `
   @compute @workgroup_size(8,8)
   fn reconstructionAnchors(@builtin(global_invocation_id) id:vec3u) {
@@ -76,7 +76,7 @@ export const anchorShader = (
       presented
         ? 'if loadPresentedGeometry(idx).birth!=0u{return;}'
         : `for(var i=0u;i<SAMPLE_CAPACITY;i++){
-      ${gi ? `let primary=loadCurrentSample(idx*SAMPLE_CAPACITY+i);if primary.birth!=0u&&(primary.gi.flags&1u)==0u{return;}` : `if ${transport ? 'loadCurrentSample' : 'loadCurrentGeometry'}(idx*SAMPLE_CAPACITY+i).birth!=0u{return;}`}
+      ${gi ? `let primary=loadCurrentSample(idx*SAMPLE_CAPACITY+i);if primary.birth!=0u&&(primary.gi.flags&1u)==0u{return;}` : `if loadCurrentGeometry(idx*SAMPLE_CAPACITY+i).birth!=0u{return;}`}
     }`
     }
     layer=id.z;counter=frame.counter;rng_state=seed+idx;
@@ -91,7 +91,7 @@ export const anchorShader = (
       if any(p<vec2i(0))||any(p>=vec2i(viewport)){continue;}
       let bucket=u32(p.x)+u32(p.y)*viewport.x+id.z*viewport.x*viewport.y;
       for(var slot=0u;slot<${presented ? '1u' : 'SAMPLE_CAPACITY'};slot++){
-        let s=${presented ? 'loadPresentedGeometry(bucket)' : `${transport || gi ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+slot)`};
+        let s=${presented ? 'loadPresentedGeometry(bucket)' : `${gi ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+slot)`};
         if s.birth==0u${gi ? '||(s.gi.flags&1u)!=0u' : ''}{continue;}neighbors[count]=s;
         if s.objectIdx!=MISS_OBJECT{
           let m=models[s.objectIdx].inverseWorld;
@@ -135,7 +135,7 @@ export const anchorShader = (
     }
     ${
       raster
-        ? `let surface=primaryRasterSurface(id.xy,layer);var normal=surface.normal;if dot(normal,ray.dir)>0.0{normal=-normal;}
+        ? `${singleDisplay ? 'layer=displayPeel(id.xy);if layer==0xffffffffu{return;}' : ''}let surface=primaryRasterSurface(id.xy,layer);var normal=surface.normal;if dot(normal,ray.dir)>0.0{normal=-normal;}
     anchorRecords[idx]=ReconstructionPixel(vec4f(0,0,0,-1),vec4f(0,0,0,1),vec4f(surface.position,bitcast<f32>(surface.object)),vec4f(normal,0));`
         : `
     var hit=scene(ray,Interval(anchorNear,anchorFar));
@@ -216,7 +216,6 @@ export const gradientShader = (
 
 export const temporalShader = (
   filter: Filter,
-  transport = false,
   independentSamples = true,
   anchors = false,
   o: ReconstructionOptions = defaultReconstructionOptions,
@@ -233,7 +232,7 @@ export const temporalShader = (
       presented
         ? 'return loadPresentedGeometry(bucket);'
         : `for(var i=0u;i<SAMPLE_CAPACITY;i++) {
-      let s=${transport || confidence === 'gi' || confidence === 'directGI' ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+i);
+      let s=${confidence === 'gi' || confidence === 'directGI' ? 'loadCurrentSample' : 'loadCurrentGeometry'}(bucket*SAMPLE_CAPACITY+i);
       if s.birth!=0u${confidence === 'gi' || confidence === 'directGI' ? '&&(s.gi.flags&1u)==0u' : ''}{return s;}
     }
     var empty:HistorySample;return empty;`

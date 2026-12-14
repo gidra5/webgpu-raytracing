@@ -43,7 +43,7 @@ it('traces geometry only for unsampled pixels and keeps their radiance missing',
         atomicAdd(&queries,1u);
         return Hit(interval.min<2.0,vec3f(2,0,0),u32(ray.pos.x>=2.0),0u);
       }
-      ${anchorShader(false)}
+      ${anchorShader()}
     `,
       entryPoint: 'reconstructionAnchors',
     });
@@ -136,7 +136,7 @@ it('uses immediate-neighbor consensus when enabled and traces ambiguous silhouet
         struct Hit{hit:bool,barycentric:vec3f,objectIdx:u32,faceIdx:u32}
         fn cameraRay(pixel:vec2f,view:mat4x4f)->Ray{return Ray(vec3f(pixel,0),vec3f(0,0,-1));}
         fn scene(ray:Ray,interval:Interval)->Hit{atomicAdd(&queries,1u);return Hit(true,vec3f(2,0,0),0u,0u);}
-        ${anchorShader(false, { ...defaultReconstructionOptions, neighborAnchors: enabled, neighborMinimum: minimum })}
+        ${anchorShader({ ...defaultReconstructionOptions, neighborAnchors: enabled, neighborMinimum: minimum })}
       `,
         entryPoint: 'reconstructionAnchors',
       });

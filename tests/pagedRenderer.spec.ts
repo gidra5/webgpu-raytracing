@@ -17,7 +17,6 @@ it.each([false, true])(
     state.setSettings({
       randomSeed: 42,
       shadingModel: gi ? ShadingModel.Diffuse : ShadingModel.MetallicRoughness,
-      directionalSamples: !gi,
       skybox: SkyboxType.None,
       sunIntensity: 0,
       gi: { enabled: gi, bouncesDepth: 2 },

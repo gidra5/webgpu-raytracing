@@ -2,14 +2,12 @@ import {
   createAppState,
   defaultSettings,
   SampleRetention,
-  TransportMethod,
   SamplingMethod,
   MeshLightSampling,
 } from '../../src/store';
 /** Fixtures declare their baseline independently of interactive app defaults. */
 export const testSettings = {
   ...structuredClone(defaultSettings),
-  directionalSamples: false,
   meshLightSampling: MeshLightSampling.Area,
   resolutionScale: 1,
   reprojection: {
@@ -42,7 +40,6 @@ export const testSettings = {
     bouncesDepth: 4,
     coherentSampling: true,
   },
-  transport: { ...defaultSettings.transport, method: TransportMethod.Off },
   gBuffer: {
     ...defaultSettings.gBuffer,
     samples: 4,

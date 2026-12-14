@@ -19,7 +19,6 @@ it('allocates optical coefficients only for enabled PBR path reprojection', () =
   const state = createTestState();
   try {
     state.setSettings({
-      directionalSamples: true,
       shadingModel: ShadingModel.MetallicRoughness,
       rayBudget: { enabled: true },
       reprojection: { secondaryPlanes: true, pathReprojection: false },
@@ -59,7 +58,7 @@ it.each([false, true])(
     try {
       const pipeline = await gpu.computePipelineAsync({
         shader: (x) => `
-      ${sampleHistoryTypes(1, 1, false, 0, undefined, false, true, false, sparseHistoryLayout([{ width: 1, height: 1, layers: 1 }], 1, words, true))}
+      ${sampleHistoryTypes(1, 1, false, true, false, sparseHistoryLayout([{ width: 1, height: 1, layers: 1 }], 1, words, true))}
       ${sparseSampleCodec('codec', words)}
       const f32max=3.402823e38;const PI=3.141592653589793;
       struct Face{p0:vec3f,e1:vec3f,e2:vec3f,plane:vec4f,materialIdx:u32}

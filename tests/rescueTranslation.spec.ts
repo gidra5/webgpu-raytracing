@@ -34,7 +34,7 @@ it.each([false, true])(
         samples: 1,
         policy: SampleRetention.KeepFirst,
       },
-      gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+      gi: { enabled: false, bouncesDepth: 1 },
       bloom: { enabled: false },
       motionBlur: { enabled: false },
     });
@@ -124,7 +124,7 @@ it('uses the presented surface for reconstruction, including holes over nonempty
       secondaryDepthResolution: 64,
     },
     gBuffer: { layers: 4, samples: 1, policy: SampleRetention.KeepFirst },
-    gi: { enabled: false, bouncesDepth: 1, samplesPerBounce: 1 },
+    gi: { enabled: false, bouncesDepth: 1 },
     reconstructionOptions: { fillHoles: true, emaEnabled: false },
     bloom: { enabled: false },
     motionBlur: { enabled: false },

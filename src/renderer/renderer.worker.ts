@@ -357,10 +357,6 @@ async function execute(
       await renderer.restartSampling();
       publish(true);
       return;
-    case 'inspectGI':
-      return renderer.inspectGI();
-    case 'inspectTransport':
-      return renderer.inspectTransport();
     case 'cacheSnapshot': {
       const snapshot = await renderer.cacheSnapshot();
       publish(true);

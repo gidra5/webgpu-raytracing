@@ -21,7 +21,6 @@ it.each([false, true])(
     const state = createTestState();
     state.setSettings({
       shadingModel: ShadingModel.MetallicRoughness,
-      directionalSamples: cache,
       meshLightSampling: cache
         ? MeshLightSampling.AreaBRDFMixture
         : MeshLightSampling.Area,
@@ -29,7 +28,7 @@ it.each([false, true])(
       sunIntensity: 0,
       environmentIntensity: 0,
       randomSeed: 42,
-      gi: { enabled: false, bouncesDepth: cache ? 4 : 8, samplesPerBounce: 16 },
+      gi: { enabled: false, bouncesDepth: cache ? 4 : 8 },
       rayBudget: { enabled: cache, scaling: 'per-pixel', perPixel: 4 },
       reprojection: {
         // Exact-view baseline: optical reuse has its own moving-camera regression.

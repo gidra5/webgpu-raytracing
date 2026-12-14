@@ -339,13 +339,11 @@ export async function createWorkerRenderer(
           if (activeLoad === load.id) loading = false;
         }
       },
-      inspectGI: () => request({ method: 'inspectGI' }).promise,
       queryVisibility: (queries: VisibilityQuery[], reference = false) =>
         request({ method: 'queryVisibility', queries, reference })
           .promise as Promise<VisibilityResult[]>,
       visibilitySnapshot: () =>
         request({ method: 'visibilitySnapshot' }).promise,
-      inspectTransport: () => request({ method: 'inspectTransport' }).promise,
       cacheSnapshot: () =>
         request({ method: 'cacheSnapshot' }).promise as Promise<
           CacheSnapshot | undefined
