@@ -242,7 +242,7 @@ try {
       if (msg.type() === 'error') console.error(msg.text().slice(0, 1200));
     });
   page.on('pageerror', (e) => console.error(e.message));
-  await page.route('**/raster-workbench', (route) =>
+  await page.route('**/raster-workbench*', (route) =>
     route.fulfill({
       contentType: 'text/html',
       body: '<!doctype html><title>Raster batches</title>',
@@ -263,7 +263,15 @@ try {
         Buffer.from(data, 'base64')
       );
     });
-  await page.goto('http://127.0.0.1:' + port + '/raster-workbench');
+  // Classifier probes need the old compacted list and pre-gather counts.
+  const classifier =
+    process.env.COVERAGE_SWEEP === '1' || process.env.REUSE_LAB === '1';
+  await page.goto(
+    'http://127.0.0.1:' +
+      port +
+      '/raster-workbench' +
+      (classifier ? '?rescuePresentation=classified' : '')
+  );
   const result = await page.evaluate(
     async ({ peelLayers, sceneId, options, frames }) => {
       if (options.replay) {

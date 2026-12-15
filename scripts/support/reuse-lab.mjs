@@ -182,9 +182,9 @@ export default {
       );
       return sub(
         code,
-        'secondaryCache.rayClassify(encoder, dispatchRescue);',
+        'if (scheduled) secondaryCache.prepareDisplay(encoder, dispatchRescue);',
         `
-    secondaryCache.rayClassify(encoder, dispatchRescue);
+    secondaryCache.prepareDisplay(encoder, dispatchRescue);
     const lab=(globalThis as any).vrReplay;
     if(lab){
       const {ctx,modes,panel,prior,f,radius}=lab;

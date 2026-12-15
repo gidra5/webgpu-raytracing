@@ -8,6 +8,7 @@ import { ratioVisibilityActive } from './visibilityCache';
 import { cacheGIShader } from './shaders/cacheGI';
 import { radianceGradientShader } from './shaders/radianceGradient';
 import { cacheReconstructionShader } from './shaders/cacheReconstruction';
+import { cacheCellSignaturesEnabled } from './shaders/cacheCellSignature';
 import { cachePresentationLayout } from './shaders/cachePresentation';
 import { type SparseHistoryLayout } from './sparseHistory';
 import {
@@ -210,6 +211,10 @@ export function createSecondaryCache(
   const backwardOnly =
     import.meta.env.DEV &&
     new URLSearchParams(location.search).get('rescueOwners') === 'backward';
+  const classifiedControl =
+    import.meta.env.DEV &&
+    new URLSearchParams(location.search).get('rescuePresentation') ===
+      'classified';
   const inlineVisibility =
     import.meta.env.DEV &&
     new URLSearchParams(location.search).get('rescuePresentation') === 'inline';
@@ -330,8 +335,8 @@ export function createSecondaryCache(
     // Scratch phases reuse owner IDs and accepted flags for presentation.
     // Geometry stays in raster maps; inverse maps primary slots back to
     // their immutable sources so tracing can release records it replaces. After
-    // tracing that column holds display counts, then the displayed source IDs
-    // consumed by reconstruction; storage-cell geometry is not display geometry.
+    // tracing it stores display list heads (counts in the classifier control),
+    // then the representative used by reconstruction.
     const scheduled = raySchedulerActive(state.store);
     const displayPixels = width * height * displayLayers(state.store);
     const presentation =
@@ -340,6 +345,15 @@ export function createSecondaryCache(
       !(inlineVisibility && !usesSharedGI(state.store))
         ? cachePresentationLayout(displayPixels)
         : undefined;
+    const fusedPresentation =
+      !!presentation &&
+      singleDisplay(state.store) &&
+      !classifiedControl &&
+      !diagnostics &&
+      !retentionDiagnostics &&
+      !state.store.reprojection.debug &&
+      (usesSharedGI(state.store) ||
+        primaryStorage!().layout.cells + cells >= 4);
     const primaryFresh = scheduled ? rayCapacity() : width * height * layers;
     const recordWords = cacheRecordWords(state.store);
     const freshSlots = scheduled
@@ -414,13 +428,14 @@ export function createSecondaryCache(
           GPUBufferUsage.COPY_DST |
           GPUBufferUsage.COPY_SRC
       );
-      const presentationScratch = presentation
-        ? buffer(
-            presentation.words,
-            'Classified presentation prefix sums',
-            GPUBufferUsage.STORAGE
-          )
-        : undefined;
+      const presentationScratch =
+        presentation && !fusedPresentation
+          ? buffer(
+              presentation.words,
+              'Classified presentation prefix sums',
+              GPUBufferUsage.STORAGE
+            )
+          : undefined;
       device.queue.writeBuffer(
         input,
         0,
@@ -487,6 +502,7 @@ export function createSecondaryCache(
         input,
         singleDisplay: singleDisplay(state.store),
         presentation,
+        fusedPresentation,
         presentationScratch,
         parameters,
         previousParameters,
@@ -895,6 +911,7 @@ export function createSecondaryCache(
         native: !!r.nativeLayout,
         metadataInPool: r.metadataInPool,
         singleDisplay: r.singleDisplay,
+        fusedPresentation: r.fusedPresentation,
         classifiedPresentation:
           !!r.presentation && !r.independentOwners && !r.backwardOnly,
         pressureArguments: { buffer: r.input, offset: r.transientWord * 4 },
@@ -999,9 +1016,20 @@ export function createSecondaryCache(
           );
       }
     },
-    rayClassify(encoder: GPUCommandEncoder, dispatch: Dispatch) {
+    prepareDisplay(encoder: GPUCommandEncoder, dispatch: Dispatch) {
       const r = resources();
       if (!r) return;
+      if (r.fusedPresentation) {
+        // A zero head denotes an empty candidate list. Each point has one
+        // destination and owns one link in the retired admission metadata.
+        encoder.clearBuffer(r.input, r.inverseWord * 4, r.inverseSlots * 4);
+        const size =
+          usesSharedGI(state.store) && cacheCellSignaturesEnabled()
+            ? r.countCells
+            : pointPool!()!.capacity;
+        dispatch('rescueProjectCandidates', encoder, Math.ceil(size / 64));
+        return;
+      }
       const classifiedPresentation =
         !!r.presentation &&
         r.primaryLayout.shared &&
@@ -1047,6 +1075,20 @@ export function createSecondaryCache(
     ) {
       const r = resources();
       if (!r) return '';
+      if (r.fusedPresentation)
+        return /*wgsl*/ `
+        ${fallback?.(x) ?? ''}
+        ${x.bindVarBuffer('read-only-storage', 'presentedCacheWords:array<u32>', r.input)}
+        fn loadPresentedGeometry(pixel:u32)->HistorySample {
+          let point=presentedCacheWords[${r.inverseWord}u+pixel];
+          var s:HistorySample;
+          if point>=0xfffffffeu{return ${fallback ? 'rayPresentedSample(pixel)' : 's'};}
+          s.position=bitcast<vec3f>(vec3u(pointPoolRecordWord(point,0u),pointPoolRecordWord(point,1u),pointPoolRecordWord(point,2u)));
+          s.faceIdx=pointPoolRecordWord(point,3u);let object=pointPoolRecordWord(point,7u);
+          s.objectIdx=object&0x7fffffffu;s.frontFace=object>>31u;
+          s.birth=pointPoolRecordWord(point,8u);s.weight=1.;return s;
+        }
+      `;
       return /*wgsl*/ `
         ${fallback?.(x) ?? ''}
         ${x.bindVarBuffer('read-only-storage', 'presentedCacheWords:array<u32>', r.input)}
@@ -1129,6 +1171,7 @@ export function createSecondaryCache(
     ) {
       const r = resources();
       if (!r) return;
+      // Word 10 marks finished collection for the last batch's fresh fallback.
       // The two world boxes occupy spare scratch words. Word 11 signals
       // admission failures and word 12 stores the near-plane proof.
       if (bounds) {
@@ -1139,7 +1182,7 @@ export function createSecondaryCache(
           bounds.slice(9, 12)
         );
       }
-      encoder.clearBuffer(r.input, (r.statsWord + 11) * 4, 4);
+      encoder.clearBuffer(r.input, (r.statsWord + 10) * 4, 8);
       if (r.diagnosticCapacity)
         encoder.clearBuffer(r.input, r.diagnosticCounters * 4, 32 * 4);
       sparse()!.begin(encoder, 1 - bank(), state.runtime.counter <= 1);
@@ -1313,27 +1356,31 @@ export function createSecondaryCache(
           : []),
         'rescueGatherOffers',
         ...(r.primaryLayout.shared ? ['rescueGatherFreshOffers'] : []),
-        ...(!raySchedulerActive(state.store)
-          ? ['rescueClassifyPresentation']
-          : usesCompactedCoverage(state.store, r)
-            ? ['rescueCompactCoverage', 'rescueTraceCoverage']
-            : [
-                usesLinearPointClassification(state.store, r)
-                  ? 'rescueClassifyPoints'
-                  : 'rescueClassifyCoverage',
-              ]),
-        ...(r.presentation
-          ? [
-              ...r.presentation.levels.map(
-                (_, i) => `rescuePresentationScan${i}`
-              ),
-              ...r.presentation.levels
-                .slice(0, -1)
-                .map((_, i) => `rescuePresentationOffset${i}`),
-              'rescuePresentationScatter',
-              'rescueComposeClassified',
-            ]
-          : ['rescueCompose']),
+        ...(r.fusedPresentation
+          ? ['rescueProjectCandidates']
+          : !raySchedulerActive(state.store)
+            ? ['rescueClassifyPresentation']
+            : usesCompactedCoverage(state.store, r)
+              ? ['rescueCompactCoverage', 'rescueTraceCoverage']
+              : [
+                  usesLinearPointClassification(state.store, r)
+                    ? 'rescueClassifyPoints'
+                    : 'rescueClassifyCoverage',
+                ]),
+        ...(r.fusedPresentation
+          ? ['rescueGatherPixel']
+          : r.presentation
+            ? [
+                ...r.presentation.levels.map(
+                  (_, i) => `rescuePresentationScan${i}`
+                ),
+                ...r.presentation.levels
+                  .slice(0, -1)
+                  .map((_, i) => `rescuePresentationOffset${i}`),
+                'rescuePresentationScatter',
+                'rescueComposeClassified',
+              ]
+            : ['rescueCompose']),
       ];
     },
     end(encoder: GPUCommandEncoder, dispatch: Dispatch, scheduled = false) {
@@ -1367,7 +1414,13 @@ export function createSecondaryCache(
           Math.ceil(r.sourceSlots / 64)
         );
       }
-      if (scheduled && r.presentation) {
+      if (scheduled && r.fusedPresentation) {
+        dispatch(
+          'rescueGatherPixel',
+          encoder,
+          Math.ceil((r.width * r.height) / 64)
+        );
+      } else if (scheduled && r.presentation) {
         r.presentation.levels.forEach((level, i) =>
           dispatch(
             `rescuePresentationScan${i}`,

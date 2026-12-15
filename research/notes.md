@@ -112,8 +112,22 @@ Effectively we would do beam tracing?
 > ‎⁨We can extend samples with specific directions they traced,...  
 That way we can keep our iterative solver, reprojectability and transport interpretation
 
+instead of above, we keep using simple single bounce samples, but then introduce operation that aggregates them into longer chains and drops paths we cant reproject into animated scene. Basically building a Segment tree with efficient constant time retrieval of throughput for light propagation.
 
 how does layer resolution scaling work? because depth peeling kind of relies on the fact that pixels align and one fragment at the front is followed by another at the back. but with different resolutions sample points dont align, so it should be harder to properly decide what layer it is and at what distance, right?
+
+use adjacent layers as heuristic for mutually visible cells. then for any point we can first check if they are within adjacent layers in any of the planes. and then extending this to arbitrary samples? Or even better, partition the gbuffer into convex subspaces, then if we can efficiently query it, we can quckly verify if two points a mutually visible through being in this shared region. We can even allow some deviation into concavity and check visibility statistically.
+
+spatial reprojection from secondary planes. check what layer each sample is in, the intersect ray with pereceding layer triangles, if not obstructed, we can reuse. thats kind of forward reprojection for presentation. maybe that would be easier that backward reprojection into presentation layer
+
+inverse bvh to check if object obscures a ray as it moves. made over path space structure
+
+our matrix method propagates light. differential rendering propagates changes. we can merge these and as scene changes, causing path graph to change, we start to propagate derivative information and applying it to existing radiosity so that we can account for the changes. Or instead we can propagate deltas directly instead of derivatives. But thats more useful for discontinuous changes, like connectivity or disappearance of light.
+
+we can do so much more https://chatgpt.com/c/6b2019f5-b918-83eb-9a5f-8681cd0a5ec7
+https://chatgpt.com/c/6b1fed32-dacc-83eb-b9b2-3a1cd7be06df
+
+That "conservative" gbuffer sounds quite useful. Maybe we can construct it for every pixel during original gbuf attribute render, and then be much more confident in occlusion decisions. I think we need to check its cost in different situations as well.
 
 uv gradient fill disabled with cache fill?
 
@@ -132,3 +146,63 @@ profiling
 visibility cache and stuff
 
 I remember DIRT also uses this kind of approach, but without secondary planes. If i remember correctly, they have a reference impl for it somewhere, maybe we can compare it with ours to see how it performs?
+
+every cell needs to maintain accumulated color, use for reconstruction and stuff
+
+throw in stochastic RR checks to preserve accuracy in expectation. false positive and false negative rates might be useful to separate. success rate ema can control rate of adjustment. might be useful to adjust this rate based on actual observed changes
+
+check only samples in cells at the edge of layers. the inner ones are guaranteed to not meaningfully contribute?
+
+lets simplify pipeline a bunch.
+
+1. migration pipeline opt pass
+	1. compact migration retries - batch with indirect calls.
+2. sample visibility classification
+	1. do we even need it? kind of, for accurate presentation gather
+	2. how precise we need it?
+	3. what are artifacts from imprecise ones?
+	4. gbuffer for cheap visibility. relatively efficient, but fails at the edges, with both false positives and false negatives. False positives are mostly samples from deeper layers incorrectly promoted to the front
+		1. "Uniform five-pixel neighborhood" agreement skips substantial work with relatively small error
+		2. "triangle/object majority" was much better at cost of more error.
+		3. Coplanarity can validate gbuffer fragment use?
+		4. "+ local intersection checks" helps maintain accuracy
+		5. all errors in the above variants a false positive by construction
+		6. Plane-depth rejection before triangle intersection
+		7. Use deeper raster layers as evidence
+		8. Compact uncertain queries
+		9. However, we could relax triangle equality to **surface compatibility**:
+			1. Same triangle and instance → accept.
+			2. Different triangle, same instance, coplanar surfaces → accept.
+			3. Different instance, sufficiently similar depth and normal → potentially accept.
+			4. Otherwise → reject or inspect neighboring fragments.
+		10. "Verify target and potential blockers" seems to be relatively accurate and cheap
+		11. search all layers helps 
+		12. additionally intersecting their trianges basically the same result, but costlier
+		13. also including 3x3 nighbors helps substantially, at very high cost
+		14. "Plane-depth rejection" somehow didnt help, which is strange
+		15. Multilayer neighborhood + fallback seems to combine both accuracy and perf reasonably well
+		16. conservative rasterization can help detect overlapping triangles for gbuffer
+		17. alternatively, Construct a narrow volume extending from the camera to surface and Traverse the BVH with expanded bounding boxes to establish whether any other triangle could intersect that volume.
+	5. stable samples cache paper has some useful heuristics
+	6. Use G-buffer geometry to accelerate traversal itself
+	7. certify uniform regions during G-buffer construction. Then only thin geometry may fail, but that is addressable by other cheap raster checks
+	8. Reuse the classification of freshly generated camera samples
+	9. If we find a triangle from the G-buffer, intersect it with the actual sample ray and establish that it is strictly in front of the sample, **we have a witness of occlusion**. Other geometry missing from our representation cannot invalidate that occlusion.
+	10. false negatives (hidden when visible) are inaccurate for presentation, but can be ok if we have many samples to choose from, which is the case for edges
+	11. , while false positives 
+	12. we can probably ignore subpixel detail, it either needs to be importance samples, or can be mitigated with higher resolution, if we manage good perf. At 2K differences might already be imperceivable. Or to be more precise, subpixel fragments dont matter if they are disconnected. If they are, then its most certainly object edge (in which case neighborhood ibject id check is enough), or concavity on the object itself (in which case triangle id check is enough)
+	13. any hit tracing only in most useful cases
+	14. we already do caching of visibility results across stationary and rotating frames
+	15. translating and animated frames are limited in reuse
+	16. migration and classification might be merged
+
+| Check                       | What makes it exact                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Same triangle ID            | The raster ray coincides with the sample ray, or the whole intervening region has certified constant visibility, with matching hit semantics. |
+| Same object                 | Requires additional proof of which surface of the object is visible.                                                                          |
+| Coplanar triangles          | Requires verified target coverage and absence of closer geometry.                                                                             |
+| Uniform neighborhood        | Requires proof that no unrepresented blocker enters the neighborhood.                                                                         |
+| Target intersection failure | Exact rejection when intersection and acceptance rules agree with the reference.                                                              |
+| Verified nearer blocker     | Exact front rejection when sufficiently separated and accepted under identical rules.                                                         |
+| No verified nearer blockers | Exact front acceptance only with a complete candidate set.                                                                                    |
+| Number of distinct blockers | Exact rank when the candidate set is complete and the original peeling semantics are reproduced.                                              |

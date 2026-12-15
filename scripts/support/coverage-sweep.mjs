@@ -175,15 +175,15 @@ function imageProbe(code, id) {
         const queued=name.startsWith('Queue');
         const offset=ctx.input.size-${4 * extra};
         if(queued)encoder.clearBuffer(ctx.input,offset,16);
-        if(name==='Production')secondaryCache.rayClassify(encoder,dispatchRescue,false,true);
-        else if(name!=='Original')secondaryCache.rayClassify(encoder,(_,e,g)=>dispatchRescue('cov'+name,e,g));
+        if(name==='Production')secondaryCache.prepareDisplay(encoder,dispatchRescue,true);
+        else if(name!=='Original')secondaryCache.prepareDisplay(encoder,(_,e,g)=>dispatchRescue('cov'+name,e,g));
         if(queued)dispatchRescue('covTrace',encoder,{buffer:ctx.input,offset},'imageFallback');
         secondaryCache.end(encoder,dispatchRescue,true);
         dispatchRayExtra(encoder,'rayComposeFresh',runtime.view[0]*runtime.view[1]);
         await submitIntermediate();
         return submittedHistory.imageTexture;
       });
-      secondaryCache.rayClassify(encoder,(_,e,g)=>dispatchRescue('covRestore',e,g));
+      secondaryCache.prepareDisplay(encoder,(_,e,g)=>dispatchRescue('covRestore',e,g));
     }
     ${needle}`
     );
@@ -233,7 +233,7 @@ export default {
     if (process.env.COVERAGE_INLINE === '1') {
       if (id.endsWith('/src/secondaryCache.ts')) {
         const call = 'usesCompactedCoverage(state.store, r)';
-        if (code.split(call).length !== 4)
+        if (code.split(call).length !== 3)
           throw Error('Missing compact coverage routing');
         return code.replaceAll(call, 'false');
       }
@@ -258,11 +258,11 @@ export default {
       return imageProbe(
         sub(
           code,
-          'secondaryCache.rayClassify(encoder, dispatchRescue);',
+          'if (scheduled) secondaryCache.prepareDisplay(encoder, dispatchRescue);',
           `
      const sweep=(globalThis as any).coverageSweep;
-     if(sweep&&${integrated})secondaryCache.rayClassify(encoder,(entry,e,g)=>dispatchRescue(entry==='rescueCompactCoverage'?'covControlPack':'covControlTrace',e,g),false,true);
-     else secondaryCache.rayClassify(encoder, dispatchRescue);
+     if(sweep&&${integrated})secondaryCache.prepareDisplay(encoder,(entry,e,g)=>dispatchRescue(entry==='rescueCompactCoverage'?'covControlPack':'covControlTrace',e,g),true);
+     else secondaryCache.prepareDisplay(encoder, dispatchRescue);
      if(sweep){
        const ctx=sweep.ctx;
        const groups=Math.ceil(ctx.countCells/64);
@@ -280,8 +280,8 @@ export default {
        for(const [index,n] of order.entries()){
          const queued=n.startsWith('Queue');
          if(queued)encoder.clearBuffer(ctx.input,offset,16);
-         if(n==='Production')secondaryCache.rayClassify(encoder,dispatchRescue,false,true);
-         else secondaryCache.rayClassify(encoder,(_,e,g)=>dispatchRescue('cov'+n,e,g));
+         if(n==='Production')secondaryCache.prepareDisplay(encoder,dispatchRescue,true);
+         else secondaryCache.prepareDisplay(encoder,(_,e,g)=>dispatchRescue('cov'+n,e,g));
          if(queued)dispatchRescue('covTrace',encoder,{buffer:ctx.input,offset},'trace'+n);
          encoder.clearBuffer(ctx.input,histOffset,bytes-4);
          dispatchRescue('covCheck',encoder,groups);
@@ -290,7 +290,7 @@ export default {
          if(n==='Production')encoder.copyBufferToBuffer(ctx.input,ctx.offerCountWord*4+12,read,(index+1)*bytes-4,4);
          if((queued||n.startsWith('Hybrid')||n==='Reuse')&&++heavy===2){await submitIntermediate(false);heavy=0;}
        }
-       secondaryCache.rayClassify(encoder,(_,e,g)=>dispatchRescue('covRestore',e,g));
+       secondaryCache.prepareDisplay(encoder,(_,e,g)=>dispatchRescue('covRestore',e,g));
      }
    `
         ),
@@ -301,8 +301,8 @@ export default {
       // Force the original single dispatch for the reference and shader probes.
       code = sub(
         code,
-        'newPointsOnly = false',
-        'newPointsOnly = false, useProduction = !(globalThis as any).coverageSweep'
+        'prepareDisplay(encoder: GPUCommandEncoder, dispatch: Dispatch)',
+        'prepareDisplay(encoder: GPUCommandEncoder, dispatch: Dispatch, useProduction = !(globalThis as any).coverageSweep)'
       );
       code = sub(
         code,

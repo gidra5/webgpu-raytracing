@@ -2,6 +2,8 @@ import {
   ProjectionType,
   usesSharedGI,
   cacheRecordWords,
+  defaultSettings,
+  viewportSampleCapacity,
   usesAdaptiveCache,
   usesDirectionalPBR,
   rayLightingDepth,
@@ -21,6 +23,32 @@ export const rayCacheAdmissionFrozen = () =>
 
 export function raySchedulerActive(s: RendererSettings) {
   return usesAdaptiveCache(s);
+}
+
+// A split pool resize keeps both generations of both buffers resident until
+// the GPU has copied the records. On Windows this can push optical tracing
+// into shared memory for seconds and trigger device removal. Reserve once
+// when even the front grid's quotas could fill the pool. Never eagerly
+// allocate an arbitrarily large user limit. ensure() applies the actual
+// device, allocator and metadata limits to this upper bound.
+export function opticalStartupPoints(
+  settings: RendererSettings,
+  pixels: number,
+  windows: boolean
+) {
+  if (
+    !windows ||
+    !usesDirectionalPBR(settings) ||
+    !settings.reprojection.pathReprojection
+  )
+    return 0;
+  const bytes =
+    Math.min(
+      settings.reprojection.pointPoolMiB,
+      defaultSettings.reprojection.pointPoolMiB
+    ) * 1048576;
+  const points = Math.ceil(bytes / (cacheRecordWords(settings) * 4));
+  return pixels * viewportSampleCapacity(settings) >= points ? points : 0;
 }
 export const rayBatchSizes = [
   4096, 16384, 65536, 262144, 524288, 1048576, 2097152,

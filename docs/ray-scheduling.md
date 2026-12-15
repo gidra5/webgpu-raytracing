@@ -4,7 +4,7 @@ Render → Sampling controls lighting work independently of cache layout and geo
 
 The budget sizes sampling/GI dispatches, in jobs per internal render pixel or a fixed number of jobs per frame. The default is one job per pixel. An invocation chooses a camera observation, cached-point refinement or fragment discovery target from cache priorities and finishes its lighting estimate. One job can issue zero, one or several ray queries. Invalid targets may produce no sample.
 
-One job per pixel covers the initial front image through stratified traversal without replacement. Zero pauses lighting work. Geometry maps, migration, cache visibility and presentation still run. The old serialized unit field is accepted for compatibility; both old unit values now size job dispatches. There is no unit selector or hard query budget.
+One job per pixel covers the initial front image through stratified traversal without replacement. Zero pauses lighting work. Geometry maps, migration and presentation still run. The old serialized unit field is accepted for compatibility; both old unit values now size job dispatches. There is no unit selector or hard query budget.
 
 ## Display and stored layers
 
@@ -12,9 +12,26 @@ The adaptive cache keeps the geometry and retained points for all peels. Present
 
 In Debug, **CacheLayer** shows the mean stored RGB in a primary cell, including neighbor and grace slots. **Image** and **PrevImage** also inspect raw cells when a deeper layer is selected. This view uses the selected grid's resolution and bypasses display visibility, directional weighting and filtering. Use `inspectSamples(x, y, layer)` to read the individual records. Adaptive `captureLinear()` exposes only layer zero.
 
-All adaptive modes classify retained samples after the last admission batch. GI priority depends on free capacity for new points and on layer, secondary distance, update count, residual error and age for refinements. If the point pool needs space, a raster estimate uses projection, triangle and instance identity, direction and optical state. It prioritizes stale groups before surplus matches. Concurrent releases reserve surplus atomically and keep current matching unfinished paths. Near silhouettes the center triangle can disagree with a valid subpixel sample, so this estimate can change retention. It never authorizes a display contribution.
+After admission, `rescueProjectCandidates` projects retained positions into per-pixel lists across views, planes and layers. The list head occupies the display index. Each link reuses a point's admission metadata. When shared GI needs triangle signatures for its next round of lookups, projection updates them in the same pass.
+
+`rescueGatherPixel` owns one list. It selects the display peel, checks each candidate at its own subpixel position and accumulates its directional contribution. A recent visibility result can be reused when the camera and scene permit it. An observation skipped during movement needs a fresh check. With stochastic stopping, the pixel draws candidates without replacement until enough eligible observations contribute. Merged optical packets and mixed view-dependent direct lighting can require the complete list. Reconstruction reads the representative point left in the display index.
+
+The final job batch checks fresh observations only for pixels still uncovered. Earlier batches preserve fresh fallback contributions before the next batch overwrites their scratch slots. A zero-job frame skips fresh accumulation. Development builds support `?rescuePresentation=classified` to compare against the previous classifier, prefix scans and scatter. Classification diagnostics use that path too.
+
+ GI priority depends on free capacity for new points and on layer, secondary distance, update count, residual error and age for refinements. If the point pool needs space, a raster estimate uses projection, triangle and instance identity, direction and optical state. It prioritizes stale groups before surplus matches. Concurrent releases reserve surplus atomically and keep current matching unfinished paths. Near silhouettes the center triangle can disagree with a valid subpixel sample, so this estimate can change retention. It never authorizes a display contribution.
 
 On Windows, optical path reprojection waits for GPU completion between rendering stages. The Reference scene reproduced a D3D12 device hang with asynchronous submissions even when the point pool fit in one buffer. This workaround costs CPU/GPU overlap. Other single-buffer modes retain their asynchronous submission path.
+
+There is a separate risk during pool growth. Copying a live split pool requires both generations of the point and optical buffers at once. At 1440p with eight layers, this coincided with a jump in Chrome's shared GPU memory and multi-second tracing dispatches. Stage fences cannot shorten an individual dispatch.
+
+For Windows optical rendering with a split pool, the renderer checks whether the front grid's own, neighbor and grace quotas alone could fill the smaller of the configured pool and the default 2,328 MiB budget. If so, it requests that capacity at startup, including metadata for the largest supported optical batch. Device limits still apply. This increases initial memory use while avoiding replacement copies during warm-up. A larger user limit still allows subsequent growth. A rejected startup allocation can fall back to ordinary demand-based growth. The ray allowance, bounce limit and retention policy are unchanged.
+
+To repeat the camera-motion stress test with the Reference scene at 2560×1440, run these commands in PowerShell.
+
+```powershell
+$env:OPTICAL_LAYERS = '8'
+node scripts/verify-optical-cache.mjs --move
+```
 
 ## Complete cache-point updates
 

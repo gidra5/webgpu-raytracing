@@ -1,9 +1,33 @@
 import { expect, it } from 'vitest';
 import {
+  opticalStartupPoints,
   resolveRayBatchCapacity,
   rayBatchCapacity,
 } from '../src/rays/settings';
 import { defaultSettings, ShadingModel } from '../src/store';
+
+it('reserves a large Windows optical pool only when the front grid could fill it', () => {
+  const settings = structuredClone(defaultSettings);
+  const pixels = 2560 * 1440;
+  settings.shadingModel = ShadingModel.MetallicRoughness;
+  settings.gi.enabled = false;
+  settings.rayBudget.enabled = true;
+  settings.gBuffer.layers = 8;
+  settings.reprojection.pathReprojection = true;
+  const reserve = opticalStartupPoints(settings, pixels, true);
+  expect(reserve).toBeGreaterThan(pixels);
+  expect(opticalStartupPoints(settings, 512 * 384, true)).toBe(0);
+  expect(opticalStartupPoints(settings, pixels, false)).toBe(0);
+  settings.reprojection.pointPoolMiB *= 2;
+  expect(opticalStartupPoints(settings, pixels, true)).toBe(reserve);
+  settings.reprojection.pointPoolMiB = 768;
+  expect(opticalStartupPoints(settings, pixels, true)).toBeLessThan(reserve);
+  settings.reprojection.pathReprojection = false;
+  expect(opticalStartupPoints(settings, pixels, true)).toBe(0);
+  settings.reprojection.pathReprojection = true;
+  settings.shadingModel = ShadingModel.Diffuse;
+  expect(opticalStartupPoints(settings, pixels, true)).toBe(0);
+});
 
 it('bounds optical dispatches and suffix storage without reducing the frame budget', () => {
   const settings = structuredClone(defaultSettings);

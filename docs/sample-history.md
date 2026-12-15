@@ -229,23 +229,11 @@ capacity, discovery, or competition. The existing source-status columns are
 reused for presentation; generic bucket worklists are no longer part of this
 path. Background misses remain transient or are queried directly.
 
-Presentation now projects/classifies every retained current record once, after
-fresh tracing and retention finish. One `u32` display-cell ID identifies its
-exact pixel and visible camera peel, or invalid. The dead owner-key scratch
-column is reused for these IDs; no persistent per-sample allocation is added.
-Pixel/layer gathers reject unrelated IDs before loading RGB or reprojecting.
-Visibility uses the existing cutout/triangle/orientation logic and is evaluated
-at most once per record per frame, rather than once per output peel. Results
-are not reused across moving frames. Development captures can compare the old
-inline checks with `rescuePresentation=inline`; normal builds use classification.
-
-The same pass counts classified observations per output pixel/peel. It reuses
-the primary-to-old-source mapping column, whose lifetime ends after tracing;
-only integer counts are atomic, never colors. Outputs with no eligible samples
-write zero and skip neighborhood searches. Gathering stops once all observations
-known to belong to that output have been found. The existing bounded neighbor
-recovery remains for nonempty outputs whose samples have not yet been found.
-This neither adds observations nor relaxes exact pixel/visibility ownership.
+The adaptive renderer projects retained positions after admission and decides
+visibility while gathering each pixel. See [display and stored layers](ray-scheduling.md#display-and-stored-layers)
+for the current algorithm. Development builds keep the previous classifier
+under `?rescuePresentation=classified` and the spatial gather under
+`?rescuePresentation=inline`.
 
 On backward-query backends, ownership also checks discoverability: a destination must
 actually be able to visit the source through its geometric anchor or retained-
@@ -255,10 +243,9 @@ precomputed and independent ownership evaluation. Keep-first's bounded offers
 deliver the selected source directly to the cell; they do not need this previous-
 grid discovery check. Both backends use the same presentation eligibility rules.
 
-After presentation consumes the count column, it stores a source-record index
-there for the displayed pixel/peel. Reconstruction reads that record from primary
-or auxiliary storage, instead of treating a mixed-surface storage cell as camera
-geometry. Real display holes receive geometry anchors even if the corresponding
+After gathering, the pixel's list head becomes a representative point index.
+Reconstruction reads the displayed surface from the shared point pool.
+Real display holes receive geometry anchors even if the corresponding
 primary storage cell is occupied. Neighbor consensus, temporal geometry and
 confidence use the displayed population; they do not infer independent evidence
 from unrelated primary buckets. No representative position/normal array is added.
@@ -434,7 +421,7 @@ removed. Lighting still traces the actual jittered camera ray and its continuati
 primary geometric intersection queries include backfaces and use the same
 view-depth clipping range as rasterization. Opaque geometry blocks shadow rays
 from either side; cutouts still apply. Single-sided backs encountered by secondary
-paths absorb the path. Presentation still classifies each retained
+paths absorb the path. Presentation checks each collected
 observation against the current ray's ordered intersections. For a closed cube,
 layer 0 is the entry and layer 1 normally its exit; layers are intersection order,
 not a global front/back partition. Lens and custom projections use the ordinary viewport tracer.
@@ -552,31 +539,10 @@ ray-offset normals. Only double-sided materials orient both normals to the store
 side. Flipping only the offset normal launches visibility rays inside the surface
 and can keep otherwise lit retained points self-shadowed after reprojection.
 
-A full storage bucket is not evidence of visible coverage. Camera sampling checks
-the exact visibility and camera peel of its stored points before skipping work.
-A center-anchor tangent-plane match is insufficient at silhouettes: a matching
-point can still be occluded at its own subpixel position. Exact visibility is
-cached in unused GI flag bits, refreshed during camera movement, and reused by
-presentation while the camera is stationary. Reprojected own-group records from
-a hidden sheet move to spare grace slots before new visible observations enter
-the nominal own group; their positions, radiance and GI counters are preserved.
-When hard quotas prevent admission, an already traced visible observation can
-still supply the current uncovered pixel. A small GPU pass uses retained-coverage
-flags in the existing count scratch buffer; no new resident cache is allocated.
-
-Camera film jitter stays a few `f32` ULPs inside its sampling footprint. A unit
-draw below one can otherwise round onto the next integer pixel when added to a
-large screen coordinate; the later world/view round trip then assigns the point
-to a neighbor. Fresh primary GI observations carry their generating ray's known
-camera peel instead of repeating a numerically different visibility ray.
-
-Presentation counts describe eligible records, not successful neighborhood
-discovery. The retired offer scratch column therefore stores one classified
-retained source per output pixel/peel. If geometric gathering finds no finite
-support, presentation reads that exact source without another visibility test.
-Fresh observations remain addressable until gathering finishes and supply only
-otherwise-uncovered pixels; they do not dilute an available retained GI estimate.
-This introduces no persistent sample archive or new resident buffer.
+Camera priority uses free own slots in each front cell. Occupancy alone cannot
+prove visibility at a silhouette. When quotas prevent admission, a fresh
+observation can still supply a pixel if no retained point contributes.
+Reconstruction uses its position and surface identity in that case.
 
 A finite camera observation rejected by retention still uses the progressive GI
 continuation against the frozen retained field. It must not repeatedly display
@@ -631,8 +597,7 @@ observations. Other current-view direct-light estimates are averaged
 separately from reused incoming lighting so unrelated old direct observations
 cannot dilute them. While a pixel mixes current and old view-specific direct
 observations, stochastic presentation conservatively collects its full list;
-otherwise an early stop could skip every current direct estimate. This flag
-reuses the existing count/offset metadata.
+otherwise an early stop could skip every current direct estimate. The gather checks this condition while counting candidates.
 
 Replace oldest continues camera sampling after coverage reaches the nominal
 sample target, at a lower priority than empty pixels and missing view-specific

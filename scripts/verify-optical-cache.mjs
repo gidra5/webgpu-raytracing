@@ -11,11 +11,14 @@ const options = {
   height: Number(process.env.OPTICAL_HEIGHT ?? (smoke ? 32 : 1440)),
   frames: Number(process.env.OPTICAL_FRAMES ?? (smoke ? 4 : move ? 160 : 100)),
   budget: Number(process.env.OPTICAL_BUDGET ?? (smoke ? 64 : 65536)),
+  layers: Number(process.env.OPTICAL_LAYERS ?? 1),
   smoke,
   move,
   compileAudit: process.env.OPTICAL_COMPILE_AUDIT === '1',
 };
-for (const key of ['width', 'height', 'frames', 'budget'])
+if (options.layers > 16)
+  throw Error('Optical check supports at most 16 layers');
+for (const key of ['width', 'height', 'frames', 'budget', 'layers'])
   if (!Number.isSafeInteger(options[key]) || options[key] < 1)
     throw Error('Invalid optical check ' + key);
 const server = await createServer({

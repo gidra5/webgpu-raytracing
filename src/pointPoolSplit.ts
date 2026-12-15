@@ -8,6 +8,8 @@ import {
   type SplitPointPoolLayout,
 } from './pointPoolPaging';
 
+class SplitPoolOutOfMemory extends Error {}
+
 type Options = {
   words: number;
   opticalOffset: number;
@@ -437,11 +439,31 @@ export function createSplitPointPool(gpu: GPUContext, options: Options) {
     readRecords(first: number, count: number) {
       return readRecordsFrom(state(), first, count);
     },
-    async ensure(request: number, freshSources?: number) {
+    async ensure(
+      request: number,
+      freshSources?: number,
+      startup?: { points: number; fresh: number }
+    ): Promise<void> {
       if (disposed)
         throw new DOMException('Point pool was disposed.', 'AbortError');
       const old = state(),
         previous = old.layout;
+      if (
+        startup &&
+        previous.freshSources === undefined &&
+        startup.points > request &&
+        maximum(startup.fresh) >= request
+      ) {
+        try {
+          await result.ensure(startup.points, startup.fresh);
+          return;
+        } catch (error) {
+          // Only a rejected speculative allocation is safe to retry. Never
+          // retry a failed copy, validation error, disposal or device loss.
+          if (!(error instanceof SplitPoolOutOfMemory) || gpu.lostReason)
+            throw error;
+        }
+      }
       const fresh =
         freshSources === undefined
           ? previous.freshSources
@@ -479,6 +501,11 @@ export function createSplitPointPool(gpu: GPUContext, options: Options) {
         next?.optical.destroy();
         if (disposed)
           throw new DOMException('Point pool was disposed.', 'AbortError');
+        if (allocation && !validation && !failure)
+          throw new SplitPoolOutOfMemory(
+            'Stable split point pool growth failed; the previous cache is retained. ' +
+              allocation.message
+          );
         throw Error(
           'Stable split point pool growth failed; the previous cache is retained. ' +
             String(failure ?? validation?.message ?? allocation?.message)

@@ -11,6 +11,7 @@ export async function checkOpticalCache(options: {
   height: number;
   frames: number;
   budget: number;
+  layers?: number;
   smoke: boolean;
   move?: boolean;
   compileAudit?: boolean;
@@ -22,6 +23,11 @@ export async function checkOpticalCache(options: {
   const state = createAppState();
   state.setSettings({
     ...structuredClone(referencePreset.settings),
+    gBuffer: {
+      ...referencePreset.settings.gBuffer,
+      layers: options.layers ?? 1,
+    },
+    resolutionScale: 1,
     randomSeed: 42,
     rayBudget: { enabled: true, scaling: 'fixed', fixed: options.budget },
     reprojection: { pathReprojection: true },
@@ -125,7 +131,10 @@ export async function checkOpticalCache(options: {
         );
       }
     }
-    finite = (await renderer.captureLinear()).pixels.every(Number.isFinite);
+    const image = (await renderer.captureLinear()).pixels;
+    finite = image.every(Number.isFinite);
+    if (!image.some((value, i) => i % 4 !== 3 && value > 0))
+      throw Error('Optical check returned an unlit image');
     if (!finite || errors.length)
       throw Error(errors.join('\n') || 'Nonfinite image');
     if (!options.smoke && pages < 2)

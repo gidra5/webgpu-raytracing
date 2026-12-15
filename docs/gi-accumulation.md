@@ -7,7 +7,7 @@ The adaptive renderer uses directional records for diffuse and metallic/roughnes
 1. Build or reuse geometry, migrate stored points and reclaim released slots.
 2. Build sampling priorities. A camera cell gets one unit per free own slot. A diffuse point with n updates, residual e and age a gets (1 / sqrt(1 + n) + e + min(a / 64, 1)) / ((1 + layer) × (1 + distance)). Layer is zero based. Distance is zero on the primary grid and measured in units of the linear depth range on the other grids.
 3. Run camera, discovery, diffuse refinement and optical jobs under one job allowance. Stage corrections before updating existing points and admitting new points. Repeat for subsequent batches.
-4. Classify retained points for display once, even on frames with no lighting jobs. Present and reconstruct the selected visible surface.
+4. Project retained points into pixel lists, even on frames with no lighting jobs. Check visibility while gathering each pixel, then reconstruct the selected surface.
 
 ## Directional estimates
 

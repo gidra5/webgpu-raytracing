@@ -308,6 +308,8 @@ export function rayCacheWGSL(
     if projected.z<=0.||any(projected.xy<vec2f(0))||any(projected.xy>=viewportf)||!all(abs(projected)<vec3f(f32max)){return;}
     let xy=vec2u(floor(projected.xy));let pixel=xy.x+xy.y*viewport.x;
 
+    // Earlier batches may still have pressure counts in the inverse column.
+    ${singleDisplay ? 'if atomicLoad(&rescueInput.stats[10])!=0u&&atomicLoad(&rescueInput.inverse[pixel])!=CACHE_NONE{return;}' : ''}
     ${singleDisplay ? 'cacheDisplayLayer=displayPeel(xy);if cacheDisplayLayer==CACHE_NONE||visibleSampleLayer(sample,CACHE_NONE)!=cacheDisplayLayer{return;}' : 'if visibleSampleLayer(sample,CACHE_NONE)!=0u{return;}'}
     let value=directionalPresented(sample);
     for(var channel=0u;channel<3u;channel++){rayAtomicOutput(pixel,channel,value[channel]);}

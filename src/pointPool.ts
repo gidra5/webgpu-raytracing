@@ -102,8 +102,8 @@ export function pointPoolWGSL(
     }
     fn pointPoolInvalidateClassification(point:u32){if point<pointPool.capacity{let at=pointPool.capacity*${words}u+point;pointPoolStore(at,pointPoolLoad(at)&0xfffffff3u);}}
     // Bits 0..2 hold live-reference, prediction provenance and classification
-    // validity. Physical points add a missing-direct bit and 28-bit stamp.
-    // Diffuse points instead add a 5-bit layer and 24-bit stamp.
+    // validity. Pixel gathering adds a 5-bit peel/result and 24-bit stamp.
+    // The PBR classifier control uses a missing-direct bit and 28-bit stamp.
     // Shared GI excludes both stamp modes and uses bits 4..8 for layer and plane.
     // Clearing only bit zero preserves provenance through ordinary reprojection.
     fn pointPoolMark(point:u32){pointPoolStore(pointPool.capacity*${words}u+point,pointPoolLoad(pointPool.capacity*${words}u+point)|(1u));}

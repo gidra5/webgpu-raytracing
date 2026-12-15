@@ -21,8 +21,8 @@ const neighbors = Number(process.env.RESCUE_NEIGHBORS ?? 1);
 if (!Number.isInteger(neighbors) || neighbors < 0 || neighbors > 64)
   throw Error('RESCUE_NEIGHBORS must be an integer from 0 to 64');
 const presentation = process.env.RESCUE_PRESENTATION ?? 'cached';
-if (!['cached', 'inline'].includes(presentation))
-  throw Error('RESCUE_PRESENTATION must be cached or inline');
+if (!['cached', 'classified', 'inline'].includes(presentation))
+  throw Error('RESCUE_PRESENTATION must be cached, classified or inline');
 const profileFrames = Number(process.env.RESCUE_PROFILE_FRAMES ?? 0);
 const layerCoverage = process.env.RESCUE_LAYER_COVERAGE === '1';
 if (layerCoverage && presentation === 'inline')

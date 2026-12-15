@@ -49,7 +49,8 @@ export function cacheGIShader(
   ${giAtomicWGSL}
   // Bits 0..2 belong to GI/sun visibility. The remaining bits cache exact
   // display visibility: known, five-bit (peel + 1), and a 23-bit frame stamp.
-  // Classification refreshes every retained point, including offscreen ones.
+  // The classifier control refreshes retained points. Pixel gathering instead
+  // checks stamp recency in cacheVisibleNow, since a frame can skip a point.
   // Movement requires this frame, unless the same immutable point segment and
   // clipping bounds preserve a previous layer-zero visibility proof.
   ${rotationVisibilityWGSL(s.reprojection.pointAccuracy, s.camera.near)}

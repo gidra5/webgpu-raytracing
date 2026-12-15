@@ -99,7 +99,7 @@ export function injectMigration(code, id) {
        await submitIntermediate();
        return submittedHistory.imageTexture;
      },
-     migrate:async(classify=true)=>{migrate(); if(classify)secondaryCache.rayClassify(encoder,dispatchRescue);await submitIntermediate()}
+     migrate:async(classify=true)=>{migrate(); if(classify)secondaryCache.prepareDisplay(encoder,dispatchRescue);await submitIntermediate()}
    })
  }else migrate()
  ${code.slice(at + end.length)}`

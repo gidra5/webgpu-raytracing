@@ -153,7 +153,7 @@ Every point owns one cache cell. Cells keep separate own, neighbor and inherited
 
 **Render → Reprojection → Secondary view layout** configures enabled directions, relative or absolute base resolutions, and layers per additional view. Forward keeps the viewport and rescue-plane settings. Default D is 128, limited to the shorter viewport dimension; Back uses half the primary axes, and sides use quarter-resolution square XY grids. All directions share the quotas under Reprojection. Layout changes require **Apply cache layout**.
 
-Presentation classifies each point's exact display pixel and visibility, then gathers samples using compute passes. Storage overlap does not spread colors into neighboring display pixels. Finite capacities, coarse grids and limited layers can discard samples; with rendering probability zero, genuine empty pixels stay empty. Debug's cache preview reads retained observations on demand. See [sample storage and frame flow](docs/sample-history.md).
+Adaptive presentation projects points into pixel lists and checks visibility as it gathers each pixel. Storage overlap does not spread colors into neighboring display pixels. Finite capacities, coarse grids and limited layers can discard samples; with rendering probability zero, genuine empty pixels stay empty. Debug's cache preview reads retained observations on demand. See [sample storage and frame flow](docs/sample-history.md).
 
 Run `npm run benchmark:multiview` to compare primary-only history, Forward rescue planes and secondary views. It writes captures, frame measurements and memory reports to `.cache/multiview`. Controls include `BENCH_FRAMES`, `BENCH_MOVING`, `BENCH_WALL_MS`, `BENCH_POLICY` and `BENCH_OUTPUT`. First-frame measurements include shader compilation.
 

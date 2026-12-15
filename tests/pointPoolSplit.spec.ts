@@ -1,7 +1,69 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createRoot } from 'solid-js';
 import { createGPU } from '../src/gpu';
 import { createPointPool } from '../src/pointPool';
+
+it('retries only the requested capacity if optical preallocation runs out of memory', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let stop = () => {};
+  const pool = createRoot((dispose) => {
+    stop = dispose;
+    return createPointPool(gpu, () => 127, {
+      splitOptical: true,
+      initialCapacity: 8,
+      maxBytes: () => 131072,
+    });
+  })()!;
+  const pop = gpu.device.popErrorScope.bind(gpu.device);
+  const scope = vi
+    .spyOn(gpu.device, 'popErrorScope')
+    .mockImplementationOnce(pop)
+    .mockImplementationOnce(async () => {
+      await pop();
+      return new GPUOutOfMemoryError('test allocation failure');
+    });
+  try {
+    await pool.ensure(8, 32, { points: 512, fresh: 256 });
+    expect(scope).toHaveBeenCalledTimes(4);
+    expect(pool.capacity).toBe(8);
+    expect(pool.metadataFreshReservation).toBe(32);
+    expect(pool.atLimit).toBe(false);
+  } finally {
+    scope.mockRestore();
+    stop();
+    gpu.dispose();
+  }
+}, 60000);
+
+it('keeps both buffers stable through optical warm-up and allowance edits', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  let stop = () => {};
+  const pool = createRoot((dispose) => {
+    stop = dispose;
+    return createPointPool(gpu, () => 127, {
+      splitOptical: true,
+      pageBytes: 65536,
+      initialCapacity: 8,
+      maxBytes: () => 131072,
+    });
+  })()!;
+  try {
+    await pool.ensure(16, 32, { points: 512, fresh: 256 });
+    expect(pool.atLimit).toBe(true);
+    expect(pool.byteLength).toBeLessThanOrEqual(131072);
+    expect(pool.metadataFreshReservation).toBe(256);
+    const buffers = pool.buffers();
+    for (const request of [32, 64, 128, 256]) {
+      await pool.ensure(request, request);
+      pool.buffers().forEach((buffer, i) => expect(buffer).toBe(buffers[i]));
+    }
+    const header = new Uint32Array(await pool.readBytes(0, 16));
+    expect(Array.from(header)).toEqual([0, 0, pool.capacity, 0]);
+  } finally {
+    stop();
+    gpu.dispose();
+  }
+}, 60000);
 
 it.each([32768, 65536])(
   'leaves startup metadata headroom with a %s-byte total split pool budget',

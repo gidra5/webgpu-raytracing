@@ -81,7 +81,13 @@ it('displays one image while inspecting a hidden, scaled cache cell directly', a
       'Invalid capture depth layer'
     );
     const revision = state.runtime.historyRevision;
-    state.setSettings({ depthLayer: 1, rayBudget: { fixed: 0 } });
+    // Inspect occupancy independently of radiance. A directional sample on
+    // this unlit emitter stores its emission in the separate direct field.
+    state.setSettings({
+      blitView: BlitView.HistorySamples,
+      depthLayer: 1,
+      rayBudget: { fixed: 0 },
+    });
     const rear = await renderer.renderFrame(5, true);
     if (!rear) throw Error('Missing cache capture');
     const pixel =
@@ -92,7 +98,10 @@ it('displays one image while inspecting a hidden, scaled cache cell directly', a
       Math.floor(pixel / 16),
       1
     );
-    expect(cell.samples[0].contribution).toEqual([0, 1, 0]);
+    expect(cell.samples[0].directionDirect).toEqual([0, 1, 0]);
+    expect(cell.samples[0].contribution).toEqual([0, 0, 0]);
+    const retained = await renderer.captureLinear();
+    expect(retained.pixels.some((v, i) => i % 4 === 1 && v !== 0)).toBe(false);
     state.setSettings({ blitView: BlitView.CacheLayer, depthLayer: 2 });
     const empty = await renderer.renderFrame(6, true);
     if (!empty) throw Error('Missing empty layer capture');

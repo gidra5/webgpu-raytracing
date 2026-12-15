@@ -175,6 +175,8 @@ A good estimation of depth layers
 
 Can be a separate pass that estimates layers
 
+this didnt help at all, overhead of muiltiple passes over geometry was too much. In the end, collecting all fragments unsorted in one pass and then sort was much more efficient.
+
 https://selgrad.org/publications/2017_hpg_HBSS.pdf
 https://research.nvidia.com/sites/default/files/pubs/2016-06_Deep-G-Buffers-for/Mara2016DeepGBuffer-extended-bright.pdf
 https://research.nvidia.com/sites/default/files/pubs/2015-08_An-Adaptive-Acceleration/AcceleratedSSRT_HPG15.pdf
@@ -187,11 +189,6 @@ Render 6 frustrums with cubemap for each one. Thats view cube
 Cubemaps store projections for each side of the frustrum.
 Each view cube has up to n depth layers rendered. If layers on opposite sides start intersecting, we discard them.
 Each layered view cube is saved for m frames. Oldest view keeps accumulated data, during render they're combined with reprojection.
-
-The pipeline is as follows:
-1. apply view-project to all vertices, clip. Compute shader.
-2. Run a render pass for each side of each frustrum with input from compute shader. So 36 render passes. It will collect fragment depths into buckets via multiple framebuffer targets and will interpolate all attributes of the surfaces.
-3. Run sorting pass in compute shader. Build an acceleration structure for screen space raytracing.
 
 total data:
 6 frustrums * 6 sides * n depth layers * m frames = 95681.25 * 1024 * 1024 = 100_329_062_400 bytes (m=4, n=8)
@@ -276,12 +273,12 @@ monte carlo time stepping https://chatgpt.com/c/6b09e978-f524-83eb-974d-96f6144a
 
 A stationary view provides a known answer for every visible hit. The current point should project back to the pixel center that generated it. A common translation of the camera and scene leaves that answer unchanged. The precision benchmark uses both invariants, then repeats the comparison during camera motion.
 
-| Adjustment | Reason for testing it |
-| --- | --- |
-| High/low projection | Splitting matrix coefficients and evaluating the transform with paired floats reduces rounding in the world-to-pixel calculation. Stored positions and the final pixel coordinate still use FP32. |
-| Identity residual | Subtract the current projected coordinate minus its known pixel center from the previous projected coordinate. An identical view returns to its generating center. |
-| Jacobian update | Estimate how the reconstructed world position changes with a screen displacement. Use that derivative to propose a smaller 3D error. |
-| Second projection | Project the front-layer reconstructed point again and compare its position error with the original proposal. Both refinements can also compete for the smallest preliminary error. |
+| Adjustment                 | Reason for testing it                                                                                                                                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| High/low projection        | Splitting matrix coefficients and evaluating the transform with paired floats reduces rounding in the world-to-pixel calculation. Stored positions and the final pixel coordinate still use FP32.                                          |
+| Identity residual          | Subtract the current projected coordinate minus its known pixel center from the previous projected coordinate. An identical view returns to its generating center.                                                                         |
+| Jacobian update            | Estimate how the reconstructed world position changes with a screen displacement. Use that derivative to propose a smaller 3D error.                                                                                                       |
+| Second projection          | Project the front-layer reconstructed point again and compare its position error with the original proposal. Both refinements can also compete for the smallest preliminary error.                                                         |
 | Matched interpolation axes | Use the horizontal fraction for neighboring columns and the vertical fraction for rows. The historical geometry helper exchanges the fractions. Near an integer coordinate this exchange can give a neighboring ray almost all the weight. |
 
 The archived diagnostic baseline uses high-precision projection, current-pixel residual correction and matched axes, without a refinement proposal. The four surrounding history taps contribute in proportion to bilinear weight divided by stored ray length. Discard taps with the wrong triangle ID and renormalize within each layer. A nonempty footprint yields a candidate. A current pixel passes if any candidate lies within one current pixel width of the reference in 3D. The GPU trials use paired-float projection; the CPU orbit and motion references use double intermediates. The one-dimensional constant-depth lighting control reduces to linear interpolation.

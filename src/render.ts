@@ -43,7 +43,11 @@ import {
 } from './rays/integrator';
 import { jobSamplingModule } from './rays/sampling';
 import { rayCacheWGSL } from './rays/cache';
-import { raySchedulerActive } from './rays/settings';
+import {
+  opticalStartupPoints,
+  rayBatchCapacity,
+  raySchedulerActive,
+} from './rays/settings';
 import { sampleHistoryMemoryLayout } from './shaders/sampleHistoryMemory';
 import { gradientReconstructionShader } from './shaders/gradientReconstruction';
 import {
@@ -1578,9 +1582,32 @@ function createFramePipeline(
           (pointPool()!.metadataFreshReservation ?? -1) < r.freshSlots)
       ) {
         try {
-          await pointPool()!.ensure(
+          const pool = pointPool()!;
+          const pixels = runtime.view[0] * runtime.view[1];
+          const reserve =
+            pool.splitOptical &&
+            r.metadataInPool &&
+            pool.metadataFreshReservation === undefined &&
+            rayAllowance() > 0
+              ? opticalStartupPoints(
+                  store,
+                  pixels,
+                  navigator.userAgent.includes('Windows')
+                )
+              : 0;
+          // Leave metadata room for later allowance edits even when the
+          // first frame uses a small batch. The actual job count is unchanged.
+          await pool.ensure(
             required,
-            r.metadataInPool ? r.freshSlots : undefined
+            r.metadataInPool ? r.freshSlots : undefined,
+            reserve
+              ? {
+                  points: reserve,
+                  fresh:
+                    rayBatchCapacity(pixels, store, device.limits, Infinity) *
+                    vertices,
+                }
+              : undefined
           );
           check();
           poolFailedAt = 0;
@@ -1959,7 +1986,9 @@ function createFramePipeline(
     }
     return computeShader(
       x,
-      entry === 'rescueCompose' || entry === 'rescueComposeClassified',
+      entry === 'rescueCompose' ||
+        entry === 'rescueComposeClassified' ||
+        entry === 'rescueGatherPixel',
       false,
       usesDirectionalPBR(store) &&
         !usesSharedGI(store) &&
@@ -2559,6 +2588,7 @@ function createFramePipeline(
     await visibilityCache.prepare();
     if (disposed || !gpu.isCurrent) return;
     motionBlur.prepareTrace();
+    let lastFreshSlots = 0;
     const scheduled = raySchedulerActive(store);
     if (scheduled) {
       const pending = rayFeedback.filter((f) => f.pending);
@@ -2817,17 +2847,21 @@ function createFramePipeline(
         secondaryCache.rayCommitBatch(encoder, dispatchRescue);
         if (stageDiagnostics || waitForStages)
           await finishStage('sample admission batch ' + batch);
-        dispatchRayExtra(encoder, 'rayAccumulateFresh', r.freshSlots);
+        if (r.fusedPresentation && batch + 1 === batches)
+          lastFreshSlots = r.freshSlots;
+        else dispatchRayExtra(encoder, 'rayAccumulateFresh', r.freshSlots);
         if (splitRaySubmissions) await submitIntermediate(false);
       }
-      secondaryCache.rayClassify(encoder, dispatchRescue);
       gpu.profiling.count('rays.batches', batches);
       gpu.profiling.count('rays.allowance', allowance);
       rayEncodeEnd();
     }
     if (disposed || !gpu.isCurrent) return;
+    if (scheduled) secondaryCache.prepareDisplay(encoder, dispatchRescue);
     if (secondaryEnabled())
       secondaryCache.end(encoder, dispatchRescue, scheduled);
+    if (lastFreshSlots)
+      dispatchRayExtra(encoder, 'rayAccumulateFresh', lastFreshSlots);
     if (scheduled)
       dispatchRayExtra(
         encoder,
