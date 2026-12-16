@@ -113,7 +113,7 @@ it.each([
         floats.fill(0, at + fields.direction + 27, at + fields.direction + 82);
       }
       expect(real).toBeGreaterThan(0);
-      expect(words).toBe(118);
+      expect(words).toBe(119);
       expect(fields.optical).toBe(0);
       gpu.device.queue.writeBuffer(pool(), 0, data);
       // Freeze sampling so presentation reads only our controlled patches.

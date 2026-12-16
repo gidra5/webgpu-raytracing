@@ -115,7 +115,7 @@ fn clusterPoint(i:u32)->u32{return atomicLoad(&clusters[i].point)-1u;}
  let i=id.x;if i>=2u*pathStage.params.w{return;}
  let head=atomicLoad(&clusters[i].head);if head==0u{return;}
  let s=pathRead(clusterPoint(i));
- clusters[i].quality=log(max(1e-30,s.patchWeight/f32(s.directionUpdates)));
+ clusters[i].quality=log(max(1e-30,s.patchWeight/max(1e-30,s.patchEvidence)));
  pathScratch.slots[head-1u].proposal.left=pathStamp(s);
 }
 @compute @workgroup_size(64) fn clusterRemember(@builtin(global_invocation_id) id:vec3u){

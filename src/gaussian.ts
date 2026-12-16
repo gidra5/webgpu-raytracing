@@ -2,7 +2,7 @@
  * Use a row-major upper triangle for the weighted population covariance. */
 export const PATCH_DIMENSIONS = 10;
 export const PATCH_COVARIANCE_WORDS = 55;
-export const PATCH_WORDS = 114;
+export const PATCH_WORDS = 115;
 const baseWords = (words: number) => (words < PATCH_WORDS ? 91 : PATCH_WORDS);
 export function patchStride(gi: boolean, priority: boolean) {
   return PATCH_WORDS + Number(priority) + 4 * Number(gi);
@@ -24,11 +24,12 @@ export function patchLayout(words: number) {
     gain: d + 17,
     mean: d + 20,
     covariance: d + 27,
-    state: d + (words >= PATCH_WORDS ? 105 : 82),
+    evidence: words >= PATCH_WORDS ? d + 105 : 0,
+    state: d + (words >= PATCH_WORDS ? 106 : 82),
   };
 }
 export const patchMembers =
-  'directionOutgoing:vec3f,directionTransport:vec3f,directionObservations:u32,patchWeight:f32,patchWeight2:f32,patchGain:vec3f,patchMean:array<f32,7>,patchCov:array<f32,55>,trend:array<f32,16>,previousLight:vec3f,previousGain:vec3f,anchorStamp:u32,';
+  'directionOutgoing:vec3f,directionTransport:vec3f,directionObservations:u32,patchEvidence:f32,patchWeight:f32,patchWeight2:f32,patchGain:vec3f,patchMean:array<f32,7>,patchCov:array<f32,55>,trend:array<f32,16>,previousLight:vec3f,previousGain:vec3f,anchorStamp:u32,';
 export function patchCodec(prefix: string, words: number) {
   const f = patchLayout(words),
     d = f.direction;
@@ -53,6 +54,7 @@ export function patchCodec(prefix: string, words: number) {
     s.faceIdx=w[3];s.objectIdx=select(w[7]&0x7fffffffu,0xffffffffu,w[7]==0xffffffffu);s.frontFace=w[7]>>31u;
     s.birth=w[8];s.weight=1.;${f.priority ? 's.priority=w[9];' : ''}
     s.directionPDF=bitcast<f32>(w[${d + 3}]);s.directionUpdates=w[${d + 7}];s.directionObservations=w[${f.observations}];
+    s.patchEvidence=${f.evidence ? 'bitcast<f32>(w[' + f.evidence + '])' : 'f32(s.directionUpdates)'};
     s.patchWeight=bitcast<f32>(w[${f.mass}]);s.patchWeight2=bitcast<f32>(w[${f.mass2}]);
     for(var i=0u;i<7u;i++){s.patchMean[i]=bitcast<f32>(w[${f.mean}u+i]);}
     for(var i=0u;i<55u;i++){s.patchCov[i]=bitcast<f32>(w[${f.covariance}u+i]);}
@@ -71,6 +73,7 @@ export function patchCodec(prefix: string, words: number) {
     w[3]=s.faceIdx;w[7]=select(s.objectIdx|(s.frontFace<<31u),0xffffffffu,s.objectIdx==0xffffffffu);w[8]=s.birth;
     ${f.priority ? 'w[9]=s.priority;' : ''}
     w[${d + 3}]=bitcast<u32>(s.directionPDF);w[${d + 7}]=s.directionUpdates;w[${f.observations}]=s.directionObservations;
+    ${f.evidence ? 'w[' + f.evidence + ']=bitcast<u32>(s.patchEvidence);' : ''}
     w[${f.mass}]=bitcast<u32>(s.patchWeight);w[${f.mass2}]=bitcast<u32>(s.patchWeight2);
     for(var i=0u;i<7u;i++){w[${f.mean}u+i]=bitcast<u32>(s.patchMean[i]);}
     for(var i=0u;i<55u;i++){w[${f.covariance}u+i]=bitcast<u32>(s.patchCov[i]);}

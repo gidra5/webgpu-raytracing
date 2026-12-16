@@ -5,6 +5,7 @@ export type RadianceDerivatives = {
     mean: number[];
     covariance: number[][];
     observations: number;
+    evidence: number;
     weightSum: number;
     weightSquaredSum: number;
     weightVariance: number;
@@ -64,6 +65,7 @@ export function readRadianceDerivatives(
     directional?: boolean;
     physical?: boolean;
     gaussian?: boolean;
+    evidence?: number;
     temporal?: number;
     direction?: number;
     connection?: number;
@@ -105,6 +107,9 @@ export function readRadianceDerivatives(
         mean: [...values.subarray(base + 20, base + 27), ...rgb(4)],
         covariance,
         observations,
+        evidence: fields.evidence
+          ? values[offset + fields.evidence]
+          : observations,
         weightSum,
         weightSquaredSum,
         weightVariance:

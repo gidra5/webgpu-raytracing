@@ -90,7 +90,7 @@ export function pixelGatherShader(
       physical
         ? `${
             residuals
-              ? `let weight=f32(max(1u,sample.directionUpdates));
+              ? `let weight=select(1.,sample.patchEvidence,sample.patchEvidence>0.);
         cacheSum+=residualPatch(point,sample,directionalPresented(sample))*weight;
         cacheObservationWeight+=weight;cacheWeight+=1.;`
               : 'let before=cacheWeight;cacheDirectionalAdd(sample);if cacheWeight==before{return;}'

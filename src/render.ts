@@ -96,6 +96,7 @@ import {
   BlitView,
   ShadingModel,
   ProjectionType,
+  historyPolicy,
   SampleRetention,
   MeshLightSampling,
   VisibilityMode,
@@ -247,7 +248,7 @@ function validateFrameSize(
     viewportSampleCapacity(settings),
     gpu.device.limits,
     settings.camera.circleOfConfusion > 0,
-    settings.gBuffer.policy === SampleRetention.UniformReservoir
+    historyPolicy(settings) === SampleRetention.UniformReservoir
   );
   validateSecondaryAllocation(settings, width, height, gpu.device.limits);
   if (secondaryCacheActive(settings))
@@ -590,7 +591,7 @@ function createFramePipeline(
       width * height * depthOrArrayLayers,
       viewportSampleCapacity(store),
       store.camera.circleOfConfusion > 0,
-      store.gBuffer.policy === SampleRetention.UniformReservoir
+      historyPolicy(store) === SampleRetention.UniformReservoir
     );
     const allocationLayout = sampleHistoryMemoryLayout(
       layout.pixels,
@@ -853,7 +854,7 @@ function createFramePipeline(
       runtime.view[0] * runtime.view[1] * store.gBuffer.layers,
       viewportSampleCapacity(store),
       store.camera.circleOfConfusion > 0,
-      store.gBuffer.policy === SampleRetention.UniformReservoir
+      historyPolicy(store) === SampleRetention.UniformReservoir
     );
   const historyTypes = (readOnly = false) =>
     sampleHistoryTypes(
@@ -861,7 +862,7 @@ function createFramePipeline(
       viewportSampleCapacity(store),
       store.camera.circleOfConfusion > 0,
       readOnly,
-      store.gBuffer.policy === SampleRetention.UniformReservoir,
+      historyPolicy(store) === SampleRetention.UniformReservoir,
       sparsePrimary()?.layout
     );
   const [blitRenderBundle, setBlitRenderBundle] =
@@ -987,7 +988,7 @@ function createFramePipeline(
           ${historyTypes(true)}
           ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
           ${x.bindVarBuffer('read-only-storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
-          ${sampleHistoryAccessors(x, lens, false, store.gBuffer.policy === SampleRetention.UniformReservoir)}
+          ${sampleHistoryAccessors(x, lens, false, historyPolicy(store) === SampleRetention.UniformReservoir)}
           ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
           ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', modelsBuffer)}
           ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
@@ -1195,7 +1196,7 @@ function createFramePipeline(
       ${x.bindVarBuffer('read-only-storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
       ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
       ${x.bindVarBuffer('uniform', 'previousCamera:vec4f', previousCameraBuffer)}
-      ${sampleHistoryAccessors(x, store.camera.circleOfConfusion > 0, false, store.gBuffer.policy === SampleRetention.UniformReservoir)}
+      ${sampleHistoryAccessors(x, store.camera.circleOfConfusion > 0, false, historyPolicy(store) === SampleRetention.UniformReservoir)}
       ${x.bindVarBuffer('read-only-storage', 'faces: array<Face>', facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models: array<Model>', modelsBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'normals: array<vec3f>', normalsBuffer)}
@@ -1580,7 +1581,7 @@ function createFramePipeline(
     ${x.bindVarBuffer('storage', 'currentHistory:SampleHistory', geometryBuffer())}
     ${x.bindVarBuffer('storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
     ${pointPool()?.shader(x, poolReadOnly) ?? ''}
-    ${sampleHistorySource(store.camera.circleOfConfusion > 0, true, store.gBuffer.policy === SampleRetention.UniformReservoir)}
+    ${sampleHistorySource(store.camera.circleOfConfusion > 0, true, historyPolicy(store) === SampleRetention.UniformReservoir)}
     ${geometryMaps.shader(x)}
     ${additionalViewMaps.shader(x)}
     ${secondaryCache.shader(x, presentationOnly, presentationOnly && !!graphResidual())}
@@ -1978,7 +1979,7 @@ function createFramePipeline(
       usesDirectionalPBR(store)
     ).vertices;
     const options = visibilityOptions(store, true);
-    return `${computeShader(x, false, true, poolReadOnly)}${usesSharedGI(store) && graphResidual() ? residualBinding(x) + residualPatchWGSL : ''}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
+    return `${computeShader(x, false, true, poolReadOnly)}${graphResidual() ? residualBinding(x) + residualPatchWGSL : ''}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
       ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesSharedGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesSharedGI(store) && store.gi.coherentSampling, physicalDirectional: true, diffuse: !usesDirectionalPBR(store) })}
       ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation, r.singleDisplay, !!graphResidual())}
       ${
@@ -2031,7 +2032,7 @@ function createFramePipeline(
       usesDirectionalPBR(store),
       r.cells,
       store.gBuffer.samples,
-      store.gBuffer.policy,
+      historyPolicy(store),
     ]);
     if (key !== rayPriorityKey) {
       const previous = rayPriorities;
@@ -2064,6 +2065,7 @@ function createFramePipeline(
       setRayResourceVersion((v) => v + 1);
     }
     const jobOptions = {
+      deltaTail: usesDirectionalPBR(store) && !usesSharedGI(store),
       bounces: rayLightingDepth(store),
       progressive: usesSharedGI(store),
       lightCount: sceneGPU.lightCount,
@@ -2160,8 +2162,7 @@ function createFramePipeline(
         return;
       }
       for (const entryPoint of [
-        ...(usesDirectionalPBR(store) &&
-        store.gBuffer.policy !== SampleRetention.KeepFirst
+        ...(usesDirectionalPBR(store)
           ? [
               'rayPreparePressure',
               'rayCountPressure',
@@ -2537,7 +2538,7 @@ function createFramePipeline(
         : `
     ${historyTypes(true)}
     ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
-    ${sampleHistoryAccessors(x, store.camera.circleOfConfusion > 0, false, store.gBuffer.policy === SampleRetention.UniformReservoir).replaceAll('previousHistory', 'currentHistory')}
+    ${sampleHistoryAccessors(x, store.camera.circleOfConfusion > 0, false, historyPolicy(store) === SampleRetention.UniformReservoir).replaceAll('previousHistory', 'currentHistory')}
       ${secondaryEnabled() ? secondaryCache.presentationGeometry(x, raySchedulerActive(store) ? rayPresentationGeometry : undefined) : ''}
     ${geometryMaps.shader(x)}`
     }
@@ -2717,7 +2718,7 @@ function createFramePipeline(
       ${historyTypes(true)}
       ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
       ${x.bindVarBuffer('read-only-storage', 'previousHistory:SampleHistory', prevGeometryBuffer())}
-      ${sampleHistoryAccessors(x, store.camera.circleOfConfusion > 0, false, store.gBuffer.policy === SampleRetention.UniformReservoir)}
+      ${sampleHistoryAccessors(x, store.camera.circleOfConfusion > 0, false, historyPolicy(store) === SampleRetention.UniformReservoir)}
       ${secondaryEnabled() ? secondaryCache.presentationGeometry(x, singleDisplay(store) ? rayPresentationGeometry : undefined) : ''}
       ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', modelsBuffer)}
@@ -3420,12 +3421,7 @@ function createFramePipeline(
       for (let batch = 0; batch < batches; batch++) {
         secondaryCache.rayBeginBatch(encoder);
         p.encode(encoder);
-        if (
-          batch === 0 &&
-          pointPool()?.atLimit &&
-          usesDirectionalPBR(store) &&
-          store.gBuffer.policy !== SampleRetention.KeepFirst
-        ) {
+        if (batch === 0 && pointPool()?.atLimit && usesDirectionalPBR(store)) {
           dispatchRayExtra(encoder, 'rayPreparePressure', 1);
           secondaryCache.rayResetPressure(encoder);
           dispatchRayExtra(encoder, 'rayCountPressure', r.pressureArguments);

@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { render } from 'solid-js/web';
 import UI from '../src/UI';
-import { appState, defaultSettings } from '../src/store';
+import { appState, defaultSettings, usesAdaptiveCache } from '../src/store';
 
-it('edits and resets the Camera motion blur section without clearing history', () => {
+it('invalidates Gaussian history on renderer switches but preserves it for shutter edits', () => {
   appState.setSettings(structuredClone(defaultSettings));
   const host = document.createElement('div');
   document.body.append(host);
@@ -28,11 +28,15 @@ it('edits and resets the Camera motion blur section without clearing history', (
       ?.querySelector<HTMLInputElement>('input');
   try {
     host.querySelector<HTMLButtonElement>('#tab-Camera')!.click();
-    const revision = appState.runtime.historyRevision;
+    const initial = appState.runtime.historyRevision;
+    expect(usesAdaptiveCache(appState.store)).toBe(true);
     expect(input('Enable motion blur')!.checked).toBe(false);
     expect(input('Shutter angle (°)')).toBeUndefined();
     input('Enable motion blur')!.click();
     expect(appState.store.motionBlur.enabled).toBe(true);
+    expect(usesAdaptiveCache(appState.store)).toBe(false);
+    const revision = appState.runtime.historyRevision;
+    expect(revision).toBe(initial + 1);
     for (const [label, key, value] of [
       ['Shutter angle (°)', 'shutterAngle', 270],
       ['Maximum blur radius (pixels)', 'maxRadius', 64],
@@ -55,7 +59,8 @@ it('edits and resets the Camera motion blur section without clearing history', (
       .find((b) => b.textContent === 'Reset motion blur')!
       .click();
     expect(appState.store.motionBlur).toEqual(defaultSettings.motionBlur);
-    expect(appState.runtime.historyRevision).toBe(revision);
+    expect(usesAdaptiveCache(appState.store)).toBe(true);
+    expect(appState.runtime.historyRevision).toBe(revision + 1);
   } finally {
     dispose();
     appState.setSettings(structuredClone(defaultSettings));

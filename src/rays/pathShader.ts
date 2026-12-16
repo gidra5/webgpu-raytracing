@@ -37,7 +37,7 @@ fn shiftIncident(s:HistorySample,change:vec3f)->HistorySample{
  var out=s;
  // A connectivity change only revises the observations delivered by paths.
  // Keep independently traced light when the last incoming link goes dark.
- let pathFraction=1.-f32(min(s.directionUpdates,s.directionObservations))/max(1.,f32(s.directionUpdates));
+ let pathFraction=min(1.,f32(s.directionUpdates-min(s.directionUpdates,s.directionObservations))/max(1e-30,s.patchEvidence));
  let delta=select(change,pathFraction*change,motionStep());
  let value=s.contribution+delta;
  let transport=s.directionTransport+s.patchGain*delta;
@@ -113,7 +113,7 @@ fn pathEvent(i:u32,s:HistorySample)->PathNode{
  n.count=1u;n.first=i;n.last=i;n.gain=s.patchGain;n.direct=s.directionDirect;
  n.generation=pathStamp(s);
  // Use the same scalar importance as patch fitting, normalized for sample count.
- n.logMass=log(max(1e-30,s.patchWeight/f32(s.directionUpdates)));
+ n.logMass=log(max(1e-30,s.patchWeight/max(1e-30,s.patchEvidence)));
  return n;
 }
 fn pathCompose(l:u32,r:u32,a:PathNode,b:PathNode)->PathNode{
@@ -408,7 +408,7 @@ fn pathObserved(old:HistorySample,input:vec3f,wi:vec3f)->HistorySample{
  observation.contribution=input;
  observation.directionTransport=old.patchGain*input;
  observation.directionUpdates=1u;observation.directionObservations=0u;
- observation.patchWeight=old.patchWeight/f32(old.directionUpdates);
+ observation.patchEvidence=1.;observation.patchWeight=old.patchWeight/max(1e-30,old.patchEvidence);
  observation.patchWeight2=observation.patchWeight*observation.patchWeight;
  if all(abs(observation.directionTransport)<vec3f(1e30)){
    return patchMerge(old,observation);

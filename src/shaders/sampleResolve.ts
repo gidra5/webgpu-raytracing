@@ -1,5 +1,6 @@
 import {
   ProjectionType,
+  historyPolicy,
   SampleRetention,
   usesDirectionalPBR,
   viewportSampleCapacity,
@@ -27,7 +28,7 @@ export default (
   raster = false,
   singleDisplay = false
 ) => /* wgsl */ `
-  ${sampleRetentionWGSL(viewportSampleCapacity(settings), settings.gBuffer.policy, settings.gBuffer.samples)}
+  ${sampleRetentionWGSL(viewportSampleCapacity(settings), historyPolicy(settings), settings.gBuffer.samples)}
 
   ${singleDisplay ? displayPeelWGSL(settings.gBuffer.layers) : ''}
   fn visibleSampleLayer(s: HistorySample, oldLayer: u32) -> u32 {
@@ -291,7 +292,7 @@ export default (
     rng_state = seed + idx;
     if pixelRenders(pixel)&&!${settings.reprojection.debug}  {
       for (var i = 0u; i < ${1}u; i++) {
-        ${settings.gBuffer.policy === SampleRetention.KeepFirst ? `${secondary ? `if rescueCoreSelected(idx,&selected,count)>=${settings.gBuffer.samples}u` : `if count >= ${settings.gBuffer.samples}u`}  { break; }` : ''}
+        ${historyPolicy(settings) === SampleRetention.KeepFirst ? `${secondary ? `if rescueCoreSelected(idx,&selected,count)>=${settings.gBuffer.samples}u` : `if count >= ${settings.gBuffer.samples}u`}  { break; }` : ''}
         beginSampling(pixel,layer,${SamplingPass.Camera}u,i);
         let film = cameraSampleFilm(pixel,sample2D(${SampleDimension.Film}u),${settings.camera.jitterStrength});
         let ray = cameraRay(film, viewMatrix);
@@ -307,7 +308,7 @@ export default (
           frontFace = u32(dot(normal, ray.dir) < 0.0);
         }
         let s = HistorySample(position, face, contribution, object,
-          counter + 1u, ${settings.gBuffer.policy === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
+          counter + 1u, ${historyPolicy(settings) === SampleRetention.UniformReservoir ? 'random_1u()' : '0u'}, 1.0, frontFace${settings.camera.circleOfConfusion > 0 ? ',cameraLens' : ''});
         ${
           secondary
             ? `if !hit.hit{

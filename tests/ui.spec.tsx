@@ -128,12 +128,13 @@ it('allows scene and asset-detail changes during loading and shows the requested
     appState.setRuntime({ sceneId: 'reference', loadingTitle: null });
   }
 });
-it('edits adaptive dispatch sizes without resetting history and fits the narrow sampling panel', async () => {
-  appState.setSettings({
+it('edits adaptive dispatch sizes without resetting history and fits the narrow performance budget panel', async () => {
+  const adaptiveDefaults = {
     ...structuredClone(defaultSettings),
     rayBudget: { ...defaultSettings.rayBudget, enabled: true },
     reprojection: { ...defaultSettings.reprojection, secondaryPlanes: true },
-  });
+  };
+  appState.setSettings(adaptiveDefaults);
   const host = document.createElement('div');
   document.body.append(host);
   const original = { width: window.innerWidth, height: window.innerHeight };
@@ -145,7 +146,7 @@ it('edits adaptive dispatch sizes without resetting history and fits the narrow 
           scenes: () => [],
           resetCamera: () => {},
           resetSettings: () => {},
-          defaults: () => defaultSettings,
+          defaults: () => adaptiveDefaults,
           cameras: () => [],
         }}
       />
@@ -155,9 +156,23 @@ it('edits adaptive dispatch sizes without resetting history and fits the narrow 
   try {
     host.querySelector<HTMLButtonElement>('#tab-Render')!.click();
     const section = [...host.querySelectorAll('summary')].find(
-      (s) => s.textContent === 'Sampling'
+      (s) => s.textContent === 'Performance budget'
     )!.parentElement as HTMLDetailsElement;
     section.open = true;
+    for (const label of [
+      'Adaptive ray scheduling',
+      'Target FPS',
+      'Tracked memory target (MiB)',
+      'Stable point pool limit (MiB)',
+      'Patch probes (%)',
+      'Image probes (%)',
+    ]) {
+      const matches = [...host.querySelectorAll('label')].filter(
+        (l) => l.querySelector('span')?.textContent === label
+      );
+      expect(matches, label).toHaveLength(1);
+      expect(section.contains(matches[0]), label).toBe(true);
+    }
     const revision = appState.runtime.historyRevision;
     expect(host.querySelector('[aria-label="Budget unit"]')).toBeNull();
     const scaling = host.querySelector<HTMLSelectElement>(
@@ -194,7 +209,7 @@ it('edits adaptive dispatch sizes without resetting history and fits the narrow 
     maxSize.value = '8';
     maxSize.dispatchEvent(new Event('change', { bubbles: true }));
     expect(appState.store.pathCache.maxClusterSize).toBe(8);
-    const clusterLimit = [...paths.querySelectorAll('label')]
+    const clusterLimit = [...section.querySelectorAll('label')]
       .find((l) => l.textContent?.includes('Cluster storage limit'))!
       .querySelector('input')!;
     expect(clusterLimit.value).toBe('1024');
@@ -208,13 +223,13 @@ it('edits adaptive dispatch sizes without resetting history and fits the narrow 
     ).toBe('mutual-throughput');
     clustering.click();
     expect(appState.store.pathCache.clustering).toBe(false);
-    const jobShare = [...paths.querySelectorAll('label')]
+    const jobShare = [...section.querySelectorAll('label')]
       .find((l) => l.textContent?.includes('Path job share'))!
       .querySelector('input')!;
     jobShare.value = '10';
     jobShare.dispatchEvent(new Event('change', { bubbles: true }));
     expect(appState.store.pathCache.percent).toBe(10);
-    const limit = [...paths.querySelectorAll('label')]
+    const limit = [...section.querySelectorAll('label')]
       .find((l) => l.textContent?.includes('Path connection limit'))!
       .querySelector('input')!;
     limit.value = '123';
@@ -225,8 +240,16 @@ it('edits adaptive dispatch sizes without resetting history and fits the narrow 
         .value
     ).toBe('throughput');
     paths.querySelector<HTMLButtonElement>('button.reset')!.click();
-    expect(appState.store.pathCache).toEqual(defaultSettings.pathCache);
+    expect(appState.store.pathCache).toEqual({
+      ...defaultSettings.pathCache,
+      percent: 10,
+      capacity: 123,
+      clusterCapacity: 23,
+    });
     expect(appState.store.rayBudget.fixed).toBe(7);
+    section.querySelector<HTMLButtonElement>('button.reset')!.click();
+    expect(appState.store.pathCache).toEqual(defaultSettings.pathCache);
+    expect(appState.store.rayBudget).toEqual(adaptiveDefaults.rayBudget);
     expect(appState.runtime.historyRevision).toBe(revision);
     expect(section.textContent).not.toContain('lighting queries');
     expect(section.textContent).not.toContain('credits');
@@ -717,6 +740,9 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     ).toBe(false);
     input('Secondary views').click();
     const probabilityRevision = appState.runtime.historyRevision;
+    expect(input('Pixel rendering probability').closest('details')).toBe(
+      disclosure('Performance budget')
+    );
     edit('Pixel rendering probability', '0.25');
     expect(appState.store.pixelRenderProbability).toBe(0.25);
     expect(appState.runtime.historyRevision).toBe(probabilityRevision);

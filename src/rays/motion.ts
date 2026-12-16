@@ -115,7 +115,7 @@ fn motionDirections(s:ptr<function,HistorySample>,m:mat3x3f){
    let oldMass=max(s.patchGain.x,max(s.patchGain.y,s.patchGain.z));
    let newMass=max(next.gain.x,max(next.gain.y,next.gain.z));
    let ratio=newMass/max(1e-12,oldMass);
-   let n=f32(s.directionUpdates);
+   let n=s.patchEvidence;
    s.patchWeight=select(newMass*n,s.patchWeight*ratio,oldMass>1e-12);
    s.patchWeight2=select(newMass*newMass*n,s.patchWeight2*ratio*ratio,oldMass>1e-12);
    s.trend=next.trend;

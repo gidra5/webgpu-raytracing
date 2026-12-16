@@ -38,13 +38,13 @@ it('fits the current Gaussian patch layout and preserves the historical optical 
       fresh,
       settings.reprojection.pointPoolMiB * MiB
     );
-  expect(cacheRecordWords(settings)).toBe(114);
+  expect(cacheRecordWords(settings)).toBe(115);
   expect(settings.reprojection.pointPoolMiB).toBe(2328);
   expect(previous.capacity).toBe(4648888);
   expect(optical.capacity).toBe(4650554);
   expect(optical.capacity).toBeGreaterThanOrEqual(previous.capacity);
   expect(optical.capacity / previous.capacity).toBeLessThan(1.001);
-  expect(current.capacity).toBe(5162903);
+  expect(current.capacity).toBe(5119518);
   expect(current.capacity).toBeGreaterThan(optical.capacity);
   expect(current.bytes).toBeLessThan(previous.bytes - 743 * MiB);
 });

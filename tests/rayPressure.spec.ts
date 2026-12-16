@@ -3,7 +3,7 @@ import { createRoot } from 'solid-js';
 import { createGPU, type PipelineBuilder } from '../src/gpu';
 import { createPointPool } from '../src/pointPool';
 import { rayPressureWGSL } from '../src/rays/pressure';
-import { specularQueryWGSL } from '../src/rays/connections';
+import { PATCH_WORDS } from '../src/gaussian';
 import { removeSpecularSlotWGSL } from '../src/shaders/specularAdmission';
 import { sampleOrderWGSL } from '../src/shaders/sampleHistory';
 import { sparseRecordFields } from '../src/sparseHistory';
@@ -14,14 +14,14 @@ it.each([
   { surplus: true, budget: 64 },
   { surplus: true, budget: 1 },
 ])(
-  'recycles full-pool slots, preserving queries, coverage and pending paths (surplus=$surplus, budget=$budget)',
+  'recycles full-pool slots, preserving queries and single-coverage Gaussian cells (surplus=$surplus, budget=$budget)',
   async ({ surplus, budget }) => {
     const releasedCount = surplus ? Math.min(2, budget) : 2;
     const gpu = await createGPU(
       new OffscreenCanvas(1, 1).getContext('webgpu')!
     );
     let stop = () => {};
-    const words = 169,
+    const words = PATCH_WORDS,
       fields = sparseRecordFields(words),
       pool = createRoot((dispose) => {
         stop = dispose;
@@ -37,7 +37,7 @@ it.each([
         GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
       ),
       input = gpu.createStorageBuffer(
-        24,
+        28,
         'Pressure fixture classification',
         GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
       ),
@@ -65,7 +65,7 @@ it.each([
       raw[4 + 5 * words + p] = 1;
     }
     f[4 + 3 * words] = 0;
-    raw[4 + 3 * words + fields.connection + 14] = 1;
+    // The fourth patch is the only sample covering pixel two.
     const state = new Uint32Array(20);
     if (surplus) {
       state.set([1, 0, 0, 2, 0, 0, 3, 0, 0, 4, 0, 0, 5, 0, 0]);
@@ -79,14 +79,14 @@ it.each([
     gpu.device.queue.writeBuffer(
       input,
       0,
-      new Uint32Array([surplus ? 3 : 1, 1, 0, 0, 0, 0])
+      new Uint32Array([surplus ? 3 : 1, 1, 1, 0, 0, 0, 0])
     );
     const shader = (x: PipelineBuilder) => `
       ${pool.shader(x)}
       struct HistorySample{position:vec3f,faceIdx:u32,objectIdx:u32,frontFace:u32,directionOutgoing:vec3f,birth:u32,priority:u32}
       struct Control{initialCursor:atomic<u32>,initialDone:u32,reserved:array<u32,1>,pressureRemaining:atomic<u32>}
       struct Priorities{control:Control}
-      struct Input{inverse:array<atomic<u32>,2>,transientControl:array<u32,4>}
+      struct Input{inverse:array<atomic<u32>,3>,transientControl:array<u32,4>}
       ${x.bindVarBuffer('storage', 'rayPriorities:Priorities', priorities)}
       ${x.bindVarBuffer('storage', 'rescueInput:Input', input)}
       ${x.bindVarBuffer('storage', 'cells:array<u32,20>', cells)}
@@ -94,12 +94,13 @@ it.each([
       const CACHE_NONE=0xffffffffu;const CACHE_PRIMARY_CELLS=5u;const CACHE_AUX_CELLS=0u;
       const CONNECTION_CLOSED=0x40000000u;const CONNECTION_RESOLVED=0x80000000u;
       const pressureBudget=vec4u(${budget},0,0,0);
-      const viewportf=vec2f(2,1);const SAMPLE_CAPACITY=3u;
+      const viewportf=vec2f(3,1);const SAMPLE_CAPACITY=3u;
       fn rescueInvocation(id:vec3u)->u32{return id.x+id.y*256u*64u;}
       fn cacheQuerySample(slot:u32)->HistorySample{return cacheCurrent(slot);}
       fn rayCoverageTotal()->f32{return select(${surplus ? 4 : 1}.,0.,rayPriorities.control.initialDone==1u);}
       fn directionalSameView(s:HistorySample)->bool{return all(s.directionOutgoing==vec3f(0,0,1));}
       fn projectHistorySample(s:HistorySample)->vec3f{
+        if s.birth==4u{return vec3f(2.5,.5,1);}
         if s.birth==5u{return vec3f(1.5,.5,1);}
         return vec3f(.5,.5,1);
       }
@@ -118,7 +119,8 @@ it.each([
         s.faceIdx=pointPoolLoad(at+3u);s.objectIdx=pointPoolLoad(at+7u);s.frontFace=1u;
         s.birth=pointPoolLoad(at+8u);s.directionOutgoing=vec3f(0,0,1);return s;
       }
-      ${specularQueryWGSL}${sampleOrderWGSL(SampleRetention.ReplaceOldest)}${removeSpecularSlotWGSL}
+      fn patchSurface(a:HistorySample,b:HistorySample)->bool{return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace;}
+      ${sampleOrderWGSL(SampleRetention.ReplaceOldest)}${removeSpecularSlotWGSL}
       ${rayPressureWGSL(words, 64, 1, true)}
       @compute @workgroup_size(64) fn allocate(@builtin(global_invocation_id) id:vec3u){if id.x<${releasedCount}u{reused[id.x]=pointPoolAllocate();}}
     `;
@@ -155,8 +157,8 @@ it.each([
       expect(new Uint32Array(await pool.readBytes(0, 16))[1]).toBe(0);
       expect((await read(input))[0]).toBe(surplus ? 3 : 1);
       // Start without classified destinations and build approximate counts
-      // from the selected raster peel. The pending record is not a donor.
-      gpu.device.queue.writeBuffer(input, 0, new Uint32Array(2));
+      // from the selected raster peel. A sole covering patch is never a donor.
+      gpu.device.queue.writeBuffer(input, 0, new Uint32Array(3));
       gpu.device.queue.writeBuffer(priorities, 4, new Uint32Array([0]));
       await dispatch('rayPreparePressure');
       await dispatch('rayCountPressure');
@@ -168,11 +170,12 @@ it.each([
       const released = new Uint32Array(await pool.readBytes());
       expect(released[1]).toBe(releasedCount);
       expect(released[0]).toBe(5);
-      expect(released[4 + 5 * words + 3] & 1).toBe(1); // Current-view pending path.
+      expect(released[4 + 5 * words + 3] & 1).toBe(1); // Last observation of pixel two.
       expect(released[4 + 5 * words + 4] & 1).toBe(1); // Last observation of pixel one.
       const classification = await read(input);
       expect(classification[0]).toBe(surplus ? 3 - releasedCount : 1); // Concurrent writers preserve N.
       expect(classification[1]).toBe(1);
+      expect(classification[2]).toBe(1);
       const after = await read(cells);
       const handles = Array.from(after.slice(0, 15)).filter(Boolean);
       expect(handles).toHaveLength(5 - releasedCount);

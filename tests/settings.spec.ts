@@ -129,13 +129,13 @@ describe('settings changes', () => {
       });
       expect(state.store.reconstructionOptions.storeJacobian).toBe(false);
       expect(state.store.reconstructionOptions.storeHessian).toBe(false);
-      expect(cacheRecordWords(state.store)).toBe(114);
+      expect(cacheRecordWords(state.store)).toBe(115);
       expect(usesRadianceDerivativeFit(state.store)).toBe(false);
       const revision = state.runtime.historyRevision;
       state.setRuntime('counter', 12);
       state.setSettings({ reconstructionOptions: { storeJacobian: false } });
       state.setSettings({ reconstructionOptions: { storeJacobian: true } });
-      expect(cacheRecordWords(state.store)).toBe(114);
+      expect(cacheRecordWords(state.store)).toBe(115);
       expect(state.runtime.counter).toBe(12);
       expect(state.runtime.historyRevision).toBe(revision);
       expect(defaultSettings.reconstructionOptions.storeJacobian).toBe(false);
@@ -164,7 +164,7 @@ describe('settings changes', () => {
               storeHessian: hessian,
             },
           });
-          expect(cacheRecordWords(settings)).toBe(directional ? 114 : 118);
+          expect(cacheRecordWords(settings)).toBe(directional ? 115 : 119);
           expect(usesRadianceJacobian(settings)).toBe(false);
           expect(usesRadianceHessian(settings)).toBe(false);
           expect(usesRadianceDerivativeFit(settings)).toBe(false);
@@ -260,7 +260,7 @@ describe('settings changes', () => {
       expect(supportsSixViewRescue(state.store)).toBe(true);
       expect(viewportSampleCapacity(state.store)).toBe(9);
       expect(usesRadianceGradients(state.store)).toBe(false);
-      expect(cacheRecordWords(state.store)).toBe(118);
+      expect(cacheRecordWords(state.store)).toBe(119);
       state.setSettings({
         reprojection: { secondaryPlanes: false, secondaryViews: false },
         multiview: { reprojectionCapacityScale: 5 },
@@ -277,7 +277,7 @@ describe('settings changes', () => {
         camera: { circleOfConfusion: 0 },
         gi: { enabled: false },
       });
-      expect(cacheRecordWords(state.store)).toBe(114);
+      expect(cacheRecordWords(state.store)).toBe(115);
     } finally {
       state.disposeState();
     }

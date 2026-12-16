@@ -50,6 +50,7 @@ export const referencePreset = {
     shadingModel: ShadingModel.MetallicRoughness,
     rayBudget: { ...defaultSettings.rayBudget, enabled: true },
     gi: { ...defaultSettings.gi, enabled: false, bouncesDepth: 8 },
+    pathCache: { ...defaultSettings.pathCache, percent: 5 },
     gBuffer: {
       ...defaultSettings.gBuffer,
       layers: 1,

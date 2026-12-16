@@ -84,7 +84,7 @@ it('uses one Gaussian layout for directional GI across legacy derivative options
       });
       expect(s.gi.enabled).toBe(true);
       expect(usesSharedGI(s)).toBe(true);
-      expect(cacheRecordWords(s)).toBe(118);
+      expect(cacheRecordWords(s)).toBe(119);
       const f = sparseRecordFields(cacheRecordWords(s));
       expect(f.directional).toBe(true);
       expect(f.dimensions).toBe(10);

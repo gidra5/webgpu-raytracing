@@ -1,6 +1,6 @@
 # Adaptive ray scheduling
 
-Render → Sampling controls lighting work independently of cache layout and geometry-map resolution. Adaptive scheduling supports diffuse and directional PBR rendering with a pinhole perspective camera and secondary planes or views enabled. All adaptive samples are directional. Shared GI can refine diffuse lighting in either shading model. Lens blur, non-perspective projection, motion blur and primary-only caching use ordinary path tracing.
+Render → Performance budget controls lighting work independently of cache layout and geometry-map resolution. Adaptive scheduling supports diffuse and directional PBR rendering with a pinhole perspective camera and secondary planes or views enabled. All adaptive samples are directional. Shared GI can refine diffuse lighting in either shading model. Lens blur, non-perspective projection, motion blur and primary-only caching use ordinary path tracing.
 
 The budget sizes sampling/GI dispatches, in jobs per internal render pixel or a fixed number of jobs per frame. The default is one job per pixel. An invocation chooses a camera observation, cached-point refinement or fragment discovery target from cache priorities and finishes its lighting estimate. One job can issue zero, one or several ray queries. Invalid targets may produce no sample.
 

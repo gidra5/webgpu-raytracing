@@ -29,7 +29,7 @@ fn patchObserve(input:HistorySample,throughput:vec3f)->HistorySample{
  // Collapse RGB throughput to a nonnegative importance for fitting. Keep
  // the actual per-channel Monte Carlo product alongside the incident mean.
  let w=max(throughput.x,max(throughput.y,throughput.z));
- s.patchWeight=w;s.patchWeight2=w*w;s.patchGain=throughput;
+ s.patchEvidence=1.;s.patchWeight=w;s.patchWeight2=w*w;s.patchGain=throughput;
  s.directionTransport=throughput*s.contribution;
  s.directionUpdates=1u;s.directionObservations=1u;
  let transmits=dot(directionalNormal(s),s.direction)<0.;
@@ -45,21 +45,46 @@ fn cacheExact(a:HistorySample,b:HistorySample)->bool{
 fn specularUpdateMatches(a:HistorySample,b:HistorySample,handle:u32)->bool{
  return (a.directionObservations&0x7fffffffu)==handle && a.birth==b.birth && patchSurface(a,b)&&all(a.position==b.position);
 }
-// No scene reads in admission. Limit chart movement as well as the angular
-// distance to prevent averaging across the octahedral seam or across lobes.
+// Receiver compatibility is independent of the random incident direction
+// and Fresnel branch. The likelihood handles displacement within the cell.
 fn patchCompatible(a:HistorySample,b:HistorySample)->bool{
- if !patchSurface(a,b)||a.directionPDF!=b.directionPDF{return false;}
- let du=vec2f(a.patchMean[0]-b.patchMean[0],a.patchMean[1]-b.patchMean[1]);
- let di=vec2f(a.patchMean[2]-b.patchMean[2],a.patchMean[3]-b.patchMean[3]);
- let dout=vec2f(a.patchMean[4]-b.patchMean[4],a.patchMean[5]-b.patchMean[5]);
- let narrow=a.directionPDF<0.;
- return dot(du,du)<=.015625 && dot(dout,dout)<.01 && dot(di,di)<select(1.,.01,narrow)
-   && dot(a.directionOutgoing,b.directionOutgoing)>.98 && dot(a.direction,b.direction)>select(-.25,.98,narrow);
+ return patchSurface(a,b)&&patchSupports(a,b.directionOutgoing);
+}
+// Condition assignment on the observed ray and time, never on how bright
+// its random lighting estimate was. H supplies a finite footprint even for a
+// singleton. Cholesky whitening gives both d^2 and log det(Sigma + H).
+fn patchLikelihood(a:HistorySample,b:HistorySample)->vec2f{
+ let bandwidth=array<f32,7>(.02,.02,.25,.25,.05,.05,.0333333);
+ var L:array<f32,49>;var y:array<f32,7>;
+ var distance2=0.;var logScale=0.;
+ for(var i=0u;i<7u;i++){
+   var residual=b.patchMean[i]-a.patchMean[i];
+   for(var j=0u;j<=i;j++){
+     var v=a.patchCov[patchIndex(i,j)];
+     for(var k=0u;k<j;k++){v-=L[i*7u+k]*L[j*7u+k];}
+     if i==j{
+       let sigma=sqrt(max(0.,v)+bandwidth[i]*bandwidth[i]);
+       L[i*7u+i]=sigma;logScale+=log(sigma/bandwidth[i]);
+       y[i]=residual/sigma;distance2+=y[i]*y[i];
+     }else{
+       L[i*7u+j]=v/L[j*7u+j];residual-=L[i*7u+j]*y[j];
+     }
+   }
+ }
+ // An all-zero-throughput patch still represents real lighting trials.
+ let prior=select(a.patchEvidence,a.patchWeight,a.patchWeight>0.);
+ return vec2f(log(max(1e-20,prior))-logScale-.5*distance2,distance2);
+}
+fn patchFraction(input:HistorySample,rho:f32)->HistorySample{
+ var s=input;
+ s.patchWeight*=rho;s.patchWeight2*=rho*rho;s.patchEvidence=rho;
+ return s;
 }
 fn patchMerge(a:HistorySample,b:HistorySample)->HistorySample{
  if a.directionUpdates==0u{var first=b;first.position=a.position;first.birth=a.birth;first.priority=a.priority;return first;}
- let n=f32(a.directionUpdates)+f32(b.directionUpdates);
- let beta=f32(b.directionUpdates)/n;
+ let na=select(f32(a.directionUpdates),a.patchEvidence,a.patchEvidence>0.);
+ let nb=select(f32(b.directionUpdates),b.patchEvidence,b.patchEvidence>0.);
+ let beta=nb/(na+nb);
  let mass=a.patchWeight+b.patchWeight;
  let t=select(beta,b.patchWeight/max(mass,1e-30),mass>0.);
  var s=a;
@@ -75,7 +100,7 @@ fn patchMerge(a:HistorySample,b:HistorySample)->HistorySample{
      s.patchCov[k]=v;k++;
    }
  }
- s.patchWeight=mass;s.patchWeight2+=b.patchWeight2;
+ s.patchEvidence=na+nb;s.patchWeight=mass;s.patchWeight2+=b.patchWeight2;
  s.contribution=mix(a.contribution,b.contribution,t);
  s.patchGain=mix(a.patchGain,b.patchGain,beta);
  s.directionTransport=mix(a.directionTransport,b.directionTransport,beta);
@@ -143,7 +168,7 @@ fn directionalPresented(s:HistorySample)->vec3f{
 }
 fn cacheDirectionalAdd(s:HistorySample){
  if !directionalEligible(s){return;}
- let weight=f32(max(1u,s.directionUpdates));
+ let weight=select(1.,s.patchEvidence,s.patchEvidence>0.);
  cacheSum+=directionalPresented(s)*weight;cacheObservationWeight+=weight;cacheWeight+=1.;
 }
 fn directionalInitialize(point:HistorySample)->HistorySample{
@@ -153,7 +178,7 @@ fn directionalInitialize(point:HistorySample)->HistorySample{
  s.direction=next.direction;s.directionOutgoing=wo;s.directionPDF=select(next.pdf,-next.pdf,next.delta);
  s.directionDirect=surface.emission;
  s=patchObserve(s,next.weight);
- s.directionUpdates=0u;s.directionObservations=0u;s.patchWeight=0.;s.patchWeight2=0.;
+ s.directionUpdates=0u;s.directionObservations=0u;s.patchEvidence=0.;s.patchWeight=0.;s.patchWeight2=0.;
  return s;
 }
 ${removeSpecularSlotWGSL}

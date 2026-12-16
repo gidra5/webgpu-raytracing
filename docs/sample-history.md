@@ -295,7 +295,7 @@ allocator and frame metadata. Its default is 3072 MiB; changing it rebuilds the
 cache. Exhaustion uses the existing retention/replacement rules rather than
 requesting another page beyond this limit. Scene textures, geometry and other
 renderer buffers are additional allocations.
-The control lives under Memory → Memory limits.
+The control lives under Render → Performance budget → Storage limits.
 
 Migration's unreferenced records are reclaimed before lighting jobs, so newly
 revealed cells can use their slots in the same frame. At the physical pool limit,

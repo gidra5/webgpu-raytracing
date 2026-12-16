@@ -17,7 +17,7 @@ it('packs 55 independent covariance entries before optional GI state', () => {
       const words = patchStride(gi, priority),
         f = patchLayout(words);
       expect(f.covariance + 55).toBe(f.temporal);
-      expect(f.temporal + 23 + (gi ? 4 : 0)).toBe(words);
+      expect(f.evidence + 1 + (gi ? 4 : 0)).toBe(words);
       expect(sparseRecordFields(words)).toMatchObject({
         priority,
         gi,
@@ -32,7 +32,7 @@ it('merges RGB patches on the GPU, preserves all cross moments and conditions in
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
   const device = gpu.device;
   const output = gpu.createStorageBuffer(
-    118 * 4,
+    129 * 4,
     'Patch statistics',
     GPUBufferUsage.COPY_SRC
   );
@@ -56,7 +56,7 @@ it('merges RGB patches on the GPU, preserves all cross moments and conditions in
     ${temporalWGSL}
     ${patchCodec('test', 91)}
     ${source.slice(source.indexOf('fn directionalPack'), source.indexOf('fn directionalUnpack'))}
-    ${['patchIndex', 'patchSurface', 'patchCompatible', 'patchMerge', 'patchConditional'].map(extract).join('\n')}
+    ${['patchIndex', 'patchSurface', 'patchSupports', 'patchCompatible', 'patchLikelihood', 'patchFraction', 'patchMerge', 'patchConditional'].map(extract).join('\n')}
     @compute @workgroup_size(1) fn main(){
       var a:HistorySample;
       a.directionUpdates=1u;a.patchWeight=1.;a.patchWeight2=1.;a.directionPDF=1.;
@@ -72,8 +72,8 @@ it('merges RGB patches on the GPU, preserves all cross moments and conditions in
         for(var c=0u;c<3u;c++){result[91u+3u*i+c]=bitcast<u32>(value[c]);}
       }
       result[97]=u32(patchCompatible(a,b));
-      b.directionPDF=2.;result[98]=u32(patchCompatible(a,b));
-      b.directionPDF=-1.;result[99]=u32(patchCompatible(a,b));
+      b.directionPDF=2.;b.direction=-a.direction;result[98]=u32(patchCompatible(a,b));
+      b.directionOutgoing=-a.directionOutgoing;result[99]=u32(patchCompatible(a,b));
       // A failed scattering trial contributes to the MC denominator, but
       // contributes no mass to the joint distribution.
       var zero=a;zero.patchWeight=0.;zero.patchWeight2=0.;
@@ -95,6 +95,29 @@ it('merges RGB patches on the GPU, preserves all cross moments and conditions in
       result[114]=bitcast<u32>(seek.trend[15]);
       result[115]=bitcast<u32>(cut.light.x);
       result[116]=bitcast<u32>(cut.trend[3]);
+      // Two equal covariance kernels, one bandwidth apart. The scores
+      // are independent of the RGB observation and include the prior mass.
+      var left=a;left.patchEvidence=1.;
+      var right=left;right.patchMean[0]=.02;
+      var obs=left;obs.directionTransport=vec3f(4);obs.patchWeight=2.;obs.patchWeight2=4.;
+      let x=patchLikelihood(left,obs);
+      let y=patchLikelihood(right,obs);
+      let rho=1./(1.+exp(y.x-x.x));
+      let u=patchMerge(left,patchFraction(obs,rho));
+      let v=patchMerge(right,patchFraction(obs,1.-rho));
+      result[118]=bitcast<u32>(y.y);
+      result[119]=bitcast<u32>(rho);
+      result[120]=bitcast<u32>(u.patchWeight+v.patchWeight);
+      result[121]=bitcast<u32>(u.patchEvidence+v.patchEvidence);
+      result[122]=bitcast<u32>(u.directionTransport.x*u.patchEvidence+v.directionTransport.x*v.patchEvidence);
+      result[123]=bitcast<u32>(u.patchWeight2);
+      result[124]=bitcast<u32>(v.patchWeight2);
+      result[125]=bitcast<u32>(u.patchMean[0]);
+      result[126]=bitcast<u32>(v.patchMean[0]);
+      right.patchCov[0]=.0012;
+      let broad=patchLikelihood(right,obs);
+      result[127]=bitcast<u32>(broad.y);
+      result[128]=bitcast<u32>(broad.x);
       result[117]=bitcast<u32>(cut.trend[0]);
     }`,
     });
@@ -118,6 +141,18 @@ it('merges RGB patches on the GPU, preserves all cross moments and conditions in
     device.queue.submit([cmd.finish()]);
     await read.mapAsync(GPUMapMode.READ);
     const values = new Float32Array(read.getMappedRange());
+    const share = 1 / (1 + Math.exp(-0.5));
+    expect(values[118]).toBeCloseTo(1);
+    expect(values[119]).toBeCloseTo(share);
+    expect(values[120]).toBeCloseTo(4);
+    expect(values[121]).toBeCloseTo(3);
+    expect(values[122]).toBeCloseTo(4);
+    expect(values[123]).toBeCloseTo(1 + 4 * share ** 2);
+    expect(values[124]).toBeCloseTo(1 + 4 * (1 - share) ** 2);
+    expect(values[125]).toBe(0);
+    expect(values[126]).toBeCloseTo(0.02 / (1 + 2 * (1 - share)), 6);
+    expect(values[127]).toBeCloseTo(0.25);
+    expect(values[128]).toBeCloseTo(-Math.log(2) - 0.125);
     const record = readRadianceDerivatives(values, 0, sparseRecordFields(91)),
       stats = record.gaussian!;
     expect(record.directionTransport).toEqual([1, 2, 4]);
@@ -140,7 +175,7 @@ it('merges RGB patches on the GPU, preserves all cross moments and conditions in
     for (const rgb of values.slice(91, 97))
       expect(Math.abs(rgb)).toBeLessThan(0.1);
     expect(Array.from(new Uint32Array(values.buffer).slice(97, 101))).toEqual([
-      1, 0, 0, 3,
+      1, 1, 0, 3,
     ]);
     expect(Array.from(values.slice(101, 105))).toEqual([4, 10, 6, 12]);
     expect(values[105]).toBeCloseTo(2 / 3, 6);

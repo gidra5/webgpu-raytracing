@@ -796,13 +796,11 @@ export default function UI(props: { actions: UIActions }) {
                     1
                   )}
                   <p class="hint">
-                    Samples actual animated geometry, visibility, lighting and
-                    camera poses over the shutter. Motion-vector blur reduces
-                    variance; its radius, taps and depth rejection change the
-                    approximation only. Strength 0 gives ordinary shutter
-                    sampling. Disable true sampling for an approximate preview.
-                    A 180° shutter at 60 fps spans 1/120 second. More true
-                    samples cost additional path traces and animation updates.
+                    Motion blur bypasses the Gaussian cache. Each true sample
+                    traces the entire image at one shutter time. Use multiple
+                    samples to average different poses within a frame. Strength
+                    0 uses those traces alone. Disabling true sampling uses only
+                    the motion-vector approximation.
                   </p>
                 </Show>
               </>,
@@ -857,47 +855,6 @@ export default function UI(props: { actions: UIActions }) {
                     Gaussian patches store RGB radiance, position, both ray
                     directions and scene time with a shared covariance.
                   </p>
-                </Show>
-                {check('Adaptive ray scheduling', 'rayBudget.enabled')}
-                <Show
-                  when={raySchedulerActive(store)}
-                  fallback={
-                    <>
-                      {number(
-                        'Pixel rendering probability',
-                        'pixelRenderProbability',
-                        0,
-                        1
-                      )}
-                      <p class="hint">
-                        Skipped pixels retain reprojected samples. 0 runs
-                        reprojection only; 1 samples every pixel.
-                      </p>
-                      <p class="hint">{raySchedulerInactiveReason(store)}</p>
-                    </>
-                  }
-                >
-                  {select('Budget scaling', 'rayBudget.scaling', {
-                    'Per render pixel': 'per-pixel',
-                    'Fixed per frame': 'fixed',
-                  })}
-                  <Show
-                    when={store.rayBudget.scaling === 'per-pixel'}
-                    fallback={number(
-                      'Sampling/GI jobs per frame',
-                      'rayBudget.fixed',
-                      0,
-                      16777216,
-                      1
-                    )}
-                  >
-                    {number(
-                      'Sampling/GI jobs per pixel',
-                      'rayBudget.perPixel',
-                      0,
-                      64
-                    )}
-                  </Show>
                 </Show>
                 {select('Mesh light sampling', 'meshLightSampling', {
                   'Area only': MeshLightSampling.Area,
@@ -1049,14 +1006,8 @@ export default function UI(props: { actions: UIActions }) {
               </>,
               false,
               [
-                'pixelRenderProbability',
                 'reconstructionOptions.storeJacobian',
                 'reconstructionOptions.storeHessian',
-                'rayBudget.unit',
-                'rayBudget.enabled',
-                'rayBudget.scaling',
-                'rayBudget.perPixel',
-                'rayBudget.fixed',
                 'sampling.method',
                 'meshLightSampling',
                 'sampling.visibilityMode',
@@ -1073,13 +1024,181 @@ export default function UI(props: { actions: UIActions }) {
                   'performanceBudget.enabled'
                 )}
                 {number('Target FPS', 'performanceBudget.targetFPS', 1, 240, 1)}
+                {number(
+                  'Tracked memory target (MiB)',
+                  'performanceBudget.memoryMiB',
+                  64,
+                  65536,
+                  64
+                )}
                 <p class="hint">
-                  Uses the ray budget and residual rates as maximums. Zero
-                  disables that work. Set the memory target under Memory.
+                  Automatic budgeting limits cache growth against total tracked
+                  allocations. Lowering this target below current usage can
+                  restart the cache. Scene and image allocations set a minimum.
+                </p>
+                <p class="hint">
+                  Automatic balancing treats the job and probe settings below as
+                  upper limits. Set a rate to zero to disable that work.
                 </p>
                 <Show when={!usesAdaptiveCache(store)}>
                   <p class="hint">Requires the adaptive camera cache.</p>
                 </Show>
+                {group(
+                  'Ray jobs',
+                  <>
+                    {check('Adaptive ray scheduling', 'rayBudget.enabled')}
+                    <Show
+                      when={raySchedulerActive(store)}
+                      fallback={
+                        <>
+                          {number(
+                            'Pixel rendering probability',
+                            'pixelRenderProbability',
+                            0,
+                            1
+                          )}
+                          <p class="hint">
+                            Skipped pixels retain reprojected samples. 0 runs
+                            reprojection only; 1 samples every pixel.
+                          </p>
+                          <p class="hint">
+                            {raySchedulerInactiveReason(store)}
+                          </p>
+                        </>
+                      }
+                    >
+                      {select('Budget scaling', 'rayBudget.scaling', {
+                        'Per render pixel': 'per-pixel',
+                        'Fixed per frame': 'fixed',
+                      })}
+                      <Show
+                        when={store.rayBudget.scaling === 'per-pixel'}
+                        fallback={number(
+                          'Sampling/GI jobs per frame',
+                          'rayBudget.fixed',
+                          0,
+                          16777216,
+                          1
+                        )}
+                      >
+                        {number(
+                          'Sampling/GI jobs per pixel',
+                          'rayBudget.perPixel',
+                          0,
+                          64
+                        )}
+                      </Show>
+                    </Show>
+                    <Show when={raySchedulerActive(store)}>
+                      {number(
+                        'Path job share (%)',
+                        'pathCache.percent',
+                        0,
+                        90,
+                        1
+                      )}
+                      <p class="hint">
+                        Reserve part of the sampling budget to connect pairs of
+                        samples or cached paths. Set the share to zero to
+                        disable connections.
+                      </p>
+                    </Show>
+                  </>,
+                  false,
+                  [],
+                  false
+                )}
+                {group(
+                  'Storage limits',
+                  <>
+                    {number(
+                      'Stable point pool limit (MiB)',
+                      'reprojection.pointPoolMiB',
+                      64,
+                      65536,
+                      64
+                    )}
+                    <p class="hint">
+                      The pool limit covers point records and allocator
+                      metadata. Other buffers and textures count toward the
+                      overall memory target.
+                    </p>
+                    <Show when={raySchedulerActive(store)}>
+                      {number(
+                        'Path connection limit',
+                        'pathCache.capacity',
+                        0,
+                        65536,
+                        1
+                      )}
+                      <Show when={store.pathCache.clustering}>
+                        {number(
+                          'Cluster storage limit',
+                          'pathCache.clusterCapacity',
+                          0,
+                          65536,
+                          1
+                        )}
+                      </Show>
+                    </Show>
+                  </>,
+                  false,
+                  [],
+                  false
+                )}
+                {group(
+                  'Residual sampling',
+                  <>
+                    <p class="hint">
+                      Independent reference paths add work beyond the main ray
+                      budget. Set a rate to zero to disable that correction.
+                    </p>
+                    <Show
+                      when={usesAdaptiveCache(store)}
+                      fallback={
+                        <p class="hint">Requires the adaptive camera cache.</p>
+                      }
+                    >
+                      {number(
+                        'Patch probes (%)',
+                        'residuals.graphPercent',
+                        0,
+                        100,
+                        1
+                      )}
+                      {number(
+                        'Image probes (%)',
+                        'residuals.imagePercent',
+                        0,
+                        100,
+                        1
+                      )}
+                      {number(
+                        'Reference bounces',
+                        'residuals.bounces',
+                        1,
+                        32,
+                        1
+                      )}
+                      {number(
+                        'Direction guiding (%)',
+                        'residuals.guidePercent',
+                        0,
+                        80,
+                        1
+                      )}
+                      <p class="hint">
+                        Sampling favors uncertain patches and pixels. Path and
+                        cluster corrections share patch probes. Direction
+                        guiding mixes cached directions into continuous
+                        scattering.
+                      </p>
+                    </Show>
+                  </>,
+                  false,
+                  [],
+                  false
+                )}
                 <Show
                   when={
                     store.performanceBudget.enabled &&
@@ -1176,7 +1295,16 @@ export default function UI(props: { actions: UIActions }) {
                 </Show>
               </>,
               false,
-              ['performanceBudget.enabled', 'performanceBudget.targetFPS']
+              [
+                'performanceBudget',
+                'pixelRenderProbability',
+                'rayBudget',
+                'reprojection.pointPoolMiB',
+                'pathCache.percent',
+                'pathCache.capacity',
+                'pathCache.clusterCapacity',
+                'residuals',
+              ]
             )}
             {group(
               'Path connections',
@@ -1186,19 +1314,6 @@ export default function UI(props: { actions: UIActions }) {
                     Path jobs are inactive. {raySchedulerInactiveReason(store)}
                   </p>
                 </Show>
-                {number('Path job share (%)', 'pathCache.percent', 0, 90, 1)}
-                <p class="hint">
-                  Reserve part of the sampling budget to connect pairs of
-                  samples or cached paths. Set the share to zero to disable
-                  connections.
-                </p>
-                {number(
-                  'Path connection limit',
-                  'pathCache.capacity',
-                  0,
-                  65536,
-                  1
-                )}
                 {select('Path retention', 'pathCache.retention', {
                   'Log throughput per node': 'throughput',
                 })}
@@ -1220,13 +1335,6 @@ export default function UI(props: { actions: UIActions }) {
                 </p>
                 {check('Cluster fully connected paths', 'pathCache.clustering')}
                 <Show when={store.pathCache.clustering}>
-                  {number(
-                    'Cluster storage limit',
-                    'pathCache.clusterCapacity',
-                    0,
-                    65536,
-                    1
-                  )}
                   {select('Cluster retention', 'pathCache.clusterRetention', {
                     'Mutual log throughput': 'mutual-throughput',
                   })}
@@ -1250,64 +1358,11 @@ export default function UI(props: { actions: UIActions }) {
               </>,
               false,
               [
-                'pathCache.percent',
                 'pathCache.maxConnectionSize',
                 'pathCache.clustering',
-                'pathCache.clusterCapacity',
                 'pathCache.clusterRetention',
                 'pathCache.maxClusterSize',
-                'pathCache.capacity',
                 'pathCache.retention',
-              ]
-            )}
-            {group(
-              'Residual sampling',
-              <>
-                <p class="hint">
-                  Independent reference paths add work beyond the main ray
-                  budget. Set a rate to zero to disable that correction.
-                </p>
-                <Show
-                  when={usesAdaptiveCache(store)}
-                  fallback={
-                    <p class="hint">Requires the adaptive camera cache.</p>
-                  }
-                >
-                  {number(
-                    'Patch probes (%)',
-                    'residuals.graphPercent',
-                    0,
-                    100,
-                    1
-                  )}
-                  {number(
-                    'Image probes (%)',
-                    'residuals.imagePercent',
-                    0,
-                    100,
-                    1
-                  )}
-                  {number('Reference bounces', 'residuals.bounces', 1, 32, 1)}
-                  {number(
-                    'Direction guiding (%)',
-                    'residuals.guidePercent',
-                    0,
-                    80,
-                    1
-                  )}
-                  <p class="hint">
-                    Sampling favors uncertain patches and pixels. Path and
-                    cluster corrections share patch probes. Direction guiding
-                    mixes cached directions into continuous scattering.
-                  </p>
-                </Show>
-              </>,
-              false,
-              [
-                'residuals.graphPercent',
-                'residuals.imagePercent',
-                'residuals.bounces',
-                'residuals.guidePercent',
               ]
             )}
             {group(
@@ -1580,6 +1635,19 @@ export default function UI(props: { actions: UIActions }) {
                   </p>
                 </Show>
                 {number('Bounces', 'gi.bouncesDepth', 1, 16, 1)}
+                <Show
+                  when={
+                    usesAdaptiveCache(store) &&
+                    !store.gi.enabled &&
+                    store.shadingModel === ShadingModel.MetallicRoughness
+                  }
+                >
+                  <p class="hint">
+                    After the first hit, perfect mirrors and glass can pass
+                    light to the next surface without spending a lighting
+                    bounce. Emitting surfaces still use a bounce.
+                  </p>
+                </Show>
                 <Show when={store.gi.enabled}>
                   <Show when={usesAdaptiveCache(store)}>
                     {check('Pause GI updates', 'gi.paused')}
@@ -1642,11 +1710,13 @@ export default function UI(props: { actions: UIActions }) {
                       64,
                       1
                     )}
-                    {select(
-                      'Retention policy',
-                      'gBuffer.policy',
-                      SampleRetention
-                    )}
+                    <Show when={!raySchedulerActive(store)}>
+                      {select(
+                        'Retention policy',
+                        'gBuffer.policy',
+                        SampleRetention
+                      )}
+                    </Show>
                     <Show
                       when={
                         store.reprojection.secondaryPlanes ||
@@ -1701,11 +1771,15 @@ export default function UI(props: { actions: UIActions }) {
                       full breakdown.
                     </p>
                     <p class="hint">
-                      Each retained record keeps its own position and
-                      contribution. Replace oldest keeps tracing; uniform
-                      reservoir retains random-priority samples; keep first
-                      stops inserting into full lists. GI lighting updates
-                      continue, including during camera movement, until paused.
+                      <Show
+                        when={raySchedulerActive(store)}
+                        fallback="The retention policy chooses which samples to keep when a list is full."
+                      >
+                        Each cell fills its available slots, then refines
+                        compatible Gaussian patches with new observations.
+                        Camera movement can free slots for newly visible
+                        surfaces.
+                      </Show>
                     </p>
                   </>,
                   false,
@@ -1851,38 +1925,6 @@ export default function UI(props: { actions: UIActions }) {
             aria-labelledby="tab-Memory"
             hidden={tab() !== 'Memory'}
           >
-            {group(
-              'Memory limits',
-              <>
-                {number(
-                  'Tracked memory target (MiB)',
-                  'performanceBudget.memoryMiB',
-                  64,
-                  65536,
-                  64
-                )}
-                <p class="hint">
-                  Automatic budgeting limits cache growth against total tracked
-                  allocations. Lowering this target below current usage can
-                  restart the cache. Scene and image allocations set a minimum.
-                </p>
-                {number(
-                  'Stable point pool limit (MiB)',
-                  'reprojection.pointPoolMiB',
-                  64,
-                  65536,
-                  64
-                )}
-                <p class="hint">
-                  Limits point records and their allocator metadata. Full pools
-                  use the selected retention policy. Other renderer buffers and
-                  textures are additional allocations.
-                </p>
-              </>,
-              true,
-              ['reprojection.pointPoolMiB', 'performanceBudget.memoryMiB'],
-              false
-            )}
             <MemoryReport report={runtime.memory} />
           </section>
           <section

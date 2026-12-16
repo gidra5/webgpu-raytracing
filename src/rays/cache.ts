@@ -1,6 +1,6 @@
+import { patchLayout } from '../gaussian';
 import { rayPressureWGSL } from './pressure';
 import {
-  SampleRetention,
   usesSharedGI,
   usesDirectionalPBR,
   cacheRecordWords,
@@ -27,7 +27,7 @@ export function cameraCellWeightWGSL(samples: number, checkView = false) {
     let count=cacheCoreCount(cell);
     var available=${samples}u;
     for(var k=0u;k<count;k++){
-      if directionalSameView(cacheQuerySample(cacheBase(cell)+k)){available--;}
+      if directionalEligible(cacheQuerySample(cacheBase(cell)+k)){available--;}
     }
     return f32(available);`
         : 'return rayFreeSlots(cacheCell(0u,pixel,0u));'
@@ -52,7 +52,7 @@ export function rayCacheWGSL(
   const words = cacheRecordWords(s);
   const fields = sparseRecordFields(words);
   return /*wgsl*/ `
-  ${physical && s.gBuffer.policy !== SampleRetention.KeepFirst ? rayPressureWGSL(words, capacity, s.gBuffer.samples, singleDisplay) : ''}
+  ${pbr ? rayPressureWGSL(words, capacity, s.gBuffer.samples, singleDisplay) : ''}
   ${
     !gi
       ? `fn rayUninitializedPoint(cell:u32)->u32{
@@ -63,7 +63,7 @@ export function rayCacheWGSL(
   }`
       : ''
   }
-  ${cameraCellWeightWGSL(s.gBuffer.samples, pbr && s.gBuffer.policy !== SampleRetention.KeepFirst)}
+  ${cameraCellWeightWGSL(s.gBuffer.samples, pbr)}
   fn rayRefinementSlot(index:u32)->u32{
     ${gi || physical ? 'return select(CACHE_NONE,index|0x80000000u,pointPoolReferenced(index));' : 'return CACHE_NONE;'}
   }
@@ -73,7 +73,8 @@ export function rayCacheWGSL(
     let n=pointPoolRecordWord(index,${fields.direction + 7}u);
     let weight=bitcast<f32>(pointPoolRecordWord(index,${fields.direction + 15}u));
     let w2=bitcast<f32>(pointPoolRecordWord(index,${fields.direction + 16}u));
-    let effective=min(f32(n),weight*weight/max(1e-20,w2));
+    let evidence=bitcast<f32>(pointPoolRecordWord(index,${patchLayout(words).evidence}u));
+    let effective=min(evidence,weight*weight/max(1e-20,w2));
     let mark=pointPoolLoad(pointPool.capacity*${words}u+index);
     let peel=(mark>>4u)&15u;
     ${
@@ -206,13 +207,16 @@ export function rayCacheWGSL(
     sample.frontFace=identity.z;sample.direction=direction;sample.directionPDF=pdf;
     sample.directionDirect=direct;sample.directionOutgoing=outgoing;
     sample.contribution=value;sample.weight=1.;sample.birth=frame.counter+1u;
-    sample.priority=${s.gBuffer.policy === SampleRetention.UniformReservoir ? 'rayTargetHash(serial^vertex)' : '0u'};
+    sample.priority=0u;
     sample=patchObserve(sample,transport);
     ${gi ? `sample.giError=1.;sample.gi=GIState(1u,frame.counter+1u,0u,identity.w|select(0u,${GISampleFlags.Secondary}u,vertex>0u||kind==2u));` : ''}
     if vertex==0u&&receiver!=CACHE_NONE{
       let index=receiver&0x7fffffffu;
       let old=auxSparseDecode(pointPoolReadRecord(index,${words}u));
-      if old.directionUpdates==0u||patchCompatible(old,sample){
+      // A refinement samples the same receiver. The random incident
+      // direction, Fresnel branch and even zero-throughput outcomes are
+      // observations of that receiver, never admission criteria.
+      if patchSurface(old,sample)&&all(old.position==sample.position){
         sample.directionObservations=SPECULAR_UPDATE|(index+1u);sample.birth=old.birth;
       }
     }
@@ -252,11 +256,72 @@ export function rayCacheWGSL(
       atomicStore(&rayPriorities.output[pixel*10u+8u],sample.objectIdx|(sample.frontFace<<31u));
     }
   }
+  ${
+    singleDisplay
+      ? `
+  // Only the gather pass publishes valid point IDs. Concurrent fresh writes
+  // change NONE to another sentinel, so estimates cannot feed each other.
+  fn rayPatchEstimate(xy:vec2u)->vec4f{
+    let peel=displayPeel(xy);if peel==CACHE_NONE{return vec4f(0);}
+    let surface=primaryRasterSurface(xy,peel);if surface.object==MISS_OBJECT{return vec4f(0);}
+    let wo=normalize(viewMatrix[3].xyz-surface.position);
+    let front=u32(dot(surface.normal,wo)>0.);
+    let limit=min(32u,max(viewport.x,viewport.y));
+    for(var step=1u;step<=limit;step*=2u){
+      var total=0.;var color=vec3f(0.);
+      for(var i=0;i<9;i++){
+        if i==4{continue;}
+        let offset=vec2i(i%3-1,i/3-1)*i32(step);
+        let p=vec2u(vec2i(xy)+offset);if any(p>=viewport){continue;}
+        let point=atomicLoad(&rescueInput.inverse[p.x+p.y*viewport.x]);
+        if point>=pointPool.capacity{continue;}
+        let s=auxSparseDecode(pointPoolReadRecord(point,${words}u));
+        if s.objectIdx!=surface.object||s.frontFace!=front||s.directionUpdates==0u||!patchSupports(s,wo){continue;}
+        if s.faceIdx!=surface.face{
+          // Allow a triangulation seam on the same planar material.
+          if faces[s.faceIdx].materialIdx!=faces[surface.face].materialIdx{continue;}
+          let normal=worldNormalForGeometry(Geometry(s.position,1.,s.faceIdx,s.objectIdx));
+          if dot(normal,surface.normal)<.99999||abs(dot(s.position-surface.position,surface.normal))>1e-5*max(1.,length(surface.position)){continue;}
+        }
+        let uv=patchUV(surface.position,s.faceIdx,s.objectIdx);
+        let d=uv-vec2f(s.patchMean[0],s.patchMean[1]);
+        // Whiten the displacement using the regularized 2D marginal.
+        // A singleton has a one-pixel footprint, widened only in sparse areas.
+        let radius2=dot(vec2f(offset),vec2f(offset));
+        let delta=uv-patchUV(s.position,s.faceIdx,s.objectIdx);
+        let pixelVar=max(1e-16,dot(delta,delta)/radius2);
+        let h=pixelVar*f32(step*step);
+        let xx=h+s.patchCov[0];let regression=s.patchCov[1]/xx;
+        let yy=h+max(0.,s.patchCov[10]-regression*s.patchCov[1]);
+        let dy=d.y-regression*d.x;
+        let distance2=d.x*d.x/xx+dy*dy/yy;
+        let weight=exp(-.5*distance2)*s.patchEvidence*h/sqrt(xx*yy);
+        if !(weight>0.){continue;}
+        var value=patchRadiance(s,surface.position,wo);
+        ${residuals ? 'value=residualPatch(point,s,value);' : ''}
+        if !all(abs(value)<vec3f(1e30)){continue;}
+        color+=weight*value;total+=weight;
+      }
+      if total>0.{return vec4f(color/total,1.);}
+    }
+    return vec4f(0);
+  }`
+      : ''
+  }
   @compute @workgroup_size(64) fn rayComposeFresh(@builtin(global_invocation_id) id:vec3u){
     let pixel=rescueInvocation(id);if pixel>=viewport.x*viewport.y{return;}
     let xy=vec2u(pixel%viewport.x,pixel/viewport.x);
     let count=atomicLoad(&rayPriorities.output[pixel*10u+3u]);
-    if atomicLoad(&rescueInput.inverse[pixel])!=CACHE_NONE||count==0u{return;}
+    if atomicLoad(&rescueInput.inverse[pixel])!=CACHE_NONE{return;}
+    if count==0u{
+      ${
+        singleDisplay
+          ? `let estimate=rayPatchEstimate(xy);
+      if estimate.w>0.{textureStore(imageTexture,xy,0,estimate);}`
+          : ''
+      }
+      return;
+    }
     let color=vec3f(bitcast<f32>(atomicLoad(&rayPriorities.output[pixel*10u])),bitcast<f32>(atomicLoad(&rayPriorities.output[pixel*10u+1u])),bitcast<f32>(atomicLoad(&rayPriorities.output[pixel*10u+2u])));
     textureStore(imageTexture,xy,0,vec4f(color,f32(count)));
     // A real fresh observation can be displayed without a retained source.

@@ -79,7 +79,7 @@ ${gainWGSL}
    let mass=max(gain.x,max(gain.y,gain.z));
    let previous=max(s.patchGain.x,max(s.patchGain.y,s.patchGain.z));
    let factor=mass/max(previous,1e-12);
-   let n=f32(s.directionUpdates);
+   let n=s.patchEvidence;
    s.patchWeight=select(mass*n,s.patchWeight*factor,previous>1e-12);
    s.patchWeight2=select(mass*mass*n,s.patchWeight2*factor*factor,previous>1e-12);
    s.patchGain=gain;

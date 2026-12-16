@@ -625,8 +625,12 @@ export const usesRadianceDerivativeFit = usesRadianceJacobian;
 
 export const rayLightingDepth = (s: RendererSettings) =>
   Math.max(usesAdaptiveCache(s) && !usesSharedGI(s) ? 2 : 1, s.gi.bouncesDepth);
+// Ordinary history may rotate records. Gaussian cells instead keep their
+// anchors and refine them. Prefer established anchors on migration ties.
+export const historyPolicy = (s: RendererSettings) =>
+  usesAdaptiveCache(s) ? SampleRetention.KeepFirst : s.gBuffer.policy;
 export function cacheRecordWords(s: RendererSettings) {
-  const priority = s.gBuffer.policy === SampleRetention.UniformReservoir;
+  const priority = historyPolicy(s) === SampleRetention.UniformReservoir;
   return usesAdaptiveCache(s)
     ? patchStride(usesSharedGI(s), priority)
     : 9 + Number(priority);
