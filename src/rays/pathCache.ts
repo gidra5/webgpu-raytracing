@@ -17,6 +17,22 @@ import {
 export const PATH_BYTES = 208;
 const SCRATCH_BYTES = 304;
 
+// Variable allocations only. Uniforms and allocator headers are already
+// included in the renderer's tracked usage once the cache exists.
+export function pathStorageBytes(capacity: number, clusterLimit: number) {
+  if (!capacity) return 0;
+  const roots = Math.min(clusterLimit, Math.floor(capacity / 2));
+  return (
+    inverseLayout(capacity).size +
+    capacity *
+      (PATH_BYTES +
+        SCRATCH_BYTES +
+        CHAIN_BYTES +
+        (roots ? 2 * CLUSTER_BYTES : 0)) +
+    roots * RESIDENT_CLUSTER_BYTES
+  );
+}
+
 // Both trees and proposals are GPU resident. Each pass sees the entire
 // preceding level, including writes from other workgroups.
 export function createPathJobs(
@@ -25,7 +41,8 @@ export function createPathJobs(
   shader: (x: PipelineBuilder) => string,
   words: number,
   clustering = true,
-  clusterCapacity = 1024
+  clusterCapacity = 1024,
+  residuals = false
 ) {
   if (!Number.isInteger(capacity) || capacity < 1 || capacity > 65536)
     throw Error('Invalid path cache capacity');
@@ -88,7 +105,7 @@ export function createPathJobs(
     ${x.bindVarBuffer('storage', 'chains:array<PathChain>', chains)}
     ${clusters ? x.bindVarBuffer('storage', 'clusters:array<PathCluster>', clusters) : ''}
     ${residentClusters ? x.bindVarBuffer('storage', 'residentClusters:array<ResidentCluster>', residentClusters) : ''}
-    ${pathShader(words, !!clusters)}
+    ${pathShader(words, !!clusters, residuals)}
   `;
   const inverseSource = (x: PipelineBuilder) =>
     source(x) +
@@ -154,6 +171,7 @@ export function createPathJobs(
       return !!clusters;
     },
     setClusterCapacity,
+    residuals,
     capacity,
     words,
     async prepare(

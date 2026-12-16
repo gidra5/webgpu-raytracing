@@ -1,7 +1,10 @@
 // A cached binary link certifies one seam. Its lighting solve can unpack
 // several adjacent children without making additional visibility queries.
 export const CHAIN_BYTES = 16 + 8 * 32;
-export const chainShader = (clustering: boolean) => /*wgsl*/ `
+export const chainShader = (
+  clustering: boolean,
+  residuals = false
+) => /*wgsl*/ `
 const CHAIN_POINT=0x80000000u;
 struct ChainItem {
  gain:vec3f,child:u32,
@@ -74,7 +77,17 @@ fn chainTerm(child:u32)->ChainItem{
  `
      : ''
  }
- let s=pathRead(p);return ChainItem(s.patchGain,child,s.directionDirect,0u);
+ let s=pathRead(p);
+ ${
+   residuals
+     ? `
+ if !beforeEdit()&&!afterEdit()&&!motionStep(){
+   let center=s.directionDirect+s.directionTransport;
+   return ChainItem(s.patchGain,child,s.directionDirect+residualPoint(p,center)-center,0u);
+ }`
+     : ''
+ }
+ return ChainItem(s.patchGain,child,s.directionDirect,0u);
 }
 fn chainStamp(child:u32)->u32{
  if (child&CHAIN_POINT)==0u{return pathScratch.slots[child].proposal.rightStamp;}
@@ -172,7 +185,27 @@ fn chainStamp(child:u32)->u32{
    chains[i].terms[end].gain=estimate.gain;
    chains[i].terms[end].direct=estimate.light-estimate.gain*incident;
  }else if afterEdit(){pathNodes[i].trend=array<f32,16>();}
- pathNodes[i].solvedGain=solved.gain;pathNodes[i].solvedRadiance=radiance;
+ ${
+   residuals
+     ? `
+ if !beforeEdit()&&!afterEdit()&&!motionStep(){
+   let index=pointPool.capacity+i;
+   let key=max(1u,pathHash(n.generation^pathHash(n.rightStamp)^n.status));
+   let probe=graphResidual[n.last];
+   var stats=graphResidual[index];
+   if stats.stamp!=key{stats=Residual();stats.stamp=key;}
+   if probe.probability>0.&&probe.stamp==residualKey(n.last){
+     stats=residualUpdate(stats,key,radiance,probe.latest-radiance,1u);
+     stats.latest=probe.latest;stats.probability=probe.probability;
+   }
+   graphResidual[index]=stats;
+   let corrected=residualCalibrate(stats,radiance);
+   chains[i].terms[end].direct+=corrected-radiance;
+   if stats.count>0u{stamp=pathHash(stamp^stats.count)|1u;}
+ }`
+     : ''
+ }
+ pathNodes[i].solvedGain=solved.gain;pathNodes[i].solvedRadiance=${residuals ? 'chains[i].terms[end].direct+chains[i].terms[end].gain*incident' : 'radiance'};
  pathNodes[i].solved=1u;
  pathScratch.slots[i].proposal.rightStamp=stamp;
 }

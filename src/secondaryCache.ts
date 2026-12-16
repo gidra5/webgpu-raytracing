@@ -1014,6 +1014,16 @@ export function createSecondaryCache(
       );
     },
     snapshot,
+    presentedPointBinding(x: PipelineBuilder) {
+      const r = resources();
+      return r?.fusedPresentation
+        ? x.bindVarBuffer(
+            'read-only-storage',
+            'presentedCacheWords:array<u32>',
+            r.input
+          )
+        : '';
+    },
     presentedPointOffset() {
       const r = resources();
       return r?.fusedPresentation ? r.inverseWord : undefined;
@@ -1061,7 +1071,7 @@ export function createSecondaryCache(
         }
       `;
     },
-    shader(x: PipelineBuilder, presentationOnly = false) {
+    shader(x: PipelineBuilder, presentationOnly = false, residuals = false) {
       const r = resources();
       if (!r) return '';
       const gi = giResources();
@@ -1105,7 +1115,7 @@ export function createSecondaryCache(
 
         ${x.bindVarBuffer('uniform', 'rescueConfig:RescueConfig', r.parameters)}
         ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
-        ${secondaryShader(state.store, r, Math.min(256, device.limits.maxComputeWorkgroupsPerDimension), presentationOnly, 'frame.presentationStopProbability')}
+        ${secondaryShader(state.store, r, Math.min(256, device.limits.maxComputeWorkgroupsPerDimension), presentationOnly, 'frame.presentationStopProbability', residuals)}
         ${gi ? `  ${cacheGIShader(state.store, gi, plainMetadata)}` : ''}
         ${raySchedulerActive(state.store) ? radianceGradientShader(r.recordWords, true, !!r.nativeLayout) : ''}
         ${raySchedulerActive(state.store) && state.store.reconstructionOptions.cacheFill ? cacheReconstructionShader(r.recordWords, !!r.nativeLayout, !(usesSharedGI(state.store) && sparseRecordFields(r.recordWords).derivatives)) : ''}

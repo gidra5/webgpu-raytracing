@@ -17,7 +17,11 @@ fn pathStamp(s:HistorySample)->u32{
  return max(1u,k);
 }
 `;
-export const pathShader = (words: number, clustering: boolean) =>
+export const pathShader = (
+  words: number,
+  clustering: boolean,
+  residuals = false
+) =>
   /*wgsl*/ `
 ${temporalWGSL}
 ${pathIdentity}
@@ -240,10 +244,10 @@ fn pathCompatible(a:HistorySample,b:HistorySample,d:vec3f)->bool{
  }
 }
 ` +
-  chainShader(clustering) +
+  chainShader(clustering, residuals) +
   pathRetention +
   pathPropagation(clustering) +
-  (clustering ? clusterShader + clusterLighting : '');
+  (clustering ? clusterShader(residuals) + clusterLighting(residuals) : '');
 
 const pathRetention = /*wgsl*/ `
 // A total order, including on empty slots, gives each invocation a unique

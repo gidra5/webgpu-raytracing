@@ -43,7 +43,8 @@ export function rayCacheWGSL(
   native: boolean,
   emitterCount = 0,
   _classifiedPresentation = false,
-  singleDisplay = false
+  singleDisplay = false,
+  residuals = false
 ) {
   const gi = usesSharedGI(s);
   const physical = true;
@@ -188,6 +189,7 @@ export function rayCacheWGSL(
       let s=giLoad(lookup.slot);
       if s.directionUpdates>0u&&patchSupports(s,-ray.dir){
         var value=patchRadiance(s,ray.pos+ray.dir*hit.barycentric.x,-ray.dir);
+        ${residuals ? 'value=residualPatch(giPhysical(lookup.slot),s,value);' : ''}
         ${emitterCount > 0 ? 'if rayJob.data.throughput.w>=0.{value-=directionalSurface(s).emission;}' : ''}
         if all(abs(value)<vec3f(f32max)){return RayCachedRadiance(true,value);}
       }

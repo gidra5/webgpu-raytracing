@@ -19,7 +19,7 @@ export const clusterStages = [
   'clusterSolve',
   'clusterApply',
 ];
-export const clusterShader = /*wgsl*/ `
+export const clusterShader = (residuals = false) => /*wgsl*/ `
 // A reference is either a tagged sample or a branch stored in the retired
 // representative's slot. Each merge retires exactly one representative.
 const SAMPLE_REF=0x80000000u;
@@ -121,6 +121,12 @@ fn clusterPoint(i:u32)->u32{return atomicLoad(&clusters[i].point)-1u;}
 @compute @workgroup_size(64) fn clusterRemember(@builtin(global_invocation_id) id:vec3u){
  let i=id.x;if i>=arrayLength(&residentClusters){return;}
  let old=residentClusters[i];if old.stamp==0u{return;}
+ ${
+   residuals
+     ? `let base=pointPool.capacity+pathStage.params.w;
+ graphResidual[base+arrayLength(&residentClusters)+i]=graphResidual[base+i];`
+     : ''
+ }
  let v=clusterLookup(old.anchor,false);
  // Retained clusters are disjoint, so every anchor has a single writer.
  if v!=CLUSTER_NONE{clusters[v].previous=i+1u;}
@@ -203,7 +209,7 @@ fn clusterCombine(a:u32,b:u32,limit:u32){
 // For an all-to-all block let S=sum(L_i), U_i=sum(boundary inputs).
 // L_i=D_i+w_i*(S-L_i+U_i) => L_i=A_i+B_i*S. Thus a cluster needs only
 // sum(A), sum(B) and a scalar inverse per channel, even for repeated bounces.
-export const clusterLighting = /*wgsl*/ `
+export const clusterLighting = (residuals = false) => /*wgsl*/ `
 fn clusterTrace(s:HistorySample)->u32{
  return pathHash(pathStamp(s)^pathHash(s.directionObservations));
 }
@@ -221,6 +227,7 @@ fn clusterTrace(s:HistorySample)->u32{
    if originSlot==CLUSTER_NONE||clusters[originSlot].root!=root{
      let src=clusterSeam(e).x;let donor=pathRead(src);
      var value=donor.directionDirect+donor.directionTransport;
+     ${residuals ? 'if !beforeEdit()&&!afterEdit()&&!motionStep(){value=residualPoint(src,value);}' : ''}
      if beforeEdit()||afterEdit(){
        if beforeEdit(){pathScratch.slots[e].proposal.seam=donor.contribution;}
        value=donor.directionDirect+donor.patchGain*pathScratch.slots[e].proposal.seam;
@@ -312,6 +319,7 @@ fn clusterTrace(s:HistorySample)->u32{
    }
  }
  clusters[i].previous=previous;
+ ${residuals ? 'clusters[i].branch.level=select(0u,handle,previous!=0u);' : ''}
  // The current representative is never a retired branch. Use its free
  // fields to carry the candidate metadata through ranking.
  clusters[i].branch.first=clusterPoint(anchor);clusters[i].branch.last=age;
@@ -353,6 +361,36 @@ fn clusterBefore(a:u32,b:u32)->bool{
  residentClusters[rank]=ResidentCluster(clusters[v].total,clusters[v].stamp,
    clusters[v].response,clusters[v].quality,clusters[v].branch.first,
    clusters[v].branchToken,clusters[v].size,clusters[v].branch.last,clusters[v].trend);
+ ${
+   residuals
+     ? `
+ if !motionStep()&&!beforeEdit()&&!afterEdit(){
+   // Each member contributes its own signed, probability-corrected error
+   // relative to the solved exit. No independence assumption between members.
+   let index=pointPool.capacity+pathStage.params.w+rank;
+   let key=max(1u,pathHash(clusters[v].branchToken^pathHash(clusters[v].size)));
+   let total=clusters[v].total;
+   var member=v;var delta=vec3f(0);var hits=0u;
+   for(var j=0u;j<clusters[v].size;j++){
+     let p=clusterPoint(member);let probe=graphResidual[p];
+     if probe.probability>0.&&probe.stamp==residualKey(p){
+       let predicted=clusters[member].source+clusters[member].coupling*total;
+       delta+=(probe.latest-predicted)/probe.probability;hits++;
+     }
+     member=clusters[member].next;
+   }
+   var prior:Residual;
+   let handle=clusters[v].branch.level;
+   if handle>0u{prior=graphResidual[pointPool.capacity+pathStage.params.w+limit+handle-1u];}
+   var stats=residualUpdate(prior,key,total,delta,hits);
+   stats.latest=delta;
+   graphResidual[index]=stats;
+   residentClusters[rank].total=max(vec3f(0),residualCalibrate(stats,total));
+   clusters[v].stamp=pathHash(clusters[v].stamp^stats.count)|1u;
+   residentClusters[rank].stamp=clusters[v].stamp;
+ }`
+     : ''
+ }
  clusters[v].branchToken=rank;
 }
 fn clusterActive(i:u32)->bool{
@@ -360,6 +398,19 @@ fn clusterActive(i:u32)->bool{
 }
 fn clusterExit(i:u32)->vec3f{
  let slot=clusters[clusters[i].root].branchToken;
+ ${
+   residuals
+     ? `if !beforeEdit()&&!afterEdit()&&!motionStep(){
+   let root=clusters[i].root;
+   let original=clusters[root].total;
+   // Preserve each member's share when possible. Split a previously dark
+   // channel equally so the exits remain nonnegative and sum to the total.
+   let member=clusters[i].source+clusters[i].coupling*original;
+   let share=select(vec3f(1./f32(clusters[root].size)),member/max(original,vec3f(1e-20)),original>vec3f(1e-20));
+   return share*residentClusters[slot].total;
+ }`
+     : ''
+ }
  return clusters[i].source+clusters[i].coupling*residentClusters[slot].total;
 }
 @compute @workgroup_size(64) fn clusterApply(@builtin(global_invocation_id) id:vec3u){

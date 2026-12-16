@@ -20,17 +20,17 @@ import {
   ShadingModel,
 } from '../src/store';
 
-it('preserves the former default optical population within 0.1 percent while reducing residency', () => {
+it('fits the current Gaussian patch layout and preserves the historical optical capacity comparison', () => {
   const settings = normalizeSettings(defaultSettings, {
     shadingModel: ShadingModel.MetallicRoughness,
     gi: { enabled: false, bouncesDepth: 8 },
     gBuffer: { policy: SampleRetention.ReplaceOldest },
-    reprojection: { pathReprojection: true },
     reconstructionOptions: { cacheFill: false, uvGradientFill: false },
   });
   const fresh = 65536 * 8,
     MiB = 1048576,
     previous = pointPoolGrowth(169, 0, 2 ** 24, fresh, 3072 * MiB),
+    optical = pointPoolGrowth(127, 0, 2 ** 24, fresh, 2328 * MiB),
     current = pointPoolGrowth(
       cacheRecordWords(settings),
       0,
@@ -38,12 +38,14 @@ it('preserves the former default optical population within 0.1 percent while red
       fresh,
       settings.reprojection.pointPoolMiB * MiB
     );
-  expect(cacheRecordWords(settings)).toBe(127);
+  expect(cacheRecordWords(settings)).toBe(114);
   expect(settings.reprojection.pointPoolMiB).toBe(2328);
   expect(previous.capacity).toBe(4648888);
-  expect(current.capacity).toBe(4650554);
-  expect(current.capacity).toBeGreaterThanOrEqual(previous.capacity);
-  expect(current.capacity / previous.capacity).toBeLessThan(1.001);
+  expect(optical.capacity).toBe(4650554);
+  expect(optical.capacity).toBeGreaterThanOrEqual(previous.capacity);
+  expect(optical.capacity / previous.capacity).toBeLessThan(1.001);
+  expect(current.capacity).toBe(5162903);
+  expect(current.capacity).toBeGreaterThan(optical.capacity);
   expect(current.bytes).toBeLessThan(previous.bytes - 743 * MiB);
 });
 
@@ -162,6 +164,9 @@ it('uses the capacity below a binding limit even when the next power of two will
     return createPointPool({ ...gpu, device }, () => 13);
   })()!;
   try {
+    await pool.ensure(5000, 17, 4600);
+    expect(pool.capacity).toBe(4600);
+    expect(pool.atLimit).toBe(true);
     await pool.ensure(5000, 17);
     expect(pool.capacity).toBeGreaterThanOrEqual(5000);
     expect(pool.capacity).toBeLessThan(8192);

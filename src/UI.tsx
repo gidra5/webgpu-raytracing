@@ -35,6 +35,7 @@ import {
   raySchedulerActive,
   raySchedulerInactiveReason,
 } from './rays/settings';
+import { stages, type Stage } from './rays/budget';
 import { secondaryCacheActive } from './secondaryCache';
 import { sampleHistoryLayout } from './shaders/sampleHistory';
 export type UIActions = {
@@ -55,6 +56,18 @@ export type UIActions = {
   resetSettings: () => void;
   defaults: () => RendererSettings;
   cameras: () => SceneCamera[];
+};
+const stageLabels: Record<Stage, string> = {
+  updates: 'Scene updates and setup',
+  geometry: 'Geometry construction',
+  migration: 'Reprojection and migration',
+  jobs: 'Ray jobs and admission',
+  patches: 'Patch probes',
+  propagation: 'Connections and propagation',
+  presentation: 'Retention and presentation',
+  reconstruction: 'Reconstruction',
+  image: 'Image probes',
+  effects: 'Effects, display and feedback',
 };
 const tabs = ['Scene', 'Camera', 'Render', 'Memory', 'Debug'];
 export default function UI(props: { actions: UIActions }) {
@@ -1053,6 +1066,119 @@ export default function UI(props: { actions: UIActions }) {
               ]
             )}
             {group(
+              'Performance budget',
+              <>
+                {check(
+                  'Balance work automatically',
+                  'performanceBudget.enabled'
+                )}
+                {number('Target FPS', 'performanceBudget.targetFPS', 1, 240, 1)}
+                <p class="hint">
+                  Uses the ray budget and residual rates as maximums. Zero
+                  disables that work. Set the memory target under Memory.
+                </p>
+                <Show when={!usesAdaptiveCache(store)}>
+                  <p class="hint">Requires the adaptive camera cache.</p>
+                </Show>
+                <Show
+                  when={
+                    store.performanceBudget.enabled &&
+                    usesAdaptiveCache(store) &&
+                    runtime.rays.budget
+                  }
+                >
+                  {(report) => (
+                    <>
+                      <dl>
+                        <dt>{report().gpu ? 'GPU frame' : 'Frame latency'}</dt>
+                        <dd>
+                          {report().ms.toFixed(2)} /{' '}
+                          {(1000 / store.performanceBudget.targetFPS).toFixed(
+                            2
+                          )}{' '}
+                          ms
+                        </dd>
+                        <Show
+                          when={report().gpu}
+                          fallback={
+                            <p class="hint">
+                              GPU timestamps unavailable. Using submission
+                              latency.
+                            </p>
+                          }
+                        >
+                          <For each={stages}>
+                            {(s) => (
+                              <>
+                                <dt>{stageLabels[s]}</dt>
+                                <dd>{report().times[s].toFixed(2)} ms</dd>
+                              </>
+                            )}
+                          </For>
+                        </Show>
+                        <dt>Trace / connection jobs</dt>
+                        <dd>
+                          {(
+                            report().work.jobs - report().work.connections
+                          ).toLocaleString()}{' '}
+                          / {report().work.connections.toLocaleString()}
+                        </dd>
+                        <dt>Patch / image ceilings</dt>
+                        <dd>
+                          {(100 * report().work.patches).toFixed(3)}% /{' '}
+                          {(100 * report().work.image).toFixed(3)}%
+                        </dd>
+                        <dt>Live / allocated points</dt>
+                        <dd>
+                          {report().points.toLocaleString()} /{' '}
+                          {report().capacity.toLocaleString()}
+                        </dd>
+                        <dt>Connection slots</dt>
+                        <dd>{report().paths.toLocaleString()}</dd>
+                        <dt>Tracked / target MiB</dt>
+                        <dd>
+                          {(report().bytes / 1048576).toFixed(0)} /{' '}
+                          {store.performanceBudget.memoryMiB}
+                        </dd>
+                        <Show when={report().graph.observations}>
+                          <dt>Patch error / noise</dt>
+                          <dd>
+                            {report().graph.bias.toFixed(2)} /{' '}
+                            {report().graph.noise.toFixed(2)}
+                          </dd>
+                        </Show>
+                        <Show when={report().image.observations}>
+                          <dt>Image error / noise</dt>
+                          <dd>
+                            {report().image.bias.toFixed(2)} /{' '}
+                            {report().image.noise.toFixed(2)}
+                          </dd>
+                        </Show>
+                        <Show when={report().resets}>
+                          <dt>Pressure resets</dt>
+                          <dd>{report().resets}</dd>
+                        </Show>
+                      </dl>
+                      <Show when={report().growthPaused}>
+                        <p class="hint">
+                          Point growth paused while migration and presentation
+                          are expensive.
+                        </p>
+                      </Show>
+                      <Show when={report().limited}>
+                        <p class="hint">
+                          Fixed work or memory exceeds the available budget.
+                          Reduce resolution or layer count.
+                        </p>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </>,
+              false,
+              ['performanceBudget.enabled', 'performanceBudget.targetFPS']
+            )}
+            {group(
               'Path connections',
               <>
                 <Show when={!raySchedulerActive(store)}>
@@ -1132,6 +1258,56 @@ export default function UI(props: { actions: UIActions }) {
                 'pathCache.maxClusterSize',
                 'pathCache.capacity',
                 'pathCache.retention',
+              ]
+            )}
+            {group(
+              'Residual sampling',
+              <>
+                <p class="hint">
+                  Independent reference paths add work beyond the main ray
+                  budget. Set a rate to zero to disable that correction.
+                </p>
+                <Show
+                  when={usesAdaptiveCache(store)}
+                  fallback={
+                    <p class="hint">Requires the adaptive camera cache.</p>
+                  }
+                >
+                  {number(
+                    'Patch probes (%)',
+                    'residuals.graphPercent',
+                    0,
+                    100,
+                    1
+                  )}
+                  {number(
+                    'Image probes (%)',
+                    'residuals.imagePercent',
+                    0,
+                    100,
+                    1
+                  )}
+                  {number('Reference bounces', 'residuals.bounces', 1, 32, 1)}
+                  {number(
+                    'Direction guiding (%)',
+                    'residuals.guidePercent',
+                    0,
+                    80,
+                    1
+                  )}
+                  <p class="hint">
+                    Sampling favors uncertain patches and pixels. Path and
+                    cluster corrections share patch probes. Direction guiding
+                    mixes cached directions into continuous scattering.
+                  </p>
+                </Show>
+              </>,
+              false,
+              [
+                'residuals.graphPercent',
+                'residuals.imagePercent',
+                'residuals.bounces',
+                'residuals.guidePercent',
               ]
             )}
             {group(
@@ -1679,6 +1855,18 @@ export default function UI(props: { actions: UIActions }) {
               'Memory limits',
               <>
                 {number(
+                  'Tracked memory target (MiB)',
+                  'performanceBudget.memoryMiB',
+                  64,
+                  65536,
+                  64
+                )}
+                <p class="hint">
+                  Automatic budgeting limits cache growth against total tracked
+                  allocations. Lowering this target below current usage can
+                  restart the cache. Scene and image allocations set a minimum.
+                </p>
+                {number(
                   'Stable point pool limit (MiB)',
                   'reprojection.pointPoolMiB',
                   64,
@@ -1692,7 +1880,7 @@ export default function UI(props: { actions: UIActions }) {
                 </p>
               </>,
               true,
-              ['reprojection.pointPoolMiB'],
+              ['reprojection.pointPoolMiB', 'performanceBudget.memoryMiB'],
               false
             )}
             <MemoryReport report={runtime.memory} />

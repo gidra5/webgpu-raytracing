@@ -10,12 +10,15 @@ export default (
   store: RendererSettings,
   emitterCount: number,
   environment = false,
-  runtime = false
+  runtime = false,
+  residualDepth = 0
 ) => {
   const pbr = store.shadingModel === ShadingModel.MetallicRoughness;
-  const bounceCount = runtime
-    ? 'u32(lightingParameters.shading.z)'
-    : `${store.gi.bouncesDepth}u`;
+  const bounceCount = residualDepth
+    ? `${residualDepth}u`
+    : runtime
+      ? 'u32(lightingParameters.shading.z)'
+      : `${store.gi.bouncesDepth}u`;
   const vertexCount = bounceCount;
   const add = (value: string) => `color+=throughput*${value};`;
   return /* wgsl */ `
@@ -28,7 +31,7 @@ export default (
     for(var bounce=0u;bounce<${vertexCount};bounce++) {
       sampleContext.vertex=bounce;
       var hit:BVHIntersectionResult;
-      if bounce==0u{hit=primaryScene(ray,primaryCameraInterval(ray));}else{hit=scene(ray,Interval(min_dist,f32max));}
+      if bounce==0u{${residualDepth ? 'if residualAnchor.hit{hit=residualAnchor;}else{hit=rayIntersectBVH(ray,primaryCameraInterval(ray));}' : 'hit=primaryScene(ray,primaryCameraInterval(ray));'}}else{hit=scene(ray,Interval(min_dist,f32max));}
       if bounce==0u{
         for(var peel=0u;peel<layer;peel++){if !hit.hit{break;}hit=primaryScene(ray,Interval(hit.barycentric.x+0.00001,primaryCameraInterval(ray).max));}
       }
@@ -47,7 +50,8 @@ export default (
       }
       let face=faces[hit.faceIdx];
       var surface:Surface;var geometric:vec3f;
-      surfaceLod=textureLOD(hit,ray);surface=surfaceAt(hit,ray);
+      surfaceLod=textureLOD(hit,ray);${residualDepth ? 'if bounce==0u&&residualAnchor.hit{surfaceLod=0.;}' : ''}surface=surfaceAt(hit,ray);
+      ${residualDepth ? 'if bounce==0u{residualSetGuide(hit,surface);}' : ''}
       let inverse=models[hit.objectIdx].inverseWorld;
       geometric=normalize(transpose(mat3x3f(inverse[0].xyz,inverse[1].xyz,inverse[2].xyz))*face.plane.xyz);
       let material=materials[face.materialIdx];
@@ -71,7 +75,7 @@ export default (
         let direction=uv_to_direction(environmentSample.xy);let cosine=max(0.0,dot(normal,direction));
         if cosine>0.0&&environmentSample.z>0.0&&!sceneAnyHit(Ray(point,direction),f32max) {
           let lightPDF=environmentSample.z;
-          let weight=select(1.0,lightPDF/max(1e-10,lightPDF+bsdfPDF(surface,-ray.dir,direction)),bounce+1u<${bounceCount});
+          let weight=select(1.0,lightPDF/max(1e-10,lightPDF+${residualDepth ? 'residualPDF(surface,-ray.dir,direction,bounce)' : 'bsdfPDF(surface,-ray.dir,direction)'}),bounce+1u<${bounceCount});
           ${add('brdf(surface,-ray.dir,direction)*sampleSkyboxTexture(environmentSample.xy)*cosine/lightPDF*weight')}
         }`
           : ''
@@ -83,7 +87,7 @@ export default (
         if visible{${add(`brdf(surface,-ray.dir,direction)*PI*max(0.0,dot(normal,direction))*${runtime ? 'lightingParameters.sun.w' : store.sunIntensity}`)}}
       }
       ${''}
-      ${'let next=sampleBSDF(surface,-ray.dir);'}
+      ${residualDepth ? 'let next=residualSample(surface,-ray.dir,bounce);' : 'let next=sampleBSDF(surface,-ray.dir);'}
       throughput*=next.weight;
       if !(next.pdf>0.0)||!all(abs(throughput)<vec3f(f32max))||max(throughput.x,max(throughput.y,throughput.z))<1e-8{break;}
       previousBSDFPDF=next.pdf;

@@ -112,7 +112,8 @@ export default (
   r: SecondaryCacheLayout,
   groups: number,
   presentationOnly = false,
-  presentationStopProbability?: string
+  presentationStopProbability?: string,
+  residuals = false
 ) => {
   const C = viewportSampleCapacity(s),
     L = s.gBuffer.layers,
@@ -1452,7 +1453,7 @@ export default (
       cacheComposeCell(pixel+output*viewport.x*viewport.y);
     }
   }
-  ${r.fusedPresentation ? pixelGatherShader(r.recordWords, cellSignatures, presentationStopProbability ?? '0.') : r.presentation ? cachePresentationShader(r.presentation.levels, groups, r.singleDisplay ? '1u' : import.meta.env.DEV ? `min(${L}u,cachePresentationOutputs)` : `${L}u`, presentationOnly, presentationStopProbability, 'sampling.sequence.x^(sampling.sequence.y*0x27780373u)', recordFields.directional ? 'directionalPresented(sample)' : 'sample.contribution', recordFields.physical ? 'cacheDirectionalAdd(sample);' : undefined, recordFields.physical, recordFields.physical ? { recordWords: r.recordWords, word: recordFields.direction + 7 } : undefined, recordFields.physical && r.primaryLayout.shared ? 'cachePresentationSample(source)' : undefined) : ''}
+  ${r.fusedPresentation ? pixelGatherShader(r.recordWords, cellSignatures, presentationStopProbability ?? '0.', residuals) : r.presentation ? cachePresentationShader(r.presentation.levels, groups, r.singleDisplay ? '1u' : import.meta.env.DEV ? `min(${L}u,cachePresentationOutputs)` : `${L}u`, presentationOnly, presentationStopProbability, 'sampling.sequence.x^(sampling.sequence.y*0x27780373u)', recordFields.directional ? 'directionalPresented(sample)' : 'sample.contribution', recordFields.physical ? 'cacheDirectionalAdd(sample);' : undefined, recordFields.physical, recordFields.physical ? { recordWords: r.recordWords, word: recordFields.direction + 7 } : undefined, recordFields.physical && r.primaryLayout.shared ? 'cachePresentationSample(source)' : undefined) : ''}
   ${diagnostics(s, r)}
 `;
 };

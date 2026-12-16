@@ -7,7 +7,8 @@ import { cachePresentationSamplingWGSL } from './cachePresentation';
 export function pixelGatherShader(
   words: number,
   signatures: boolean,
-  probability: string
+  probability: string,
+  residuals = false
 ) {
   const fields = sparseRecordFields(words);
   const physical = fields.physical;
@@ -87,7 +88,13 @@ export function pixelGatherShader(
     }
     ${
       physical
-        ? `let before=cacheWeight;cacheDirectionalAdd(sample);if cacheWeight==before{return;}`
+        ? `${
+            residuals
+              ? `let weight=f32(max(1u,sample.directionUpdates));
+        cacheSum+=residualPatch(point,sample,directionalPresented(sample))*weight;
+        cacheObservationWeight+=weight;cacheWeight+=1.;`
+              : 'let before=cacheWeight;cacheDirectionalAdd(sample);if cacheWeight==before{return;}'
+          }`
         : 'cacheSum+=directionalPresented(sample);cacheWeight+=1.;'
     }
     cacheRepresentative=min(cacheRepresentative,point);

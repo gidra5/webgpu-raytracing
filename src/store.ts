@@ -457,6 +457,17 @@ export const defaultSettings = {
   depthLayer: 0,
   resolutionScale: 1,
   pixelRenderProbability: 1,
+  performanceBudget: {
+    enabled: false,
+    targetFPS: 30,
+    memoryMiB: 6144,
+  },
+  residuals: {
+    graphPercent: 0,
+    imagePercent: 0,
+    bounces: 6,
+    guidePercent: 25,
+  },
   pathCache: {
     clustering: true,
     maxClusterSize: 4,
@@ -743,6 +754,12 @@ const ranges: Record<string, [number, number, boolean?]> = {
   sunIntensity: [0, 10000],
   resolutionScale: [0.1, 2],
   pixelRenderProbability: [0, 1],
+  'performanceBudget.targetFPS': [1, 240, true],
+  'performanceBudget.memoryMiB': [64, 65536, true],
+  'residuals.graphPercent': [0, 100, true],
+  'residuals.imagePercent': [0, 100, true],
+  'residuals.bounces': [1, 32, true],
+  'residuals.guidePercent': [0, 80, true],
   'pathCache.maxConnectionSize': [2, 8, true],
   'pathCache.clusterCapacity': [0, 65536, true],
   'pathCache.maxClusterSize': [2, 256, true],
@@ -809,6 +826,18 @@ export function normalizeSettings(
     }
   }
   validateMultiview(next.multiview);
+  if (
+    typeof next.performanceBudget?.enabled !== 'boolean' ||
+    !Number.isFinite(next.performanceBudget.targetFPS) ||
+    !Number.isFinite(next.performanceBudget.memoryMiB)
+  )
+    throw Error('Invalid performance budget');
+  for (const key of Object.keys(
+    defaultSettings.residuals
+  ) as (keyof RendererSettings['residuals'])[]) {
+    if (!Number.isFinite(next.residuals[key]))
+      throw Error('Invalid residual setting: ' + key);
+  }
   if (typeof next.startPaused !== 'boolean')
     throw new Error('Invalid setting: startPaused');
   if (
@@ -946,6 +975,8 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
   );
   const controls = ['camera.speed', 'camera.runSpeed', 'camera.sensitivity'];
   const preservesHistory = (path: string) =>
+    path.startsWith('performanceBudget.') ||
+    path.startsWith('residuals.') ||
     path.startsWith('pathCache.') ||
     path.startsWith('rayBudget.') ||
     controls.includes(path) ||
@@ -987,7 +1018,11 @@ export function createAppState() {
     );
     const [runtime, setRuntime] = createStore({
       sampling: { ...initialSamplingStatus },
-      rays: { active: false, allowance: 0 },
+      rays: {
+        active: false,
+        allowance: 0,
+        budget: null as import('./rays/budget').BudgetReport | null,
+      },
       multiview: emptyMultiviewMetrics(),
       visibility: emptyVisibilityDiagnostics(),
       position: vec3.fromValues(0, 0, 0),

@@ -187,6 +187,7 @@ export function createPointPool(
   paging: {
     pageBytes?: number;
     initialCapacity?: number;
+    generation?: () => number;
     maxBytes?: () => number;
     reservePageBinding?: () => boolean;
     splitOptical?: boolean;
@@ -194,10 +195,12 @@ export function createPointPool(
 ) {
   const configured = createMemo(() => ({
     words: options(),
+    generation: paging.generation?.() ?? 0,
     maxBytes: paging.maxBytes?.() ?? Infinity,
     reservePageBinding: paging.reservePageBinding?.() ?? true,
     splitOptical: testSplitOptical ?? paging.splitOptical ?? false,
   }));
+  let previousGeneration = -1;
   return createMemo((previous: ReturnType<typeof make> | undefined) => {
     const { words, maxBytes, reservePageBinding, splitOptical } = configured();
     const split = !!(
@@ -209,11 +212,13 @@ export function createPointPool(
     );
     if (
       previous?.words === words &&
+      previousGeneration === configured().generation &&
       previous?.maxBytes === maxBytes &&
       previous?.reservePageBinding === reservePageBinding &&
       previous?.splitOptical === split
     )
       return previous;
+    previousGeneration = configured().generation;
     previous?.dispose();
     return words === undefined
       ? undefined
@@ -280,6 +285,7 @@ export function createPointPool(
       pointPoolGrowth(words, 0, 0, undefined, pageLimit).maximum
     );
     const [revision, setRevision] = createSignal(0);
+    let growthLimit = Infinity;
     let metadataFreshReservation: number | undefined;
     const metadataOffset = (count: number) => 16 + count * (words + 2) * 4;
     const allocationSize = (count: number, freshSources?: number) =>
@@ -415,6 +421,7 @@ export function createPointPool(
       },
       get atLimit() {
         buffer();
+        if (capacity >= growthLimit) return true;
         const single = pointPoolGrowth(
           words,
           0,
@@ -455,7 +462,9 @@ export function createPointPool(
        * legacy point/mark/free-stack layout. Its reservation grows monotonically.
        * Resize only between frames: scratch metadata is rebuilt rather than
        * copied, while retained points, marks and free handles remain intact. */
-      async ensure(request: number, freshSources?: number) {
+      async ensure(request: number, freshSources?: number, limit = Infinity) {
+        growthLimit = Math.max(capacity, limit);
+        request = Math.min(request, growthLimit);
         const traceGrowth =
           import.meta.env.DEV &&
           typeof location !== 'undefined' &&
@@ -498,7 +507,7 @@ export function createPointPool(
               'Stable cache paging needs another storage-buffer binding; the previous cache is retained.'
             );
           if (!page && capacity < local.maximum) {
-            await result.ensure(local.maximum, freshReservation);
+            await result.ensure(local.maximum, freshReservation, growthLimit);
           }
           const first = buffer(),
             old = page;
@@ -508,7 +517,11 @@ export function createPointPool(
             capacity,
             request,
             freshReservation,
-            Math.min(maxBytes, first.size + pageLimit)
+            Math.min(
+              maxBytes,
+              first.size + pageLimit,
+              allocationSize(growthLimit, freshReservation)
+            )
           );
           if (
             next.capacity === capacity &&
@@ -682,7 +695,7 @@ export function createPointPool(
           capacity,
           request,
           freshReservation,
-          pageLimit
+          Math.min(pageLimit, allocationSize(growthLimit, freshReservation))
         );
         if (count === capacity && freshReservation === metadataFreshReservation)
           return;

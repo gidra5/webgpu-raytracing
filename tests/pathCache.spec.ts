@@ -7,6 +7,11 @@ import {
   CLUSTER_BYTES,
   RESIDENT_CLUSTER_BYTES,
 } from '../src/rays/pathClusters';
+import {
+  residualMomentsWGSL,
+  readResidual,
+  RESIDUAL_BYTES,
+} from '../src/rays/residuals';
 import { packObstacles } from '../src/rays/inverseBVH';
 import { createPathJobs, PATH_BYTES } from '../src/rays/pathCache';
 
@@ -640,6 +645,73 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
     expect(winner[4]).toBe(1);
     expect(winner[5]).toBe(2);
     expect(winner[15]).toBe(2);
+
+    // Two reciprocal pairs exchange ranks. The reference observations belong
+    // to their anchors, independently of which resident slot won this frame.
+    jobs.dispose();
+    const stats = gpu.createStorageBuffer(
+      RESIDUAL_BYTES * (4 + 17 + 4),
+      'Test graph residuals',
+      GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+    );
+    try {
+      const input = new Float32Array(16 * 4);
+      for (let j = 0; j < 4; j++) {
+        new Uint32Array(input.buffer)[j * 16 + 7] = j + 1;
+        input[j * 16 + 12] = j + 2;
+        input[j * 16 + 15] = 1;
+      }
+      device.queue.writeBuffer(stats, 0, input);
+      jobs = createPathJobs(
+        gpu,
+        17,
+        (x) =>
+          source(x) +
+          residualMomentsWGSL +
+          x.bindVarBuffer('storage', 'graphResidual:array<Residual>', stats) +
+          'fn residualKey(p:u32)->u32{return p+1u;} fn residualPoint(p:u32,b:vec3f)->vec3f{return b;}',
+        words,
+        true,
+        2,
+        true
+      );
+      await jobs.prepare('residuals');
+      const ordered = graph.slice();
+      for (let e = 0; e <= edges; e++)
+        if (![0, 3, 8, 11].includes(e)) ordered[e * stride + 7] = 0;
+      device.queue.writeBuffer(jobs.records, 0, ordered);
+      raw[0] = 4;
+      raw[2] = 1;
+      weighted.set(patches);
+      weight(2, 0.5);
+      weight(0, 0.25);
+      device.queue.writeBuffer(pool, 0, weighted);
+      expect((await step()).retained.map((r) => r.anchor)).toEqual([2, 0]);
+      weight(0, 0.75);
+      device.queue.writeBuffer(pool, 0, weighted);
+      expect((await step()).retained.map((r) => r.anchor)).toEqual([0, 2]);
+      const cmd = device.createCommandEncoder();
+      cmd.copyBufferToBuffer(
+        stats,
+        21 * RESIDUAL_BYTES,
+        read,
+        0,
+        2 * RESIDUAL_BYTES
+      );
+      device.queue.submit([cmd.finish()]);
+      await read.mapAsync(GPUMapMode.READ);
+      const bytes = read.getMappedRange().slice(0);
+      read.unmap();
+      const first = readResidual(bytes, 0),
+        second = readResidual(bytes, 1);
+      expect(first.count).toBe(2);
+      expect(second.count).toBe(2);
+      expect(first.probes).toBe(4);
+      expect(first.corrected[0]).toBeCloseTo(5);
+      expect(second.corrected[0]).toBeCloseTo(9);
+    } finally {
+      stats.destroy();
+    }
 
     // Exercise internal traversal, including sparse subtrees, at the
     // renderer's default capacity. The tiny fixture has only one level.

@@ -111,6 +111,71 @@ For each quantity the forecast starts at the old value plus its previous mean ra
 
 The sample inspector exposes these moments in `gaussian.gradient`. The additional 92 bytes per patch include 64 bytes of gradient statistics, six floats shared between paired measurements and residuals, and one stable fingerprint. The cache memory cap still applies. Animation adds two passes over the point pool and a graph refresh when connections are enabled. Prediction does not establish visibility. Uncached light paths, changed topology and newly revealed surfaces still need fresh observations.
 
+## Performance budget
+
+Enable **Render → Performance budget → Balance work automatically** on the adaptive camera cache. The default target is 30 FPS. **Memory → Tracked memory target** defaults to 6144 MiB. The existing ray budget, path job share, connection capacity, point pool limit and probe rates remain upper bounds. Set nonzero patch and image rates under **Residual sampling** to give the controller both kinds of correction. Changing the target or the allocation between jobs does not change reference depth.
+
+The panel shows the most recently completed frame. GPU timestamps span scene updates, geometry construction, migration and reclamation, tracing and admission, patch probes, graph propagation, presentation, reconstruction, image probes and final effects. Timings include gaps between submissions. They exclude CPU preparation before submission, driver allocations, browser compositing and display synchronization. The renderer appends timestamps and statistics to the existing asynchronous feedback slot. It does not wait for stage timings. Without timestamp support the controller scales work together using wall time through completion of the feedback readback. This fallback includes queue delay and cannot attribute time to individual stages.
+
+### Work allocation
+
+The controller reserves 6% of the frame period for variation and estimates nonadjustable costs separately for moving and stationary frames. A moving average estimates the local time cost of each adjustable task at its configured ceiling. The controller divides the remaining time across trace jobs, patch probes, image probes and connection updates. For task fraction x, measured cost c and estimated error weight w, the local objective is to minimize the sum of w/x subject to the time limit on the sum of c times x. Each share of time is proportional to the square root of w times c until its ceiling is reached. Remaining time is redistributed. Decreases respond faster than increases.
+
+Propagation scans the retained graph, so lowering only the proposal count can leave most of its cost intact. The controller schedules ordinary connection updates on a fraction of frames and returns unused job slots to tracing. Required edits and motion updates still run. When batches of 4096 jobs or fewer still take over a fifth of the available period on a slow frame, the controller can group several small dispatches together. It runs tracing at least once every eight frames for a positive job budget and leaves probe sampling active in between. This controls average cost and individual frames can overrun. Patch and image probabilities are passed through a uniform. The inverse-probability image estimator uses the rate actually issued for that frame.
+
+A single workgroup samples up to 256 records per enabled residual population. **Error** estimates the magnitude of the signed mean after subtracting estimated variance of the mean. **Noise** measures residual scatter, with a first-order adjustment for sparse image sampling. Both use relative linear RGB magnitudes and a cap for dark outliers. These scheduling estimates can differ from measured reference-image error. Persistent errors increase the priority of graph updates. High image noise favors fresh camera estimates. Frequent movement discounts future reuse, and pressure shifts work away from growing the graph. Decisions only use earlier, completed observations.
+
+### Memory and limits
+
+The controller uses tracked renderer allocations. WebGPU does not provide a global free-VRAM reading here. It accounts for the additional point metadata and residual storage when granting growth and leaves up to 32 MiB of headroom. Point growth also pauses when smoothed migration and presentation exceed 60% of the working time target and resumes below 40%. Existing points remain eligible for normal retention and replacement.
+
+The connection capacity drops in coarse steps under pressure. Restoring full capacity requires 25% extra headroom for that table. A capacity change rebuilds paths and clusters. When live point storage must shrink, the controller drains pending feedback and restarts the cache to avoid dangling handles. The panel counts these resets. They are separated by at least 60 submitted frames. Fixed scene data, geometry buffers, enabled residual arrays and the minimum cache can exceed the target on their own. The panel flags excess memory or nonadjustable time. Resolution, enabled effects and layer count stay under manual control.
+
+Use `state.runtime.rays.budget` for the latest completed report, including the submitted work and per-stage milliseconds. Run `node node_modules/vitest/vitest.mjs --run --no-file-parallelism tests/budget.spec.ts tests/budgetRenderer.spec.ts tests/pointPool.spec.ts` on a WebGPU-capable machine.
+
+## Residual sampling
+
+In **Render → Residual sampling**, set either probe percentage above zero on the adaptive camera cache. Both default to zero. Each pass adds reference paths outside the main ray budget. The percentages cap the per-frame probability per eligible patch or pixel. At 100% every eligible entry is traced. Lower settings start at the requested rate, then give higher probability to large relative residuals, high variance, bright patches, image contrast and missing coverage. Each probability stays at least half the requested rate.
+
+**Reference bounces** controls the finite depth of the BVH tracer (default 6). **Direction guiding** controls its first scattering event (default 25%, maximum 80%). A matching patch supplies a cosine lobe around its fitted incident direction, which includes graph deliveries. The reference path samples a mixture with the material BSDF and uses the mixture density in both scattering and environment weighting. Transmission, perfect mirrors and unavailable guides use the native sampler. Guide selection never substitutes cached radiance for traced lighting.
+
+### Graph correction
+
+A patch probe evaluates outgoing RGB at its original surface position and viewing direction. The reference and graph estimate are paired before recording the signed difference. Connections reuse a fresh probe at the terminal patch to calibrate their solved outgoing light. Each retained cluster estimates its total error from its members' fresh probes, dividing each observed difference by that member's inclusion probability. A missing member probe contributes zero for that round. Related records can therefore share a trace and have correlated errors.
+
+The calibrated target is the mean of the paired baselines plus the mean of the differences. This keeps an old residual from being added to a newer, changed baseline. Graph updates blend this target with the current estimate using four prior observations for stability. Presentation and GI queries apply the correction at the anchor and retain the fitted local variation. Finite histories, local slopes, graph feedback and nonnegative graph constraints can leave error. A connection's measurement targets total exit radiance at its endpoint, so it does not isolate a single path's contribution.
+
+### Image correction
+
+After reconstruction and before bloom and tone mapping, let B be the current linear RGB control, L a fresh camera estimate, I the probe decision and p its probability. Each pixel averages
+
+```text
+B + I * (L - B) / p
+```
+
+over **all** frames at this camera pose. Skipped frames retain B in the average. Conditional on the control and sampling probability, the expectation is the reference tracer's radiance. The control can evolve as the graph learns. At 100% the output reduces to the average of the camera probes. The estimator preserves signed HDR differences, so sparse probes can cause large bright or negative transients, especially during movement. This correction targets the configured reference integrator and inherits its finite depth and other approximations.
+
+Camera movement restarts the image average. Scene changes, animation updates, history resets and changes in reference depth invalidate both histories. Recycled patch and path identifiers invalidate their individual observations. Cluster histories follow the retained membership across rank changes.
+
+### Statistics and cost
+
+**Graph residual statistics** uses 64 bytes per allocated patch and path slot, plus two 64-byte records per cluster slot for ranking across frames. **Image residual statistics** uses 64 bytes per pixel plus a 16-byte corrected HDR image (281.25 MiB combined at 2560 × 1440). The Memory tab lists the offsets. Setting a rate to zero releases its resources.
+
+Use `readResidual` and `RESIDUAL_BYTES` from `src/rays/residuals.ts` for diagnostic readback. For example, to inspect pixel index i in row-major order, use
+
+```ts
+const data = await renderer.readBuffer(
+  'Image residual statistics',
+  i * RESIDUAL_BYTES,
+  RESIDUAL_BYTES
+);
+const stats = readResidual(data, 0);
+```
+
+The record reports the observation count, probe count, identity stamp, signed RGB residual mean, sample variance, paired mean baseline and their sum before graph stabilization. Patch and path counts advance on fresh observations. Image and cluster counts include skipped rounds. The latest value is the traced RGB for a patch or path and the weighted difference for an image pixel or cluster. Clusters have individual member probabilities. The scalar probability is unused there. `captureLinear()` still reads the raw gathered image.
+
+Run `node node_modules/vitest/vitest.mjs --run --no-file-parallelism tests/residualMath.spec.ts tests/residuals.spec.ts tests/pathCache.spec.ts` to exercise changing controls, sparse probabilities, identity reuse, cluster ranking and both shading models.
+
 ## Gradient-domain presentation
 
 Choose **Render → Reconstruction → Gradient Domain** to solve for linear RGB using a screened Poisson filter. Each covered pixel supplies an original color and up to two signed differences, toward the right and down. Each difference is shared by both endpoints. Missing observations, object boundaries, sharp normal changes and large depth jumps disconnect neighbors. Optional pixel EMA and hole filling run after the solve.
