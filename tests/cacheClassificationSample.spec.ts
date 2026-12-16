@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createGPU } from '../src/gpu';
-import { defaultSettings } from '../src/store';
+import { defaultSettings, ShadingModel } from '../src/store';
 import {
   sparseHistoryLayout,
   sparseRecordFields,
@@ -22,7 +22,7 @@ function declaration(source: string, name: string) {
   return source.slice(start, end);
 }
 
-it.each([82, 169])(
+it.each([91, 92])(
   'classifies header-only physical records identically to full records (%s words)',
   async (words) => {
     const fields = sparseRecordFields(words);
@@ -34,6 +34,7 @@ it.each([82, 169])(
     );
     const settings = structuredClone(defaultSettings);
     settings.gi.enabled = false;
+    settings.shadingModel = ShadingModel.MetallicRoughness;
     settings.gBuffer.layers = 1;
     const shader = secondaryCacheShader(
       settings,
@@ -65,6 +66,7 @@ it.each([82, 169])(
       1
     );
     const helpers = [
+      'patchSupports',
       'directionalSameView',
       'directionalEligibility',
       'directionalEligible',
@@ -121,14 +123,6 @@ it.each([82, 169])(
       fn pointPoolReadRecord(point:u32,count:u32)->array<u32,${words}>{var raw:array<u32,${words}>;for(var k=0u;k<min(count,${words}u);k++){raw[k]=pointPoolLoad(point*${words}u+k);}return raw;}
       fn cachePointHandle(source:u32,current:bool)->u32{handles++;return select(1u,0u,source==0u);}
       fn cacheCurrent(source:u32)->HistorySample{fallbacks++;return fresh;}
-      fn connectionPending(c:SpecularConnection)->bool{return c.state!=0u&&(c.state&0xc0000000u)==0u;}
-      // Distinguish both optical payload shapes and inspect the last word, so
-      // dropping any portion of the model changes classification eligibility.
-      fn opticalCanReproject(s:HistorySample,p:vec3f,outgoing:vec3f)->bool{
-        let curved=s.optical.signature==17u&&s.optical.event==1u&&s.optical.data[0]==91u;
-        let planar=s.optical.signature==0x80000001u&&s.optical.event==3u&&s.optical.data[0]==73u;
-        return (curved||planar)&&s.optical.radius==.25&&s.optical.data[83]==97u;
-      }
       fn projectHistorySample(s:HistorySample)->vec3f{return vec3f(s.position.xy+.5,1);}
       fn visibleSampleLayer(s:HistorySample,old:u32)->u32{return select(1u,0u,s.frontFace==1u);}
       fn visibleSampleLayerGeometry(s:HistorySample,old:u32)->u32{return visibleSampleLayer(s,old);}
@@ -144,18 +138,17 @@ it.each([82, 169])(
           materials[0]=Material(.5,.25,0.,vec4i(-1));
           var s:HistorySample;s.birth=3u;s.frontFace=1u;s.directionPDF=-1.;
           s.direction=vec3f(0,0,1);s.directionOutgoing=vec3f(0,0,1);s.contribution=vec3f(1,2,3);
-          s.radianceGradientU=vec3f(7);s.radianceGradientV=vec3f(8);s.radianceHessianUU=vec3f(9);
-          s.optical.signature=17u;s.optical.radius=.25;s.optical.event=1u;s.optical.data[0]=91u;s.optical.data[83]=97u;
-          if test==1u{s.directionPDF=1.;s.directionOutgoing=vec3f(1,0,0);}
-          if test==2u||test==3u||test==4u||test==5u||test==10u||test==11u||test==12u||test==13u{s.directionOutgoing=vec3f(1,0,0);}
-          if test==3u{s.optical.signature=0x80000001u;s.optical.event=3u;s.optical.data[0]=73u;}
-          if test==4u{s.optical.signature=0u;}
-          if test==5u{s.connection.state=1u;}
+          s.patchCov[54]=9.;
+          if test==1u{s.directionPDF=1.;s.directionOutgoing=normalize(vec3f(.1,0,1));}
+          if test==2u||test==3u||test==4u||test==11u||test==12u||test==13u{s.directionOutgoing=vec3f(1,0,0);}
+          if test==3u{s.directionPDF=-2.;}
+          if test==4u{s.directionPDF=2.;}
+          if test==5u{s.directionPDF=0.;}
           if test==6u{s.contribution.x=bitcast<f32>(result[${cases * stride}u]);}
           if test==7u{s.birth=0u;}
           if test==8u{s.position.x=2.;s.directionOutgoing=normalize(viewMatrix[3].xyz-s.position);}
           if test==9u{s.frontFace=0u;}
-          if test==10u{s.optical.data[83]=0u;}
+          if test==10u{s.directionOutgoing=normalize(vec3f(.1,0,1));}
           if test==14u{s=HistorySample();}
           pointWords=auxSparseEncode(s);let full=auxSparseDecode(pointWords);fresh=full;
           cacheBoundPoint=0u;cacheBoundSource=0u;cacheBoundCurrent=false;
@@ -170,7 +163,7 @@ it.each([82, 169])(
           result[at]=u32(fullEligible);result[at+1u]=u32(partialEligible);
           result[at+2u]=reference.x;result[at+3u]=actual.x;result[at+4u]=reference.y;result[at+5u]=actual.y;
           result[at+6u]=wordsLoaded;result[at+7u]=lookups;result[at+8u]=fallbackCalls;
-          result[at+9u]=u32(any(partial.radianceGradientU!=vec3f(0))||any(partial.radianceHessianUU!=vec3f(0)));
+          result[at+9u]=u32(partial.patchCov[54]!=0.);
           result[at+10u]=u32(all(abs(partial.contribution)<vec3f(3.402823e38)));result[at+11u]=partial.birth;
         }
       }`,
@@ -197,8 +190,6 @@ it.each([82, 169])(
         await readback.mapAsync(GPUMapMode.READ);
         const data = new Uint32Array(readback.getMappedRange());
         expect(errors).toEqual([]);
-        const needsOptics = new Set([2, 3, 4, 10, 11, 12]);
-        const opticalAccepted = new Set([2, 3, 11, 12, 13]);
         for (let test = 0; test < cases; test++) {
           const actual = Array.from(
             data.slice(test * stride, (test + 1) * stride)
@@ -206,25 +197,15 @@ it.each([82, 169])(
           expect(actual[1], 'eligibility fixture ' + test).toBe(actual[0]);
           expect(actual[3], 'destination fixture ' + test).toBe(actual[2]);
           expect(actual[5], 'count fixture ' + test).toBe(actual[4]);
-          const eligible =
-            [0, 1, 6, 7, 8, 9].includes(test) ||
-            (!!fields.optical && opticalAccepted.has(test));
+          const eligible = [0, 1, 6, 7, 8, 9].includes(test);
           expect(actual[0], 'expected eligibility fixture ' + test).toBe(
             Number(eligible)
           );
           const visible = eligible && ![6, 7, 8, 9].includes(test);
           expect(actual[2]).toBe(visible ? 0 : 0xffffffff);
-          expect(actual[4]).toBe(visible ? (test === 1 ? 0x80000001 : 1) : 0);
-          expect(actual[6]).toBe(
-            test >= 13
-              ? 0
-              : !!fields.optical && needsOptics.has(test)
-                ? fields.gradient
-                : fields.optical || fields.gradient
-          );
-          expect(actual[7]).toBe(
-            test === 11 || test === 12 || test === 13 ? 0 : 1
-          );
+          expect(actual[4]).toBe(visible ? 1 : 0);
+          expect(actual[6]).toBe(test >= 13 ? 0 : fields.direction + 17);
+          expect(actual[7]).toBe([11, 12, 13].includes(test) ? 0 : 1);
           expect(actual[8]).toBe(Number(test === 13));
           expect(actual[9]).toBe(Number(test === 13));
           expect(actual[10]).toBe(Number(test !== 6));

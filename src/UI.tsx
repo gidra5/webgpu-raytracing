@@ -839,26 +839,12 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Sampling',
               <>
-                {check(
-                  'Store UV Jacobian',
-                  'reconstructionOptions.storeJacobian'
-                )}
-                {check(
-                  'Store UV Hessian',
-                  'reconstructionOptions.storeHessian'
-                )}
-                <p class="hint">
-                  The Jacobian adds {usesAdaptiveCache(store) ? 48 : 24} bytes
-                  per sample; the Hessian adds{' '}
-                  {usesAdaptiveCache(store) ? 120 : 48}.
-                  <Show when={usesAdaptiveCache(store)}>
-                    {' '}
-                    Directional records use object UV plus two hemisphere
-                    coordinates, including spatial/angular cross derivatives.
-                  </Show>
-                  Enabled terms are used for GI reuse, warm starts and gap
-                  reconstruction. With both off, reuse uses constant radiance.
-                </p>
+                <Show when={usesAdaptiveCache(store)}>
+                  <p class="hint">
+                    Gaussian patches store RGB radiance, position, both ray
+                    directions and scene time with a shared covariance.
+                  </p>
+                </Show>
                 {check('Adaptive ray scheduling', 'rayBudget.enabled')}
                 <Show
                   when={raySchedulerActive(store)}
@@ -899,10 +885,6 @@ export default function UI(props: { actions: UIActions }) {
                       64
                     )}
                   </Show>
-                  <p class="hint">
-                    The budget sets sampling/GI jobs per frame. Zero pauses
-                    lighting.
-                  </p>
                 </Show>
                 {select('Mesh light sampling', 'meshLightSampling', {
                   'Area only': MeshLightSampling.Area,
@@ -1071,6 +1053,88 @@ export default function UI(props: { actions: UIActions }) {
               ]
             )}
             {group(
+              'Path connections',
+              <>
+                <Show when={!raySchedulerActive(store)}>
+                  <p class="hint">
+                    Path jobs are inactive. {raySchedulerInactiveReason(store)}
+                  </p>
+                </Show>
+                {number('Path job share (%)', 'pathCache.percent', 0, 90, 1)}
+                <p class="hint">
+                  Reserve part of the sampling budget to connect pairs of
+                  samples or cached paths. Set the share to zero to disable
+                  connections.
+                </p>
+                {number(
+                  'Path connection limit',
+                  'pathCache.capacity',
+                  0,
+                  65536,
+                  1
+                )}
+                {select('Path retention', 'pathCache.retention', {
+                  'Log throughput per node': 'throughput',
+                })}
+                <p class="hint">
+                  Each slot allows one job per frame. Paths in use by a parent
+                  stay cached. Higher average log throughput wins among the
+                  rest.
+                </p>
+                {number(
+                  'Max connection size',
+                  'pathCache.maxConnectionSize',
+                  2,
+                  8,
+                  1
+                )}
+                <p class="hint">
+                  Each sample or nested path takes one slot in the chain. Choose
+                  2 for pairs.
+                </p>
+                {check('Cluster fully connected paths', 'pathCache.clustering')}
+                <Show when={store.pathCache.clustering}>
+                  {number(
+                    'Cluster storage limit',
+                    'pathCache.clusterCapacity',
+                    0,
+                    65536,
+                    1
+                  )}
+                  {select('Cluster retention', 'pathCache.clusterRetention', {
+                    'Mutual log throughput': 'mutual-throughput',
+                  })}
+                  <p class="hint">
+                    Each solved cluster uses one slot, including its nested
+                    groups. Stronger two-way connections take priority. Zero
+                    disables the cluster cache.
+                  </p>
+                  {number(
+                    'Max cluster size',
+                    'pathCache.maxClusterSize',
+                    2,
+                    256,
+                    1
+                  )}
+                  <p class="hint">
+                    Counts direct children only. A child cluster takes one slot,
+                    regardless of how many samples it contains.
+                  </p>
+                </Show>
+              </>,
+              false,
+              [
+                'pathCache.percent',
+                'pathCache.maxConnectionSize',
+                'pathCache.clustering',
+                'pathCache.clusterCapacity',
+                'pathCache.clusterRetention',
+                'pathCache.maxClusterSize',
+                'pathCache.capacity',
+                'pathCache.retention',
+              ]
+            )}
+            {group(
               'Reconstruction',
               <>
                 {select(
@@ -1078,6 +1142,18 @@ export default function UI(props: { actions: UIActions }) {
                   'reconstruction',
                   ReconstructionFilter
                 )}
+                <Show
+                  when={
+                    store.reconstruction === ReconstructionFilter.GradientDomain
+                  }
+                >
+                  <p class="hint">
+                    Reconstructs RGB from differences between neighboring
+                    pixels. Gaussian patches guide the differences where
+                    available. Higher original color weight keeps more of the
+                    unfiltered image.
+                  </p>
+                </Show>
                 {check('Pixel color EMA', 'reconstructionOptions.emaEnabled')}
                 <Show when={store.reconstructionOptions.emaEnabled}>
                   {check(
@@ -1157,7 +1233,7 @@ export default function UI(props: { actions: UIActions }) {
                   </p>
                 </Show>
                 {check(
-                  'UV-gradient gap reconstruction',
+                  'Gaussian patch gap reconstruction',
                   'reconstructionOptions.uvGradientFill',
                   () => store.reconstructionOptions.cacheFill
                 )}
@@ -1281,7 +1357,7 @@ export default function UI(props: { actions: UIActions }) {
                 </For>
                 <Show when={store.reconstruction === ReconstructionFilter.None}>
                   <p class="hint">
-                    Denoising is off. EMA, hole filling and UV-gradient gap
+                    Denoising is off. EMA, hole filling and Gaussian patch gap
                     reconstruction can be enabled independently.
                   </p>
                 </Show>
@@ -1332,41 +1408,23 @@ export default function UI(props: { actions: UIActions }) {
                   <Show when={usesAdaptiveCache(store)}>
                     {check('Pause GI updates', 'gi.paused')}
                     <>
-                      <Show when={secondaryCacheActive(store)}>
-                        {check('Warm start new GI points', 'gi.warmStart')}
-                        <p class="hint">
-                          Starts new points from nearby retained lighting on the
-                          same triangle and side, then refines normally. This is
-                          an approximate initial estimate.
-                        </p>
-                      </Show>
                       {check('Coherent GI rays', 'gi.coherentSampling')}
                       <p class="hint">
                         Correlates nearby directions to speed traversal. Disable
                         to compare independent ray noise.
                       </p>
                     </>
-                    {group(
-                      'GI step schedule',
-                      <>
-                        {number('Step gain', 'gi.gain', 0.001, 1, 0.001)}
-                        {number('Step offset', 'gi.offset', 1, 1000, 1)}
-                        {number('Step exponent', 'gi.exponent', 0.51, 1, 0.01)}
-                        {number(
-                          'Residual error EMA rate',
-                          'gi.errorRate',
-                          0.001,
-                          1,
-                          0.01
-                        )}
-                      </>,
-                      false,
-                      ['gi.gain', 'gi.offset', 'gi.exponent', 'gi.errorRate']
+                    {number(
+                      'Residual error EMA rate',
+                      'gi.errorRate',
+                      0.001,
+                      1,
+                      0.001
                     )}
                     <p class="hint">
-                      Cached BRDF endpoints propagate indirect lighting across
-                      frames. Bounces limits fresh tracing per update; uncached
-                      endpoints receive fresh direct lighting.
+                      Gaussian patches accumulate weighted observations. Bounces
+                      limits fresh tracing per update. Cached patches supply
+                      indirect lighting when their direction matches.
                     </p>
                   </Show>
                   <button onClick={() => appState.resetCounter()}>
@@ -1382,12 +1440,8 @@ export default function UI(props: { actions: UIActions }) {
               false,
               [
                 'gi.enabled',
-                'gi.warmStart',
                 'gi.coherentSampling',
                 'gi.paused',
-                'gi.gain',
-                'gi.offset',
-                'gi.exponent',
                 'gi.errorRate',
                 'gi.bouncesDepth',
               ]
@@ -1395,20 +1449,6 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'Reprojection',
               <>
-                <Show
-                  when={
-                    usesAdaptiveCache(store) &&
-                    store.shadingModel === ShadingModel.MetallicRoughness
-                  }
-                >
-                  {check('Path reprojection', 'reprojection.pathReprojection')}
-                  <p class="hint">
-                    Reprojects planar reflections and refractions during camera
-                    movement; other paths use local optical derivatives. Traced
-                    paths also reconnect to compatible cached prefixes. Uses 348
-                    bytes per cached point. Disabling releases this storage.
-                  </p>
-                </Show>
                 {group(
                   'Viewport observations and sample retention',
                   <>
@@ -1616,7 +1656,7 @@ export default function UI(props: { actions: UIActions }) {
               false,
               [
                 'reprojection.enabled',
-                'reprojection.pathReprojection',
+
                 'reprojection.searchRadius',
                 'reprojection.visibilityCheck',
                 'reprojection.pointAccuracy',

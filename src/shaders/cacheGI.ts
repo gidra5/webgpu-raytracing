@@ -1,12 +1,8 @@
-import {
-  stableCacheGIAddress,
-  stableCacheGISeeds,
-  stableCacheGIUpdate,
-} from './cacheGIStable';
+import { stableCacheGIAddress } from './cacheGIStable';
 import { cacheGIPublishLookup } from './cacheGIPublishLookup';
 import type { RendererSettings } from '../store';
 import { usesSixViewRescue } from '../store';
-import math, { giAtomicWGSL } from './giMath';
+import math from './giMath';
 import { cacheCellSignaturesEnabled } from './cacheCellSignature';
 import { rotationVisibilityWGSL } from '../visibilityReuse';
 import { sparseRecordFields } from '../sparseHistory';
@@ -30,7 +26,7 @@ export type CacheGILayout = {
 export function cacheGIShader(
   s: RendererSettings,
   r: CacheGILayout,
-  freshCreators = false
+  _freshCreators = false
 ) {
   const native = usesSixViewRescue(s);
   const ownerFirst = native && cacheGILookupOwnerFirstEnabled();
@@ -42,11 +38,8 @@ export function cacheGIShader(
   ${bounded ? cacheReconstructionMathWGSL : ''}
   struct GIParameters {gain:f32,offset:f32,exponent:f32,paused:u32,warmStart:u32,errorRate:f32,pad1:u32,pad2:u32}
   ${stableCacheGIAddress(r.recordWords)}
-  ${stableCacheGISeeds(r.recordWords, freshCreators)}
-  ${stableCacheGIUpdate(r.recordWords)}
   fn giSamePoint(a:HistorySample,b:HistorySample)->bool{return cacheExact(a,b);}
   fn giSampleValid(sample:HistorySample)->bool{return sample.birth!=0u&&sample.objectIdx!=MISS_OBJECT&&all(abs(sample.contribution)<vec3f(3.402823e38))&&sample.gi.lastUpdate!=0u;}
-  ${giAtomicWGSL}
   // Bits 0..2 belong to GI/sun visibility. The remaining bits cache exact
   // display visibility: known, five-bit (peel + 1), and a 23-bit frame stamp.
   // The classifier control refreshes retained points. Pixel gathering instead

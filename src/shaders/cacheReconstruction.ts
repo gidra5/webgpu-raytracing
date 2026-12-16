@@ -5,7 +5,7 @@ import {
 } from '../sparseHistory';
 import { replaceShaderFunction } from './directionalDerivatives';
 
-/** Clip a Taylor correction to the RGB and hue range supported by real points.
+/** Clip a reconstruction correction to the RGB and hue range supported by real points.
  * The donor is always feasible, so an unsupported correction returns its RGB. */
 export const cacheReconstructionMathWGSL = /*wgsl*/ `
   struct CacheReconstructionSupport{minimum:vec3f,maximum:vec3f,pairMinimum:vec3f,pairMaximum:vec3f,pairs:u32}
@@ -129,6 +129,17 @@ export function cacheReconstructionShader(
     // Zero-order reuse needs no support scan. It also needs no derivative
     // transfer, because the new point cannot itself be a synthetic donor.
     if all(candidate==donor.contribution){return vec4f(donor.contribution,0);}
+    ${
+      'gaussian' in f && f.gaussian
+        ? `// A measured patch supplies local support even when the neighboring
+    // cells contain only this one patch. Never infer support from a gap fill.
+    if donor.patchWeight2>0. && donor.patchWeight*donor.patchWeight>=4.*donor.patchWeight2{
+      let spread=sqrt(max(vec3f(0),vec3f(donor.patchCov[49],donor.patchCov[52],donor.patchCov[54])));
+      let delta=clamp(candidate-donor.contribution,-2.*spread,2.*spread);
+      return vec4f(max(vec3f(0),donor.contribution+delta),0.);
+    }`
+        : ''
+    }
     var support=CacheReconstructionSupport(donor.contribution,donor.contribution,vec3f(1),vec3f(0),0u);
     cacheReconstructionSupportAdd(&support,donor.contribution);
     let info=cacheInfo(cell);let size=cacheLayerSize(info.x,info.w);let identity=point.objectIdx|(point.frontFace<<31u);
@@ -250,7 +261,7 @@ export function cacheReconstructionShader(
     if cacheFindExact(sample)!=CACHE_NONE{sample.objectIdx=MISS_OBJECT;return sample;}
     let candidate=directionalTaylor(donor,sample);let bounded=cacheReconstructionLimit(sample,donor,chosen.cell,candidate);
     ${f.gi ? 'sample.gi=GIState(0u,frame.counter+1u,0u,0u);sample.giError=1.;' : ''}
-    sample.contribution=bounded.xyz;sample.directionUpdates=0u;sample.birth=frame.counter+1u;sample.weight=1.;sample.priority=0u;
+    sample.contribution=bounded.xyz;${'gaussian' in f && f.gaussian ? 'sample.directionTransport=sample.patchGain*bounded.xyz;' : ''}sample.directionUpdates=0u;sample.birth=frame.counter+1u;sample.weight=1.;sample.priority=0u;
     if bounded.w>=1.{
       let chart=radianceGradientChart(sample.faceIdx,sample.objectIdx);let delta=vec4f(radianceGradientUV(chart,sample.position-donor.position),directionalCoordinates(sample)-directionalCoordinates(donor));
       ${f.gradients ? Array.from({ length: 4 }, (_, i) => `sample.${directionalGradientField(i)}=donor.${directionalGradientField(i)};` + (f.hessians ? Array.from({ length: 4 }, (_, j) => `sample.${directionalGradientField(i)}+=.5*(donor.${directionalHessianField(i, j)}+donor.${directionalHessianField(j, i)})*delta[${j}];`).join('') : '')).join('') : ''}

@@ -116,38 +116,25 @@ instead of above, we keep using simple single bounce samples, but then introduce
 
 how does layer resolution scaling work? because depth peeling kind of relies on the fact that pixels align and one fragment at the front is followed by another at the back. but with different resolutions sample points dont align, so it should be harder to properly decide what layer it is and at what distance, right?
 
-use adjacent layers as heuristic for mutually visible cells. then for any point we can first check if they are within adjacent layers in any of the planes. and then extending this to arbitrary samples? Or even better, partition the gbuffer into convex subspaces, then if we can efficiently query it, we can quckly verify if two points a mutually visible through being in this shared region. We can even allow some deviation into concavity and check visibility statistically.
-
 spatial reprojection from secondary planes. check what layer each sample is in, the intersect ray with pereceding layer triangles, if not obstructed, we can reuse. thats kind of forward reprojection for presentation. maybe that would be easier that backward reprojection into presentation layer
 
 inverse bvh to check if object obscures a ray as it moves. made over path space structure
 
 our matrix method propagates light. differential rendering propagates changes. we can merge these and as scene changes, causing path graph to change, we start to propagate derivative information and applying it to existing radiosity so that we can account for the changes. Or instead we can propagate deltas directly instead of derivatives. But thats more useful for discontinuous changes, like connectivity or disappearance of light.
 
-we can do so much more https://chatgpt.com/c/6b2019f5-b918-83eb-9a5f-8681cd0a5ec7
-https://chatgpt.com/c/6b1fed32-dacc-83eb-b9b2-3a1cd7be06df
-
-That "conservative" gbuffer sounds quite useful. Maybe we can construct it for every pixel during original gbuf attribute render, and then be much more confident in occlusion decisions. I think we need to check its cost in different situations as well.
-
 uv gradient fill disabled with cache fill?
-
-as we reproject, we adjust samples based on taylor terms. but that is an approximation, and to adjust it we can retrace adjusted path and update the values accordingly, then iterate as usual fixing more and more of the path prefix.
 
 testing on different gpus to see how it scales with more cores and memory (bandwidth). testing multigpu setups
 
 sample virtualization - to cache as much samples as we can, maybe we could virtualize them in some sense.
 
-differential rendering and gradient domain rt. We can use image space gradients to reconstruct target image with much higher quality, although that may require screened Poisson solver for L2 or L1 loss? In L2 case this doesnt even introduce bias, although L1 does, while being better looking 
-
 blue noise seems to work better now, but there is still some scanline like sampling at the begining, although not as pronounced. It kind of first samples bottom pixels and them moves on to top ones
 
 profiling
 
-visibility cache and stuff
-
-I remember DIRT also uses this kind of approach, but without secondary planes. If i remember correctly, they have a reference impl for it somewhere, maybe we can compare it with ours to see how it performs?
-
 every cell needs to maintain accumulated color, use for reconstruction and stuff
+
+use adjacent layers as heuristic for mutually visible cells. then for any point we can first check if they are within adjacent layers in any of the planes. and then extending this to arbitrary samples? Or even better, partition the gbuffer into convex subspaces, then if we can efficiently query it, we can quckly verify if two points a mutually visible through being in this shared region. We can even allow some deviation into concavity and check visibility statistically.
 
 throw in stochastic RR checks to preserve accuracy in expectation. false positive and false negative rates might be useful to separate. success rate ema can control rate of adjustment. might be useful to adjust this rate based on actual observed changes
 
@@ -206,3 +193,15 @@ lets simplify pipeline a bunch.
 | Verified nearer blocker     | Exact front rejection when sufficiently separated and accepted under identical rules.                                                         |
 | No verified nearer blockers | Exact front acceptance only with a complete candidate set.                                                                                    |
 | Number of distinct blockers | Exact rank when the candidate set is complete and the original peeling semantics are reproduced.                                              |
+
+[12/15/2026 2:35 PM] Roman Храновський: 1. light propagation storage illustration - clustering, paths, composition equations, storage  
+2. sampling illustration - sample types, acumulation and propagation rules  
+3. reprojection illustration  
+4. presentation illustration  
+5. reconstruction/denoising illustration  
+[12/15/2026 3:12 PM] Roman Храновський: 1. Ops  
+Visibility(p1, p2) -> visible/occluded/uncertain  
+Reproject(v1, v2)  
+Get(p) -> cell data  
+Set(p,data)  
+Ssrt_trace(p, d) -> hit point

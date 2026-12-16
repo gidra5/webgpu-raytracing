@@ -28,6 +28,7 @@ it('preserves emitter radiance when publishing BRDF path hits and refining progr
       secondaryPlanes: false,
     },
 
+    rayBudget: { enabled: true, scaling: 'per-pixel', perPixel: 4 },
     gi: {
       enabled: true,
       bouncesDepth: 2,
@@ -116,7 +117,7 @@ it('preserves emitter radiance when publishing BRDF path hits and refining progr
       for (const point of points)
         for (let c = 0; c < 3; c++)
           expect(
-            point.radiance[c],
+            point.directionDirect![c] + point.directionTransport![c],
             'cached point omitted its own emission'
           ).toBeGreaterThanOrEqual(c + 1 - 1e-5);
     };

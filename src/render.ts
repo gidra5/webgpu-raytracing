@@ -1,6 +1,11 @@
 import { createStackRaster } from './geometryRaster';
 import { createPointPool, type PointPool } from './pointPool';
 import { createVisibilityDiagnostics } from './visibility/diagnostics';
+import {
+  createVisibilityMips,
+  type MipSegment,
+  type MipOptions,
+} from './visibility/mips';
 import { visibilityGeometryWGSL } from './visibility/geometry';
 import { rasterVisibilitySupported } from './visibility/rasterMaps';
 import type { VisibilityQuery, VisibilityResult } from './visibility/types';
@@ -34,6 +39,10 @@ import {
   type MotionExposure,
 } from './motionExposure';
 import { samplingHash } from './sampling/types';
+import { motionShader } from './rays/motion';
+import { lightingDeltaShader } from './rays/lightingDelta';
+import { applyLightingEdit, type LightingEdit } from './scene/lightingEdit';
+import { createPathJobs } from './rays/pathCache';
 import { createRayJobs, resolveRayAllowance } from './rays/jobs';
 import { createRayPriorities } from './rays/targets';
 import {
@@ -43,12 +52,9 @@ import {
 } from './rays/integrator';
 import { jobSamplingModule } from './rays/sampling';
 import { rayCacheWGSL } from './rays/cache';
-import {
-  opticalStartupPoints,
-  rayBatchCapacity,
-  raySchedulerActive,
-} from './rays/settings';
+import { raySchedulerActive } from './rays/settings';
 import { sampleHistoryMemoryLayout } from './shaders/sampleHistoryMemory';
+import { domainEdgeShader, poissonShader } from './shaders/gradientDomain';
 import { gradientReconstructionShader } from './shaders/gradientReconstruction';
 import {
   createSparseHistory,
@@ -341,9 +347,8 @@ function createFramePipeline(
         : undefined,
     {
       maxBytes: () => store.reprojection.pointPoolMiB * 1048576,
-      // GI corrections occupy a storage binding. Verify spare capacity before paging.
-      reservePageBinding: () => !usesSharedGI(store),
-      splitOptical: true,
+      reservePageBinding: () => true,
+      splitOptical: false,
     }
   );
   const sparsePrimary = createSparseHistory(gpu, () =>
@@ -471,7 +476,18 @@ function createFramePipeline(
       }
     return next;
   });
+  const gradientDomain = () =>
+    store.reconstruction === ReconstructionFilter.GradientDomain;
+  // The raw image is already the immutable Poisson anchor. Only downstream
+  // effects that consume surface history need the two 64-byte geometry maps.
+  const standaloneDomain = () =>
+    gradientDomain() &&
+    !store.reconstructionOptions.emaEnabled &&
+    !store.reconstructionOptions.fillHoles &&
+    !store.bloom.enabled &&
+    !store.motionBlur.enabled;
   const diffuseActive = () =>
+    !gradientDomain() &&
     store.shadingModel === ShadingModel.Diffuse &&
     store.reconstruction >= ReconstructionFilter.Bilateral &&
     store.reconstructionOptions.diffuseLighting;
@@ -492,6 +508,7 @@ function createFramePipeline(
             buffers: GPUBuffer[];
             images: GPUTexture[];
             probes: GPUTexture[];
+            domain: GPUBuffer[];
             ema: GPUTexture[];
             diffuseGuides: GPUBuffer[];
             indirectBuffers: GPUBuffer[];
@@ -515,7 +532,19 @@ function createFramePipeline(
         height = runtime.view[1],
         depthOrArrayLayers = displayLayers(store);
       return {
-        buffers: Array.from({ length: 2 }, (_, i) =>
+        domain: gradientDomain()
+          ? [
+              gpu.tagResource(
+                createStorageBuffer(
+                  width * height * depthOrArrayLayers * 16,
+                  'Reconstruction gradient field',
+                  GPUBufferUsage.COPY_SRC
+                ),
+                'frameImages'
+              ),
+            ]
+          : [],
+        buffers: Array.from({ length: standaloneDomain() ? 0 : 2 }, (_, i) =>
           gpu.tagResource(
             createStorageBuffer(
               width * height * depthOrArrayLayers * 64,
@@ -659,11 +688,6 @@ function createFramePipeline(
   const [prevView, setPrevView] = createSignal<mat4>(mat4.create(), {
     equals: (a, b) => a && mat4.exactEquals(a, b),
   });
-  // A lighting update invalidates RGB everywhere. The coverage-only cache
-  // can offer surviving positions to discovery jobs for one frame.
-  let relight = false,
-    cleanupUnlit = false;
-  let dirtyBounds: Float32Array | undefined;
   let previousFov: number | undefined, previousOrientation: number | undefined;
   let previousVisibilityFrame: RotationVisibilityFrame | undefined;
   const viewInvBuffer = reactiveUniformBuffer(
@@ -783,7 +807,7 @@ function createFramePipeline(
           ${x.bindVarBuffer('uniform', 'viewInvMatrix:mat4x4f', viewInvBuffer)}
           ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', previousViewInvBuffer)}
           ${
-            reconstruction && !lens
+            reconstruction?.buffers.length && !lens
               ? `
             ${reconstructionTypes}
             ${x.bindVarBuffer('read-only-storage', 'bloomCurrentGeometry:array<ReconstructionPixel>', reconstruction.buffers[historyIndex()])}
@@ -807,7 +831,7 @@ function createFramePipeline(
               return BloomSurface(s.position,s.objectIdx,normal,1u,${lens ? 's.lens' : 'vec2f(0)'});
             }
             ${
-              reconstruction && !lens
+              reconstruction?.buffers.length && !lens
                 ? `
               var g:ReconstructionPixel;
               if previous{g=bloomPreviousGeometry[displayBucket];}else{g=bloomCurrentGeometry[displayBucket];}
@@ -1321,18 +1345,19 @@ function createFramePipeline(
                   'renderProbability',
                   'rotationVisibilityReuse',
                   'presentationStopProbability',
+                  'sceneTime',
                 ].map((name, i) => ({
                   name,
-                  type: i === 7 || i === 9 ? 'f32' : 'u32',
+                  type: i === 7 || i >= 9 ? 'f32' : 'u32',
                   offset: i * 4,
                   bytes: 4,
                 })),
-                ...(stride > 40
+                ...(stride > 44
                   ? [
                       {
                         name: 'Dynamic uniform alignment padding',
-                        offset: 40,
-                        bytes: stride - 40,
+                        offset: 44,
+                        bytes: stride - 44,
                       },
                     ]
                   : []),
@@ -1358,7 +1383,8 @@ function createFramePipeline(
     presentationOnly = false,
     scheduled = false,
     poolReadOnly = false,
-    textures = sceneGPU.materialTextures
+    textures = sceneGPU.materialTextures,
+    lightingEdit = false
   ) => /* wgsl */ `
     ${structs}
     ${historyTypes()}
@@ -1391,9 +1417,9 @@ function createFramePipeline(
     ${visibilityCache.bindings(x)}
     ${lightingParameters.bindings(x)}
     ${usesSharedGI(store) ? x.bindVarBuffer('uniform', 'giParameters:GIParameters', giParametersBuffer) : ''}
-    struct FrameParameters {counter:u32,motion:u32,offset:vec2u,paused:u32,retainedOnly:u32,sampleOffset:u32,renderProbability:f32,padding:u32,presentationStopProbability:f32}
+    struct FrameParameters {counter:u32,motion:u32,offset:vec2u,paused:u32,retainedOnly:u32,sampleOffset:u32,renderProbability:f32,padding:u32,presentationStopProbability:f32,sceneTime:f32}
     ${x.bindGroup()}
-    ${x.bindVarBuffer('uniform', 'frame:FrameParameters', frameTiles().buffer, { size: 40, dynamic: !scheduled })}
+    ${x.bindVarBuffer('uniform', 'frame:FrameParameters', frameTiles().buffer, { size: 48, dynamic: !scheduled })}
     var<private> counter:u32;
     var<private> layer:u32;
     ${pixelSampling}
@@ -1407,7 +1433,7 @@ function createFramePipeline(
     ${scene()}
     ${face(store, true)}
     ${materialModule(textures.length, true, sceneGPU.hasMaterialTextures)}
-    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true, effectiveMeshSampling(store), ...visibilityOptions(store, true))}
+    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true, effectiveMeshSampling(store), ...visibilityOptions(store, true), lightingEdit)}
     ${raygen(store, true, true)}
     ${reproject(store)}
     ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox(), true)}
@@ -1424,6 +1450,11 @@ function createFramePipeline(
   ) =>
     computeShader(x, false, true, true) +
     visibilityGeometryWGSL(!!secondaryCache.rayLayout()?.native, raster);
+  const visibilityMips = createVisibilityMips(
+    gpu,
+    visibilityGeometry,
+    sceneGPU.rasterDraws
+  );
   const hierarchyVisibility = createVisibilityDiagnostics(
     gpu,
     visibilityGeometry
@@ -1493,6 +1524,7 @@ function createFramePipeline(
   });
   onCleanup(() => {
     visibility.dispose();
+    visibilityMips.release();
     setRuntime('visibility', visibility.report());
   });
   let rayJobs: ReturnType<typeof createRayJobs> | undefined;
@@ -1507,6 +1539,45 @@ function createFramePipeline(
   const rayExtraVariants = new Map<string, typeof rayExtraPipelines>();
   const rayBufferIds = new WeakMap<object, number>();
   let rayBufferId = 0;
+  let motionPipeline: GPUComputePipeline | undefined;
+  let motionParams: GPUBuffer | undefined;
+  let lastSceneTime = runtime.animation.time;
+  let pendingAnimation:
+    | { dt: number; moved: boolean; deformed: boolean; bounds?: Float32Array }
+    | undefined;
+  onCleanup(() => motionParams?.destroy());
+  let previousMaterials: GPUBuffer | undefined;
+  let editPipeline: GPUComputePipeline | undefined;
+  function queueLightingEdit() {
+    bloomInvalid = true;
+    if (
+      !runtime.counter ||
+      !raySchedulerActive(store) ||
+      !pointPool() ||
+      previousVisibilityFrame?.historyRevision !== runtime.historyRevision
+    ) {
+      state.resetCounter();
+      return;
+    }
+    // Batch any edits before the next frame against one immutable snapshot.
+    if (previousMaterials) return;
+    previousMaterials = createStorageBuffer(
+      materialsBuffer.size,
+      'Previous lighting',
+      GPUBufferUsage.COPY_DST
+    );
+    const copy = device.createCommandEncoder();
+    copy.copyBufferToBuffer(
+      materialsBuffer,
+      0,
+      previousMaterials,
+      0,
+      materialsBuffer.size
+    );
+    device.queue.submit([copy.finish()]);
+  }
+  onCleanup(() => previousMaterials?.destroy());
+  let pathJobs: ReturnType<typeof createPathJobs> | undefined;
   let rayEpoch = -1;
   type RayArena = NonNullable<ReturnType<typeof sparsePrimary>>;
   const rayFeedback = Array.from({ length: 3 }, () => ({
@@ -1583,31 +1654,9 @@ function createFramePipeline(
       ) {
         try {
           const pool = pointPool()!;
-          const pixels = runtime.view[0] * runtime.view[1];
-          const reserve =
-            pool.splitOptical &&
-            r.metadataInPool &&
-            pool.metadataFreshReservation === undefined &&
-            rayAllowance() > 0
-              ? opticalStartupPoints(
-                  store,
-                  pixels,
-                  navigator.userAgent.includes('Windows')
-                )
-              : 0;
-          // Leave metadata room for later allowance edits even when the
-          // first frame uses a small batch. The actual job count is unchanged.
           await pool.ensure(
             required,
-            r.metadataInPool ? r.freshSlots : undefined,
-            reserve
-              ? {
-                  points: reserve,
-                  fresh:
-                    rayBatchCapacity(pixels, store, device.limits, Infinity) *
-                    vertices,
-                }
-              : undefined
+            r.metadataInPool ? r.freshSlots : undefined
           );
           check();
           poolFailedAt = 0;
@@ -1682,7 +1731,7 @@ function createFramePipeline(
     ).vertices;
     const options = visibilityOptions(store, true);
     return `${computeShader(x, false, true, poolReadOnly)}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
-      ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesSharedGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesSharedGI(store) && store.gi.coherentSampling, physicalDirectional: usesDirectionalPBR(store), optical: usesDirectionalPBR(store) && store.reprojection.pathReprojection })}
+      ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesSharedGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesSharedGI(store) && store.gi.coherentSampling, physicalDirectional: true, diffuse: !usesDirectionalPBR(store) })}
       ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation, r.singleDisplay)}
       ${
         pointPool()
@@ -1701,6 +1750,18 @@ function createFramePipeline(
   };
   const prepareRays = async (check = () => {}, signal?: AbortSignal) => {
     check();
+    const pathCapacity =
+      raySchedulerActive(store) && store.pathCache.percent > 0
+        ? store.pathCache.capacity
+        : 0;
+    if (
+      pathJobs &&
+      (pathJobs.capacity !== pathCapacity ||
+        pathJobs.words !== cacheRecordWords(store))
+    ) {
+      pathJobs.dispose();
+      pathJobs = undefined;
+    }
     if (!raySchedulerActive(store)) {
       rayJobs?.dispose();
       rayJobs = undefined;
@@ -1793,6 +1854,7 @@ function createFramePipeline(
         debugVisibility: undefined,
         debugVisibilityLocal: undefined,
         rayBudget: undefined,
+        pathCache: undefined,
         pixelRenderProbability: undefined,
         gi: store.gi,
       },
@@ -1825,6 +1887,21 @@ function createFramePipeline(
       await rayPriorities.prepare(bindingKey, reportCompile, signal);
       check();
       await rayJobs!.prepare(bindingKey, reportCompile, signal);
+      if (pathCapacity) {
+        check();
+        pathJobs ??= createPathJobs(
+          gpu,
+          pathCapacity,
+          (x) => computeShader(x, false, true),
+          cacheRecordWords(store),
+          store.pathCache.clustering,
+          store.pathCache.clusterCapacity
+        );
+        pathJobs.setClusterCapacity(
+          store.pathCache.clustering ? store.pathCache.clusterCapacity : 0
+        );
+        await pathJobs.prepare(bindingKey, reportCompile, signal);
+      }
       check();
       if (rayExtraVariants.has(bindingKey)) {
         rayExtraPipelines.clear();
@@ -1842,9 +1919,6 @@ function createFramePipeline(
               'rayReleasePressure',
               'rayReleaseSurplus',
             ]
-          : []),
-        ...(usesDirectionalPBR(store) && store.reprojection.pathReprojection
-          ? ['rayBuildOptics', 'rayReprojectPlanar']
           : []),
         'rayAccumulateFresh',
         'rayComposeFresh',
@@ -1923,6 +1997,7 @@ function createFramePipeline(
       }`;
   };
   onCleanup(() => {
+    pathJobs?.dispose();
     rayJobs?.dispose();
     rayPriorities?.dispose();
     rayFeedback.forEach((f) => f.buffer?.destroy());
@@ -2308,8 +2383,8 @@ function createFramePipeline(
       ${secondaryEnabled() ? secondaryCache.presentationGeometry(x, singleDisplay(store) ? rayPresentationGeometry : undefined) : ''}
       ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', modelsBuffer)}
-      ${x.bindVarBuffer('read-only-storage', 'previousReconstruction:array<ReconstructionPixel>', low ? reconstructionData().indirectBuffers[prevHistoryIndex()] : reconstructionData().buffers[prevHistoryIndex()])}
-      ${x.bindVarBuffer('storage', 'currentReconstruction:array<ReconstructionPixel>', low ? reconstructionData().indirectBuffers[historyIndex()] : reconstructionData().buffers[historyIndex()])}
+      ${standaloneDomain() ? '' : x.bindVarBuffer('read-only-storage', 'previousReconstruction:array<ReconstructionPixel>', low ? reconstructionData().indirectBuffers[prevHistoryIndex()] : reconstructionData().buffers[prevHistoryIndex()])}
+      ${standaloneDomain() ? '' : x.bindVarBuffer('storage', 'currentReconstruction:array<ReconstructionPixel>', low ? reconstructionData().indirectBuffers[historyIndex()] : reconstructionData().buffers[historyIndex()])}
       ${x.bindStorageTexture('rawImage', 'read-only', diffuseActive() ? reconstructionData().signals[low ? 1 : 0] : imageTextureArray(), true)}
       ${x.bindStorageTexture('outputImage', 'write-only', low ? reconstructionData().indirectImages[0] : reconstructionData().images[0], true)}
       ${!low && store.reconstruction === ReconstructionFilter.ASVGF ? x.bindStorageTexture('probes', 'read-only', reconstructionData().probes[historyIndex()], true) : ''}
@@ -2323,7 +2398,8 @@ function createFramePipeline(
       ${reproject(store)}
       ${low ? x.bindVarBuffer('read-only-storage', 'geometryAnchors:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()]) : ''}
       ${diffuseActive() && !low ? x.bindVarBuffer('read-only-storage', 'diffuseGuides:array<DiffuseGuide>', reconstructionData().diffuseGuides[historyIndex()]) + '\n' + diffuseTypes : ''}
-      ${temporalShader(low ? ReconstructionFilter.SVGF : store.reconstruction, !usesSharedGI(store) && !diffuseActive() && !secondaryEnabled(), store.reconstructionOptions.fillHoles || emaNeedsGeometry(store.reconstructionOptions), store.reconstructionOptions, usesSharedGI(store) ? (diffuseActive() && !low ? 'directGI' : 'gi') : 'mc', low ? 'geometryAnchors' : 'currentReconstruction', diffuseActive() && !low, secondaryEnabled())}
+      ${gradientDomain() && !low ? x.bindVarBuffer('storage', 'domainField:array<vec4u>', reconstructionData().domain[0]) + domainEdgeShader(store.reconstructionOptions, cacheRecordWords(store), secondaryEnabled() && raySchedulerActive(store) ? secondaryCache.presentedPointOffset() : undefined) : ''}
+      ${temporalShader(low ? ReconstructionFilter.SVGF : store.reconstruction, !usesSharedGI(store) && !diffuseActive() && !secondaryEnabled(), store.reconstructionOptions.fillHoles || emaNeedsGeometry(store.reconstructionOptions), store.reconstructionOptions, usesSharedGI(store) ? (diffuseActive() && !low ? 'directGI' : 'gi') : 'mc', low ? 'geometryAnchors' : 'currentReconstruction', diffuseActive() && !low, secondaryEnabled(), !standaloneDomain())}
     `;
   const reconstructionPipeline = createMemo<ComputeStage | undefined>(
     (previous) => {
@@ -2412,6 +2488,14 @@ function createFramePipeline(
         ${x.bindVarBuffer('read-only-storage', 'guides:array<DiffuseGuide>', reconstructionData().diffuseGuides[historyIndex()])}
         ${diffuseComposeShader}
       `;
+            if (kind === 'direct' && gradientDomain())
+              return `
+              ${x.bindStorageTexture('inputImage', 'read-only', reconstructionData().images[input], true)}
+              ${x.bindStorageTexture('outputImage', 'write-only', reconstructionData().images[output], true)}
+              ${x.bindStorageTexture('rawImage', 'read-only', imageTextureArray(), true)}
+              ${x.bindVarBuffer('read-only-storage', 'domainField:array<vec4u>', reconstructionData().domain[0])}
+              ${poissonShader(store.reconstructionOptions.poissonScreen)}
+            `;
             const low = kind === 'indirect',
               hole = kind === 'hole';
             return `
@@ -2601,6 +2685,7 @@ function createFramePipeline(
     await gpu.profiling.async('rays.prepare', prepareRays);
     const view = viewMatrix();
     const motion =
+      !!pendingAnimation?.moved ||
       !mat4.exactEquals(view, prevView()) ||
       (previousFov !== undefined &&
         (previousFov !== store.camera.fov ||
@@ -2619,14 +2704,7 @@ function createFramePipeline(
       primaryGeometry: scheduled && primaryGeometryActive(store),
     };
     const rotationVisibilityReuse = canReuseRotationVisibility(
-      dirtyBounds &&
-        previousVisibilityFrame &&
-        previousVisibilityFrame.historyRevision + 1 === runtime.historyRevision
-        ? {
-            ...previousVisibilityFrame,
-            historyRevision: runtime.historyRevision,
-          }
-        : previousVisibilityFrame,
+      previousVisibilityFrame,
       visibilityFrame
     );
     const resetBloom = bloomInvalid || (runtime.counter === 0 && !motion);
@@ -2641,6 +2719,7 @@ function createFramePipeline(
     const tiles = frameTiles();
     const tileFloats = new Float32Array(tiles.data.buffer);
     for (let tile = 0; tile < tiles.count * tiles.batches; tile++) {
+      tileFloats[(tile * tiles.stride) / 4 + 10] = runtime.animation.time;
       tileFloats[(tile * tiles.stride) / 4 + 7] = store.pixelRenderProbability;
       tileFloats[(tile * tiles.stride) / 4 + 9] = store.reconstructionOptions
         .stochasticGather
@@ -2652,13 +2731,151 @@ function createFramePipeline(
       tiles.data[(tile * tiles.stride) / 4 + 5] = store.reprojection.debug
         ? 1
         : 0;
-      tiles.data[(tile * tiles.stride) / 4 + 8] =
-        Number(rotationVisibilityReuse) |
-        (relight ? 2 : 0) |
-        (dirtyBounds ? 4 : 0) |
-        (cleanupUnlit ? 8 : 0);
+      tiles.data[(tile * tiles.stride) / 4 + 8] = Number(
+        rotationVisibilityReuse
+      );
     }
     gpu.writeBuffer(tiles.buffer, 0, tiles.data);
+    if (previousMaterials) {
+      if (
+        scheduled &&
+        runtime.counter &&
+        rayEpoch === runtime.historyRevision &&
+        pointPool()
+      ) {
+        const previous = previousMaterials;
+        const update = await gpu.computePipelineAsync(
+          {
+            entryPoint: 'updatePatchLighting',
+            shader: (x) =>
+              computeShader(
+                x,
+                false,
+                true,
+                false,
+                sceneGPU.materialTextures,
+                true
+              ) +
+              x.bindVarBuffer(
+                'read-only-storage',
+                'previousMaterials:array<Material>',
+                previous
+              ) +
+              lightingDeltaShader(
+                cacheRecordWords(store),
+                sceneGPU.materialCount,
+                sceneGPU.lightCount,
+                sceneGPU.emitterCount > 0,
+                store.skybox === SkyboxType.Plain
+              ),
+          },
+          editPipeline
+        );
+        editPipeline = update.pipeline;
+        const edit = device.createCommandEncoder();
+        const local = () => {
+          const pass = edit.beginComputePass({
+            label: 'Cached lighting changes',
+          });
+          pass.setPipeline(update.pipeline);
+          update.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+          const count = Math.ceil(pointPool()!.capacity / 64);
+          pass.dispatchWorkgroups(
+            Math.min(count, 65535),
+            Math.ceil(count / 65535)
+          );
+          pass.end();
+        };
+        if (pathJobs)
+          pathJobs.encode(
+            edit,
+            0,
+            false,
+            store.pathCache.maxClusterSize,
+            store.pathCache.maxConnectionSize,
+            local
+          );
+        else local();
+        // Submit before the normal path pass reuses its stage uniforms.
+        device.queue.submit([edit.finish()]);
+      }
+      previousMaterials.destroy();
+      previousMaterials = undefined;
+    }
+    const animation = pendingAnimation;
+    if (animation) {
+      const upload = () => {
+        if (animation.moved) sceneGPU.updateGeometry(animation.deformed);
+        sceneGPU.updateLights();
+      };
+      if (
+        scheduled &&
+        pointPool() &&
+        runtime.counter &&
+        rayEpoch === runtime.historyRevision
+      ) {
+        const uniform = (motionParams ??= createUniformBuffer(
+          16,
+          'Patch motion parameters'
+        ));
+        const update = await gpu.computePipelineAsync(
+          {
+            entryPoint: 'movePatch',
+            shader: (x) =>
+              computeShader(x, false, true) +
+              x.bindVarBuffer('uniform', 'motionParams:vec4f', uniform) +
+              motionShader(
+                cacheRecordWords(store),
+                sceneGPU.emitterCount > 0,
+                store.skybox === SkyboxType.Plain
+              ),
+          },
+          motionPipeline
+        );
+        motionPipeline = update.pipeline;
+        // Queue order preserves the old pose until the first dispatch has
+        // read it and isolates the graph solve from ordinary job uniforms.
+        for (const after of [false, true]) {
+          if (after) upload();
+          device.queue.writeBuffer(
+            uniform,
+            0,
+            new Float32Array([
+              animation.dt,
+              Number(animation.moved),
+              Number(after),
+              0,
+            ])
+          );
+          const edit = device.createCommandEncoder();
+          const pass = edit.beginComputePass({
+            label: after ? 'Predict moved patches' : 'Capture patch anchors',
+          });
+          pass.setPipeline(update.pipeline);
+          update.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
+          const count = Math.ceil(pointPool()!.capacity / 64);
+          pass.dispatchWorkgroups(
+            Math.min(count, 65535),
+            Math.ceil(count / 65535)
+          );
+          pass.end();
+          if (after)
+            pathJobs?.encode(
+              edit,
+              0,
+              false,
+              store.pathCache.maxClusterSize,
+              store.pathCache.maxConnectionSize,
+              undefined,
+              false,
+              animation
+            );
+          device.queue.submit([edit.finish()]);
+        }
+      } else upload();
+      pendingAnimation = undefined;
+    }
+    lastSceneTime = runtime.animation.time;
     incrementCounter();
     const submittedHistory = currentGeometryData();
     const submittedIndex = historyIndex();
@@ -2670,16 +2887,7 @@ function createFramePipeline(
     );
     pointPool()?.begin(encoder, runtime.counter <= 1);
     sparsePrimary()?.begin(encoder, submittedIndex, runtime.counter <= 1);
-    // The D3D12 backend can hang on the first unfenced optical frame even
-    // with one pool buffer. Splitting queue submissions alone was insufficient.
-    // WebGPU exposes no backend identifier, so scope this workaround to Windows.
-    const opticalJobs =
-      scheduled &&
-      usesDirectionalPBR(store) &&
-      store.reprojection.pathReprojection;
-    const waitForStages =
-      !!pointPool()?.requiresPageFences ||
-      (opticalJobs && navigator.userAgent.includes('Windows'));
+    const waitForStages = !!pointPool()?.requiresPageFences;
     const stageDiagnostics =
       import.meta.env.DEV &&
       new URLSearchParams(location.search).has('gpu-stages');
@@ -2710,20 +2918,13 @@ function createFramePipeline(
     const geometryChanged =
       primaryGeometryChanged || otherGeometryChanged || retryGeometry;
     if (
-      scheduled &&
-      usesDirectionalPBR(store) &&
-      store.reprojection.pathReprojection &&
-      runtime.counter > 1 &&
-      motion
+      geometryChanged ||
+      motion ||
+      previousVisibilityFrame?.historyRevision !== runtime.historyRevision
     )
-      dispatchRayExtra(encoder, 'rayReprojectPlanar', pointPool()!.capacity);
+      visibilityMips.invalidate();
     if (secondaryEnabled())
-      secondaryCache.begin(
-        encoder,
-        dispatchRescue,
-        geometryChanged || relight || cleanupUnlit,
-        dirtyBounds
-      );
+      secondaryCache.begin(encoder, dispatchRescue, geometryChanged);
     if (!scheduled) {
       // Bound expensive jobs by estimated path segments across pass boundaries.
       // Ordinary scenes share a submission until that budget is reached. City
@@ -2789,7 +2990,7 @@ function createFramePipeline(
       if (stageDiagnostics || waitForStages)
         await finishStage('cache geometry and reprojection');
       const splitRaySubmissions =
-        opticalJobs && !waitForStages && !stageDiagnostics;
+        scheduled && !waitForStages && !stageDiagnostics;
       // Other single-buffer optical workloads can queue these stages asynchronously.
       if (splitRaySubmissions) await submitIntermediate(false);
       const rayEncodeEnd = gpu.profiling.scope('rays.encode');
@@ -2808,6 +3009,15 @@ function createFramePipeline(
       const pixels = runtime.view[0] * runtime.view[1];
       const allowance = rayAllowance();
       setRuntime('rays', 'allowance', allowance);
+      const resetPaths =
+        rayEpoch !== runtime.historyRevision || runtime.counter <= 1;
+      const connections = pathJobs
+        ? Math.min(
+            pathJobs.capacity,
+            Math.floor((allowance * store.pathCache.percent) / 100)
+          )
+        : 0;
+      const traceAllowance = allowance - connections;
       if (rayEpoch !== runtime.historyRevision) {
         p.reset(encoder);
 
@@ -2817,12 +3027,12 @@ function createFramePipeline(
       if (stageDiagnostics || waitForStages) await finishStage('ray job setup');
       q.begin(
         encoder,
-        allowance,
+        traceAllowance,
         store.rayBudget.unit,
         runtime.historyRevision,
         sampling.clock.frame
       );
-      const batches = Math.ceil(allowance / r.capacity);
+      const batches = Math.ceil(traceAllowance / r.capacity);
       for (let batch = 0; batch < batches; batch++) {
         secondaryCache.rayBeginBatch(encoder);
         p.encode(encoder);
@@ -2842,8 +3052,6 @@ function createFramePipeline(
         if (stageDiagnostics || waitForStages)
           await finishStage('ray tracing batch ' + batch);
         else if (splitRaySubmissions) await submitIntermediate(false);
-        if (usesDirectionalPBR(store) && store.reprojection.pathReprojection)
-          dispatchRayExtra(encoder, 'rayBuildOptics', r.freshSlots);
         secondaryCache.rayCommitBatch(encoder, dispatchRescue);
         if (stageDiagnostics || waitForStages)
           await finishStage('sample admission batch ' + batch);
@@ -2852,6 +3060,16 @@ function createFramePipeline(
         else dispatchRayExtra(encoder, 'rayAccumulateFresh', r.freshSlots);
         if (splitRaySubmissions) await submitIntermediate(false);
       }
+      // Only observe canonical points after admission has finished for every batch.
+      pathJobs?.encode(
+        encoder,
+        connections,
+        resetPaths,
+        store.pathCache.maxClusterSize,
+        store.pathCache.maxConnectionSize,
+        undefined,
+        traceAllowance > 0 || motion || geometryChanged
+      );
       gpu.profiling.count('rays.batches', batches);
       gpu.profiling.count('rays.allowance', allowance);
       rayEncodeEnd();
@@ -3164,9 +3382,6 @@ function createFramePipeline(
     if (secondaryEnabled()) secondaryCache.finish();
     setRenderJSTime(performance.now() - now);
     setPrevView(view);
-    cleanupUnlit = relight;
-    relight = false;
-    dirtyBounds = undefined;
     previousVisibilityFrame = visibilityFrame;
     previousFov = store.camera.fov;
     previousOrientation = store.camera.fovOrientation;
@@ -3209,6 +3424,31 @@ function createFramePipeline(
     },
     readPointPool: (offset = 0, size?: number) =>
       pointPool()?.readBytes(offset, size),
+    queryVisibilityMips: (
+      queries: readonly MipSegment[],
+      options?: MipOptions
+    ) => {
+      if (
+        !lastHistory ||
+        !geometryMaps.active() ||
+        !secondaryEnabled() ||
+        previousVisibilityFrame?.historyRevision !== runtime.historyRevision ||
+        !mat4.exactEquals(viewMatrix(), prevView()) ||
+        previousFov !== store.camera.fov ||
+        previousOrientation !== store.camera.fovOrientation ||
+        !runtime.counter
+      )
+        throw Error(
+          'Render current multilayer geometry before querying visibility mipmaps.'
+        );
+      return visibilityMips.query(
+        secondaryCache.visibilityGrids(),
+        !!secondaryCache.rayLayout()?.native,
+        queries,
+        options
+      );
+    },
+    releaseVisibilityMips: visibilityMips.release,
     queryVisibility: async (
       queries: readonly VisibilityQuery[],
       reference = false
@@ -3254,23 +3494,33 @@ function createFramePipeline(
     inspectSecondary: () => secondaryCache.inspect(),
     inspectSecondaryMetrics: () => secondaryCache.metrics(),
     inspectSecondaryFailures: () => secondaryCache.failures(),
-    invalidateCache: (lightsOnly: boolean, bounds?: Float32Array) => {
+    queueLightingEdit,
+    queueAnimation: (
+      kind: 'geometry' | 'transforms' | 'lights',
+      bounds?: Float32Array
+    ) => {
       bloomInvalid = true;
+      const moved = kind !== 'lights',
+        deformed = kind === 'geometry';
+      const dt = runtime.animation.time - lastSceneTime;
       if (
-        runtime.counter === 0 ||
+        !runtime.counter ||
+        !raySchedulerActive(store) ||
+        !pointPool() ||
         previousVisibilityFrame?.historyRevision !== runtime.historyRevision ||
-        !secondaryCache.canRefreshLighting() ||
-        (!lightsOnly &&
-          (bounds?.length !== 12 || !bounds.every(Number.isFinite)))
+        (moved && (!store.reprojection.enabled || dt === 0))
       ) {
-        relight = cleanupUnlit = false;
-        dirtyBounds = undefined;
+        if (moved) sceneGPU.updateGeometry(deformed);
+        sceneGPU.updateLights();
         state.resetCounter();
         return;
       }
-      relight = true;
-      dirtyBounds = lightsOnly ? undefined : bounds;
-      if (!lightsOnly) setRuntime('historyRevision', (v) => v + 1);
+      pendingAnimation = { dt: dt || -1, moved, deformed, bounds };
+      if (moved) {
+        // Rebuild raster maps for the new pose without clearing the graph.
+        if (rayEpoch === runtime.historyRevision) rayEpoch++;
+        setRuntime('historyRevision', (v) => v + 1);
+      }
     },
     async captureLinear(layer = 0): Promise<CapturedLinearFrame> {
       if (!lastHistory || !geometryData().includes(lastHistory))
@@ -3579,6 +3829,11 @@ export async function createRenderer(
   let active:
     | {
         readonly debugPointPool: PointPool | undefined;
+        queryVisibilityMips: (
+          queries: readonly MipSegment[],
+          options?: MipOptions
+        ) => ReturnType<ReturnType<typeof createVisibilityMips>['query']>;
+        releaseVisibilityMips: () => void;
         queryVisibility: (
           queries: readonly VisibilityQuery[],
           reference?: boolean
@@ -3614,16 +3869,21 @@ export async function createRenderer(
         inspectSecondaryFailures: ReturnType<
           typeof createSecondaryCache
         >['failures'];
-        invalidateCache: (lightsOnly: boolean, bounds?: Float32Array) => void;
+        queueLightingEdit: () => void;
+        queueAnimation: (
+          kind: 'geometry' | 'transforms' | 'lights',
+          bounds?: Float32Array
+        ) => void;
         inspectSamples: (
           x: number,
           y: number,
           layer?: number
         ) => Promise<SampleInspection>;
         dispose: () => void;
+        emitterWeights: readonly number[];
         input: RenderScene;
         updateGeometry: (deformed?: boolean) => void;
-        updateLights: () => void;
+        updateLights: (materialsChanged?: boolean) => void;
       }
     | undefined;
   let previousMotionCamera: CameraPose | undefined;
@@ -3745,6 +4005,7 @@ export async function createRenderer(
       active = {
         ...pipeline,
         input,
+        emitterWeights: geometry.emitterWeights,
         updateGeometry: geometry.updateGeometry,
         updateLights: materials.updateLights,
         dispose() {
@@ -3811,6 +4072,22 @@ export async function createRenderer(
       const token = ++generation;
       return schedule(() => loadScene(input, token, signal));
     },
+    updateLighting: (change: LightingEdit) =>
+      schedule(async () => {
+        if (!active) throw Error('Load a scene before editing lighting');
+        const edit = applyLightingEdit(
+          active.input,
+          change,
+          active.emitterWeights
+        );
+        if (edit.reload) {
+          await loadScene(edit.scene);
+        } else if (edit.changed) {
+          active.queueLightingEdit();
+          edit.commit();
+          active.updateLights(!!change.materials?.length);
+        }
+      }),
     unloadScene: () => {
       generation++;
       return schedule(async () => {
@@ -3879,6 +4156,16 @@ export async function createRenderer(
       schedule(async () => active?.inspectSecondaryMetrics() ?? null),
     inspectSecondaryFailures: () =>
       schedule(async () => active?.inspectSecondaryFailures() ?? null),
+    queryVisibilityMips: (
+      queries: readonly MipSegment[],
+      options?: MipOptions
+    ) =>
+      schedule(async () => {
+        if (!active) throw Error('Load a scene before querying visibility.');
+        return active.queryVisibilityMips(queries, options);
+      }),
+    releaseVisibilityMips: () =>
+      schedule(async () => active?.releaseVisibilityMips()),
     queryVisibility: (queries: readonly VisibilityQuery[], reference = false) =>
       schedule(async () => {
         if (!active) throw Error('Load a scene before querying visibility.');
@@ -3957,13 +4244,10 @@ export async function createRenderer(
             animation.loop
           );
           if (changed && changed !== 'camera') {
-            active.invalidateCache(
-              changed === 'lights',
-              active.input.visibilityBounds
+            active.queueAnimation(
+              changed,
+              active.input.connectionBounds ?? active.input.visibilityBounds
             );
-            if (changed !== 'lights')
-              active.updateGeometry(changed === 'geometry');
-            active.updateLights();
           }
           if (animation.followCamera && active.input.cameras?.length) {
             const camera = active.input.cameras[0];

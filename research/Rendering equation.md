@@ -7,7 +7,7 @@ To describe visual appearance of the scene we have to first define ground rules 
 This process can be view in multiple different perspectives:
 * An integral over all paths from source to sensor
 * A differential equation considering change of radiosity at a point.
-* An explicit equation considering radiosity at a point incoming from a particular direction.
+* An explicit equation considering radiosity at a point incoming from a particular direction or surface patch.
 * Wave equation capturing wave-optics effects like diffraction.
 
 Each formulation is suitable to a different rendering problem domain, thus a combination of such formulations if usually required for closed form solutions and efficient evaluation.

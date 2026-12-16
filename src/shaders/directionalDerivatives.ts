@@ -38,7 +38,12 @@ export function directionalDerivativeShader(source: string, words: number) {
     `${sample}.${directionalGradientField(i)}`;
   const h = (sample: string, i: number, j: number) =>
     `${sample}.${directionalHessianField(i, j)}`;
-  const taylor = `fn directionalTaylor(sample:HistorySample,query:HistorySample)->vec3f{
+  const taylor =
+    'gaussian' in f && f.gaussian
+      ? `fn directionalTaylor(sample:HistorySample,query:HistorySample)->vec3f{
+    return patchConditional(sample,patchUV(query.position,sample.faceIdx,sample.objectIdx),query.direction,false);
+  }`
+      : `fn directionalTaylor(sample:HistorySample,query:HistorySample)->vec3f{
     ${f.physical ? 'if !directionalCompatible(sample,query){return sample.contribution;}' : ''}let chart=radianceGradientChart(sample.faceIdx,sample.objectIdx);if !chart.valid{return sample.contribution;}
     let delta=vec4f(radianceGradientUV(chart,query.position-sample.position),directionalCoordinates(query)-directionalCoordinates(sample));
     var value=sample.contribution;
@@ -123,7 +128,7 @@ export function directionalDerivativeShader(source: string, words: number) {
     var raw:array<u32,${words}>;for(var w=0u;w<${words}u;w++){raw[w]=pointPoolLoad(at+w);}let sample=auxSparseDecode(raw);var query=sample;query.position=point.position;
     if point.directionPDF!=0.{query.direction=point.direction;}
     ${f.physical ? 'query.directionOutgoing=point.directionOutgoing;query.directionTransport=point.directionTransport;query.directionPDF=point.directionPDF;query.directionDirect=point.directionDirect;' : ''}
-    query.contribution=directionalTaylor(sample,query);return RadianceGradientLookup(true,directionalPresented(query));`
+    query.contribution=directionalTaylor(sample,query);${'gaussian' in f && f.gaussian ? 'query.directionTransport=point.patchGain*query.contribution;query.directionUpdates=0u;' : ''}return RadianceGradientLookup(true,directionalPresented(query));`
   );
   return (
     source +

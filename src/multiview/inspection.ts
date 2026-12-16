@@ -1,6 +1,27 @@
 import type { CacheLayout, V3 } from './projection';
 import { directionalHessianOffset } from '../sparseHistory';
 export type RadianceDerivatives = {
+  gaussian?: {
+    mean: number[];
+    covariance: number[][];
+    observations: number;
+    weightSum: number;
+    weightSquaredSum: number;
+    weightVariance: number;
+    effectiveSamples: number;
+    incomingVariance: number[];
+    gradient?: {
+      throughput: number[];
+      radiance: number[];
+      throughputVariance: number[];
+      radianceVariance: number[];
+      covariance: number[];
+      observations: number;
+    };
+    gain: number[];
+    transmission: boolean;
+    delta: boolean;
+  };
   direction?: number[];
   directionPDF?: number;
   directionDirect?: number[];
@@ -42,12 +63,77 @@ export function readRadianceDerivatives(
     hessian: number;
     directional?: boolean;
     physical?: boolean;
+    gaussian?: boolean;
+    temporal?: number;
     direction?: number;
     connection?: number;
   }
 ): RadianceDerivatives {
   const rgb = (at: number) =>
     Array.from(values.subarray(offset + at, offset + at + 3));
+  if (fields.gaussian) {
+    const t = fields.temporal;
+    const d = fields.direction!,
+      base = offset + d;
+    const observations = new Uint32Array(
+      values.buffer,
+      values.byteOffset,
+      values.length
+    )[base + 7];
+    const weightSum = values[base + 15],
+      weightSquaredSum = values[base + 16];
+    const covariance = Array.from({ length: 10 }, (_, i) =>
+      Array.from({ length: 10 }, (_, j) => {
+        const a = Math.min(i, j);
+        return values[base + 27 + (a * (19 - a)) / 2 + Math.max(i, j)];
+      })
+    );
+    const direct = rgb(d + 4),
+      transport = rgb(d + 11);
+    return {
+      direction: rgb(d),
+      directionDirect: direct,
+      directionOutgoing: rgb(d + 8),
+      directionTransport: transport,
+      directionUpdates: observations,
+      directionObservations: new Uint32Array(
+        values.buffer,
+        values.byteOffset,
+        values.length
+      )[base + 14],
+      gaussian: {
+        mean: [...values.subarray(base + 20, base + 27), ...rgb(4)],
+        covariance,
+        observations,
+        weightSum,
+        weightSquaredSum,
+        weightVariance:
+          observations > 1
+            ? Math.max(
+                0,
+                (weightSquaredSum - weightSum ** 2 / observations) /
+                  (observations - 1)
+              )
+            : 0,
+        effectiveSamples:
+          weightSquaredSum > 0 ? weightSum ** 2 / weightSquaredSum : 0,
+        incomingVariance: [7, 8, 9].map((i) => covariance[i][i]),
+        gradient: t
+          ? {
+              throughput: rgb(t),
+              radiance: rgb(t + 3),
+              throughputVariance: rgb(t + 6),
+              radianceVariance: rgb(t + 9),
+              covariance: rgb(t + 12),
+              observations: values[offset + t + 15],
+            }
+          : undefined,
+        gain: rgb(d + 17),
+        transmission: Math.abs(values[base + 3]) === 2,
+        delta: values[base + 3] < 0,
+      },
+    };
+  }
   return {
     ...(fields.directional
       ? {

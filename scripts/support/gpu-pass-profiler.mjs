@@ -90,7 +90,7 @@ export function createGpuPassProfiler(device) {
       spanGpuMs = 0;
       recording = true;
     },
-    async end() {
+    async end(timeline) {
       recording = false;
       if (!records.length) return {};
       const bytes = records.length * 16;
@@ -127,6 +127,7 @@ export function createGpuPassProfiler(device) {
             end = times[record.index + 1];
           if (!begin || end < begin)
             throw Error('Invalid timestamp: ' + record.name);
+          if (timeline) timeline.push({ name: record.name, begin, end });
           const stage = (stages[record.name] ??= { passes: 0, gpuMs: 0 });
           stage.passes++;
           stage.gpuMs += Number(end - begin) / 1e6;

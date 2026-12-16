@@ -72,6 +72,7 @@ it('compiles all reconstruction passes and releases resources when disabled', as
       ReconstructionFilter.Bilateral,
       ReconstructionFilter.Atrous,
       ReconstructionFilter.SVGF,
+      ReconstructionFilter.GradientDomain,
       ReconstructionFilter.ASVGF,
     ]) {
       renderer.debugGPU!.device.pushErrorScope('validation');
@@ -85,9 +86,11 @@ it('compiles all reconstruction passes and releases resources when disabled', as
       expect(reconstructionResources.length).toBe(
         filter === ReconstructionFilter.None
           ? 0
-          : filter === ReconstructionFilter.ASVGF
-            ? 6
-            : 4
+          : filter === ReconstructionFilter.GradientDomain
+            ? 3
+            : filter === ReconstructionFilter.ASVGF
+              ? 6
+              : 4
       );
       expect(errors).toEqual([]);
       expect(state.runtime.error).toBe('');

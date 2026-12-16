@@ -171,6 +171,62 @@ it('edits adaptive dispatch sizes without resetting history and fits the narrow 
     fixed.value = '7';
     fixed.dispatchEvent(new Event('change', { bubbles: true }));
     expect(appState.store.rayBudget.fixed).toBe(7);
+    const paths = [...host.querySelectorAll('#panel-Render summary')].find(
+      (s) => s.textContent === 'Path connections'
+    )!.parentElement as HTMLDetailsElement;
+    expect(paths.parentElement).toBe(section.parentElement);
+    paths.open = true;
+    const connectionSize = [...paths.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('Max connection size'))!
+      .querySelector('input')!;
+    expect(connectionSize.value).toBe('4');
+    connectionSize.value = '2';
+    connectionSize.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.pathCache.maxConnectionSize).toBe(2);
+    const clustering = [...paths.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('Cluster fully connected paths'))!
+      .querySelector('input')!;
+    expect(clustering.checked).toBe(true);
+    const maxSize = [...paths.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('Max cluster size'))!
+      .querySelector('input')!;
+    expect(maxSize.value).toBe('4');
+    maxSize.value = '8';
+    maxSize.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.pathCache.maxClusterSize).toBe(8);
+    const clusterLimit = [...paths.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('Cluster storage limit'))!
+      .querySelector('input')!;
+    expect(clusterLimit.value).toBe('1024');
+    clusterLimit.value = '23';
+    clusterLimit.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.pathCache.clusterCapacity).toBe(23);
+    expect(
+      paths.querySelector<HTMLSelectElement>(
+        '[aria-label="Cluster retention"]'
+      )!.value
+    ).toBe('mutual-throughput');
+    clustering.click();
+    expect(appState.store.pathCache.clustering).toBe(false);
+    const jobShare = [...paths.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('Path job share'))!
+      .querySelector('input')!;
+    jobShare.value = '10';
+    jobShare.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.pathCache.percent).toBe(10);
+    const limit = [...paths.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('Path connection limit'))!
+      .querySelector('input')!;
+    limit.value = '123';
+    limit.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(appState.store.pathCache.capacity).toBe(123);
+    expect(
+      paths.querySelector<HTMLSelectElement>('[aria-label="Path retention"]')!
+        .value
+    ).toBe('throughput');
+    paths.querySelector<HTMLButtonElement>('button.reset')!.click();
+    expect(appState.store.pathCache).toEqual(defaultSettings.pathCache);
+    expect(appState.store.rayBudget.fixed).toBe(7);
     expect(appState.runtime.historyRevision).toBe(revision);
     expect(section.textContent).not.toContain('lighting queries');
     expect(section.textContent).not.toContain('credits');
@@ -421,6 +477,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       'À-trous',
       'SVGF',
       'A-SVGF',
+      'Gradient Domain',
     ]);
     reconstruction.value = String(ReconstructionFilter.ASVGF);
     reconstruction.dispatchEvent(new Event('change', { bubbles: true }));
@@ -437,6 +494,16 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     edit('Gradient probe spacing (px)', '4');
     expect(appState.store.reconstructionOptions.iterations).toBe(3);
     expect(appState.store.reconstructionOptions.gradientTileSize).toBe(4);
+    reconstruction.value = String(ReconstructionFilter.GradientDomain);
+    reconstruction.dispatchEvent(new Event('change', { bubbles: true }));
+    edit('Poisson iterations', '5');
+    edit('Original color weight', '0.75');
+    edit('Relative contrast threshold', '0.2');
+    expect(appState.store.reconstructionOptions).toMatchObject({
+      poissonIterations: 5,
+      poissonScreen: 0.75,
+      poissonContrast: 0.2,
+    });
     reconstruction.value = String(ReconstructionFilter.Gaussian);
     reconstruction.dispatchEvent(new Event('change', { bubbles: true }));
     expect(reconstructionSection.textContent).not.toContain(
@@ -444,6 +511,9 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     );
     expect(reconstructionSection.textContent).not.toContain(
       'Wavelet iterations'
+    );
+    expect(reconstructionSection.textContent).not.toContain(
+      'Poisson iterations'
     );
     edit('Spatial sigma (px)', '0.85');
     expect(appState.store.reconstructionOptions.gaussianSigma).toBe(0.85);
@@ -493,33 +563,14 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.store.reconstructionOptions.gatherStopProbability).toBe(
       defaultSettings.reconstructionOptions.gatherStopProbability
     );
-    expect(input('Store UV Jacobian').checked).toBe(
-      defaultSettings.reconstructionOptions.storeJacobian
-    );
-    expect(input('Store UV Hessian').checked).toBe(
-      defaultSettings.reconstructionOptions.storeHessian
-    );
+    expect(host.textContent).not.toContain('Store UV Jacobian');
+    expect(host.textContent).not.toContain('Store UV Hessian');
     expect(input('Fill empty cache cells after reprojection').checked).toBe(
       defaultSettings.reconstructionOptions.cacheFill
     );
     if (input('Fill empty cache cells after reprojection').checked)
       input('Fill empty cache cells after reprojection').click();
-    if (!input('Store UV Jacobian').checked) input('Store UV Jacobian').click();
-    if (input('Store UV Hessian').checked) input('Store UV Hessian').click();
-    expect(input('Store UV Jacobian').closest('details')).toBe(
-      disclosure('Sampling')
-    );
-    expect(input('Store UV Hessian').closest('details')).toBe(
-      disclosure('Sampling')
-    );
-    input('Store UV Jacobian').click();
-    input('Store UV Hessian').click();
-    expect(appState.store.reconstructionOptions.storeJacobian).toBe(false);
-    expect(appState.store.reconstructionOptions.storeHessian).toBe(true);
-    input('Store UV Hessian').click();
-    expect(appState.store.reconstructionOptions.storeHessian).toBe(false);
-    expect(input('UV-gradient gap reconstruction')).toBeTruthy();
-    input('Store UV Jacobian').click();
+    expect(input('Gaussian patch gap reconstruction')).toBeTruthy();
     input('Pixel color EMA').click();
     expect(input('EMA samples').valueAsNumber).toBe(
       2 / defaultSettings.reconstructionOptions.emaRate - 1
@@ -562,13 +613,13 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     input('Pixel color EMA').click();
     input('Fill unsampled pixels').click();
     expect(appState.store.reconstructionOptions.fillHoles).toBe(true);
-    if (input('UV-gradient gap reconstruction').checked)
-      input('UV-gradient gap reconstruction').click();
+    if (input('Gaussian patch gap reconstruction').checked)
+      input('Gaussian patch gap reconstruction').click();
     const gradientRevision = appState.runtime.historyRevision;
-    input('UV-gradient gap reconstruction').click();
+    input('Gaussian patch gap reconstruction').click();
     expect(appState.store.reconstructionOptions.uvGradientFill).toBe(true);
     expect(appState.runtime.historyRevision).toBe(gradientRevision);
-    expect(input('UV-gradient gap reconstruction').closest('details')).toBe(
+    expect(input('Gaussian patch gap reconstruction').closest('details')).toBe(
       disclosure('Reconstruction')
     );
     const cacheFillRevision = appState.runtime.historyRevision;
@@ -578,8 +629,8 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     input('Fill empty cache cells after reprojection').click();
     expect(appState.store.reconstructionOptions.cacheFill).toBe(true);
     expect(appState.store.reconstructionOptions.uvGradientFill).toBe(true);
-    expect(input('UV-gradient gap reconstruction').checked).toBe(true);
-    expect(input('UV-gradient gap reconstruction').disabled).toBe(true);
+    expect(input('Gaussian patch gap reconstruction').checked).toBe(true);
+    expect(input('Gaussian patch gap reconstruction').disabled).toBe(true);
     expect(appState.runtime.historyRevision).toBe(cacheFillRevision);
     expect(
       input('Fill empty cache cells after reprojection').closest('details')
@@ -590,9 +641,9 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.store.reconstructionOptions.cacheFill).toBe(true);
     input('Fill empty cache cells after reprojection').click();
     expect(appState.store.reconstructionOptions.cacheFill).toBe(false);
-    expect(input('UV-gradient gap reconstruction').disabled).toBe(false);
+    expect(input('Gaussian patch gap reconstruction').disabled).toBe(false);
     expect(appState.store.reconstructionOptions.uvGradientFill).toBe(true);
-    input('UV-gradient gap reconstruction').click();
+    input('Gaussian patch gap reconstruction').click();
     expect(appState.store.reconstructionOptions.uvGradientFill).toBe(false);
     edit('Hole-filling passes', '3');
     edit('First hole-filling step (px)', '2');
@@ -856,14 +907,8 @@ it('exposes directional GI scheduling controls without legacy transport', () => 
     expect(label('Visibility neighbors/sample')).toBeUndefined();
     expect(label('Progressive cached bounces (experimental)')).toBeUndefined();
     appState.setSettings({ reprojection: { secondaryPlanes: true } });
-    const warm = label('Warm start new GI points')!.querySelector('input')!;
-    expect(warm.checked).toBe(true);
-    const warmRevision = appState.runtime.historyRevision;
-    warm.click();
-    expect(appState.store.gi.warmStart).toBe(false);
-    expect(appState.runtime.historyRevision).toBe(warmRevision);
-    warm.click();
-    expect(appState.store.gi.warmStart).toBe(true);
+    expect(label('Warm start new GI points')).toBeUndefined();
+    expect(label('Step gain')).toBeUndefined();
     const coherent = label('Coherent GI rays')!.querySelector('input')!;
     expect(coherent.checked).toBe(true);
     const coherenceRevision = appState.runtime.historyRevision;
@@ -877,9 +922,9 @@ it('exposes directional GI scheduling controls without legacy transport', () => 
     expect(resolution.validity.valid).toBe(true);
     resolution.dispatchEvent(new Event('change', { bubbles: true }));
     expect(appState.store.resolutionScale).toBe(0.25);
-    expect(label('Step gain')!.querySelector('input')!.validity.valid).toBe(
-      true
-    );
+    expect(
+      label('Residual error EMA rate')!.querySelector('input')!.validity.valid
+    ).toBe(true);
     expect(document.pointerLockElement).toBeNull();
   } finally {
     dispose();

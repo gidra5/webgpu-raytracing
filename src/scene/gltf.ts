@@ -48,6 +48,8 @@ export type SceneAsset = {
   clips?: AnimationClip[];
   /** World-space bounds before and after the most recent geometry update. */
   visibilityBounds?: Float32Array;
+  /** One old and one new world AABB per moved instance, in six-float rows. */
+  connectionBounds?: Float32Array;
   evaluate?: (
     clip: number,
     time: number,
@@ -548,13 +550,20 @@ export function sceneFromDocument(
   ];
   let signature = '';
   const visibilityBounds = clips.length ? new Float32Array(12) : undefined;
+  let connectionBounds = new Float32Array(0);
   const deforming = new Set(deformers.map((d) => d.model));
   function unionBounds(changed: Model[], offset: number) {
     const values = visibilityBounds!;
     values.fill(Infinity, offset, offset + 3);
     values.fill(-Infinity, offset + 3, offset + 6);
+    if (offset === 0 && connectionBounds.length !== changed.length * 12)
+      connectionBounds = new Float32Array(changed.length * 12);
+    let at = offset;
     for (const model of changed) {
       const { min, max } = instanceBounds(model);
+      connectionBounds.set(min, at);
+      connectionBounds.set(max, at + 3);
+      at += 12;
       for (let axis = 0; axis < 3; axis++) {
         values[offset + axis] = Math.min(values[offset + axis], min[axis]);
         values[offset + 3 + axis] = Math.max(
@@ -568,6 +577,9 @@ export function sceneFromDocument(
     name,
     models,
     visibilityBounds,
+    get connectionBounds() {
+      return connectionBounds;
+    },
     materials: sceneMaterials,
     textures: textures.map((t) => ({
       name: t.getName(),

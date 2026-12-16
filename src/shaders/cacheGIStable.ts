@@ -94,7 +94,7 @@ export function stableCacheGISeeds(words: number, freshCreators = false) {
         : 'let point=rescueInvocation(id);if point>=pointPool.capacity{return;}'
     }
     let base=point*${words}u;
-    ${fields.physical ? `if pointPoolLoad(base+${fields.connection + 14}u)!=0u{return;}` : ''}
+
     // Almost every point is already established. Reject it using just its
     // birth word, without loading geometry, radiance or the reference mark.
     if pointPoolLoad(base+8u)!=frame.counter+1u{return;}

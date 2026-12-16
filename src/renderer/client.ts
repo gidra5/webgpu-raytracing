@@ -351,6 +351,8 @@ export async function createWorkerRenderer(
       captureLinear: (layer = 0) =>
         request({ method: 'captureLinear', layer })
           .promise as Promise<CapturedLinearFrame>,
+      updateLighting: (change: import('../scene/lightingEdit').LightingEdit) =>
+        request({ method: 'updateLighting', change }).promise,
       restartSampling: () => request({ method: 'restartSampling' }).promise,
       resize() {
         if (!paused && !loading && scene()) frames.offer(0);

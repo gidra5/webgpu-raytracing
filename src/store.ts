@@ -3,7 +3,7 @@ import { batch, createRoot, createMemo, type Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import type { GPUMemoryReport } from './gpuMemory';
 import { emptyVisibilityDiagnostics } from './visibility/types';
-import { OPTICAL_PATH_WORDS } from './shaders/opticalPath';
+import { patchStride } from './gaussian';
 import {
   defaultMultiviewSettings,
   validateMultiview,
@@ -47,6 +47,7 @@ export enum ReconstructionFilter {
   Atrous,
   SVGF,
   ASVGF,
+  GradientDomain,
 }
 export enum EMAMotionMode {
   'Discard history',
@@ -70,8 +71,9 @@ export const defaultReconstructionOptions = {
   gatherStopProbability: 0.5,
   uvGradientFill: false,
   cacheFill: false,
-  storeJacobian: true,
-  storeHessian: true,
+  // Deprecated input keys tolerated for older capture files.
+  storeJacobian: false,
+  storeHessian: false,
   neighborAnchors: false,
   neighborMinimum: 5,
   neighborNormal: 0.95,
@@ -99,6 +101,9 @@ export const defaultReconstructionOptions = {
   historyNormal: 0.8,
   historyDepth: 2,
   backgroundAgreement: 0.99,
+  poissonIterations: 8,
+  poissonScreen: 0.35,
+  poissonContrast: 0.35,
   gradientTileSize: 3,
   gradientRadius: 1,
   gradientSigma: 1,
@@ -140,6 +145,30 @@ const parameter = (
   step?: number
 ) => ({ key, label, methods, min, max, step });
 export const reconstructionParameters = [
+  parameter(
+    'poissonIterations',
+    'Poisson iterations',
+    [ReconstructionFilter.GradientDomain],
+    1,
+    32,
+    1
+  ),
+  parameter(
+    'poissonScreen',
+    'Original color weight',
+    [ReconstructionFilter.GradientDomain],
+    0.01,
+    8,
+    0.01
+  ),
+  parameter(
+    'poissonContrast',
+    'Relative contrast threshold',
+    [ReconstructionFilter.GradientDomain],
+    0.01,
+    2,
+    0.01
+  ),
   parameter('radius', 'Kernel radius (px)', basicFilters, 0, 8, 1),
   parameter(
     'gaussianSigma',
@@ -176,7 +205,7 @@ export const reconstructionParameters = [
   parameter('fillHoles', 'Fill unsampled pixels', []),
   parameter('stochasticGather', 'Stochastic presentation gather', []),
   parameter('gatherStopProbability', 'Gather stop probability', [], 0, 1, 0.01),
-  parameter('uvGradientFill', 'UV-gradient gap reconstruction', []),
+  parameter('uvGradientFill', 'Gaussian patch gap reconstruction', []),
   parameter('cacheFill', 'Fill empty cache cells after reprojection', []),
   parameter('storeJacobian', 'Store radiance Jacobian', []),
   parameter('storeHessian', 'Store radiance Hessian', []),
@@ -406,8 +435,7 @@ export const defaultSettings = {
   sunDirection: [1, 1, 1] as number[],
   reprojection: {
     enabled: true,
-    pathReprojection: true,
-    // Compact RGB-free optical records retain the former 3 GiB population.
+    pathReprojection: false,
     pointPoolMiB: 2328,
     secondaryPlanes: true,
     secondaryViews: true,
@@ -429,6 +457,16 @@ export const defaultSettings = {
   depthLayer: 0,
   resolutionScale: 1,
   pixelRenderProbability: 1,
+  pathCache: {
+    clustering: true,
+    maxClusterSize: 4,
+    clusterCapacity: 1024,
+    clusterRetention: 'mutual-throughput' as const,
+    maxConnectionSize: 4,
+    capacity: 4096,
+    percent: 0,
+    retention: 'throughput' as const,
+  },
   rayBudget: {
     enabled: true,
     // Compatibility with saved settings; dispatch budgets count jobs.
@@ -555,7 +593,7 @@ export type SettingsPatch = {
     ? Partial<RendererSettings[K]>
     : RendererSettings[K];
 };
-/** Gradient records belong to the adaptive diffuse cache. Compatibility
+/** Gaussian patches belong to the adaptive cache. Compatibility
  * renderers retain their compact record layouts and camera behavior. */
 export function usesAdaptiveCache(s: RendererSettings) {
   return (
@@ -567,45 +605,33 @@ export function usesAdaptiveCache(s: RendererSettings) {
     !s.motionBlur.enabled
   );
 }
-// Preserve the requested derivatives while omitting their record payload when
-// no rendering pass consumes them. Optical path gradients are separate data.
-const hasRadianceDerivativeConsumer = (s: RendererSettings) =>
-  usesSharedGI(s) ||
-  s.reconstructionOptions.cacheFill ||
-  s.reconstructionOptions.uvGradientFill;
-export const usesRadianceJacobian = (s: RendererSettings) =>
-  usesAdaptiveCache(s) &&
-  hasRadianceDerivativeConsumer(s) &&
-  s.reconstructionOptions.storeJacobian;
-export const usesRadianceHessian = (s: RendererSettings) =>
-  usesAdaptiveCache(s) &&
-  hasRadianceDerivativeConsumer(s) &&
-  s.reconstructionOptions.storeHessian;
-export const usesRadianceGradients = (s: RendererSettings) =>
-  usesRadianceJacobian(s) || usesRadianceHessian(s);
-export const usesRadianceDerivativeFit = (s: RendererSettings) =>
-  usesRadianceGradients(s);
+// Older captures can request the removed derivative buffers. They never
+// participate in the Gaussian layout or schedule a fit pass.
+export const usesRadianceJacobian = (_s: RendererSettings) => false;
+export const usesRadianceHessian = usesRadianceJacobian;
+export const usesRadianceGradients = usesRadianceJacobian;
+export const usesRadianceDerivativeFit = usesRadianceJacobian;
 
 export const rayLightingDepth = (s: RendererSettings) =>
   Math.max(usesAdaptiveCache(s) && !usesSharedGI(s) ? 2 : 1, s.gi.bouncesDepth);
-/** Geometry and GI-state offsets stay fixed. Optional RGB Jacobian and full
- * Hessian coefficients extend the canonical record without another point table. */
 export function cacheRecordWords(s: RendererSettings) {
-  return (
-    9 +
-    Number(s.gBuffer.policy === SampleRetention.UniformReservoir) +
-    (usesSharedGI(s) ? (usesDirectionalPBR(s) ? 4 : 3) : 0) +
-    (usesAdaptiveCache(s) ? (usesDirectionalPBR(s) ? 31 : 8) : 0) +
-    (usesRadianceJacobian(s) ? 12 : 0) +
-    (usesRadianceHessian(s) ? 30 : 0) +
-    (usesDirectionalPBR(s) && s.reprojection.pathReprojection
-      ? OPTICAL_PATH_WORDS
-      : 0)
-  );
+  const priority = s.gBuffer.policy === SampleRetention.UniformReservoir;
+  return usesAdaptiveCache(s)
+    ? patchStride(usesSharedGI(s), priority)
+    : 9 + Number(priority);
 }
 /** Accept old capture JSON at the boundary; application state only uses nested settings. */
 export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
   const next = { ...input } as Record<string, any>;
+  if (next.reprojection) {
+    next.reprojection = { ...next.reprojection };
+    delete next.reprojection.pathReprojection;
+  }
+  if (next.reconstructionOptions) {
+    next.reconstructionOptions = { ...next.reconstructionOptions };
+    delete next.reconstructionOptions.storeJacobian;
+    delete next.reconstructionOptions.storeHessian;
+  }
   delete next.directionalSamples;
   delete next.transport;
   // Old capture files may contain the retired application allocation caps.
@@ -717,6 +743,11 @@ const ranges: Record<string, [number, number, boolean?]> = {
   sunIntensity: [0, 10000],
   resolutionScale: [0.1, 2],
   pixelRenderProbability: [0, 1],
+  'pathCache.maxConnectionSize': [2, 8, true],
+  'pathCache.clusterCapacity': [0, 65536, true],
+  'pathCache.maxClusterSize': [2, 256, true],
+  'pathCache.capacity': [0, 65536, true],
+  'pathCache.percent': [0, 90, true],
   'rayBudget.perPixel': [0, 64],
   'rayBudget.fixed': [0, 16777216, true],
   'camera.jitterStrength': [0, 1],
@@ -780,6 +811,17 @@ export function normalizeSettings(
   validateMultiview(next.multiview);
   if (typeof next.startPaused !== 'boolean')
     throw new Error('Invalid setting: startPaused');
+  if (
+    typeof next.pathCache?.clustering !== 'boolean' ||
+    typeof next.pathCache.maxConnectionSize !== 'number' ||
+    typeof next.pathCache.clusterCapacity !== 'number' ||
+    next.pathCache.clusterRetention !== 'mutual-throughput' ||
+    typeof next.pathCache.maxClusterSize !== 'number' ||
+    typeof next.pathCache?.capacity !== 'number' ||
+    typeof next.pathCache.percent !== 'number' ||
+    next.pathCache.retention !== 'throughput'
+  )
+    throw Error('Invalid path cache settings');
   if (
     typeof next.rayBudget.enabled !== 'boolean' ||
     !['queries', 'samples'].includes(next.rayBudget.unit) ||
@@ -904,6 +946,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
   );
   const controls = ['camera.speed', 'camera.runSpeed', 'camera.sensitivity'];
   const preservesHistory = (path: string) =>
+    path.startsWith('pathCache.') ||
     path.startsWith('rayBudget.') ||
     controls.includes(path) ||
     path.startsWith('multiview.') ||

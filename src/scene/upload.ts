@@ -121,11 +121,16 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
     const tlas = buildInstanceBVH(instances);
     const tlasOffset = bvhCount;
     bvhCount += tlas.length;
+    // Keep the original proposal support and positive probabilities when
+    // a listed emitter changes color or is temporarily switched off. This
+    // also keeps paired old/new estimates on the same sampled triangle.
+    const emitterWeights = materials.map(
+      ({ emission: e }) => 0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2]
+    );
     let emitterFaces = 0;
     for (const instance of instances)
       for (const face of (instance.source ?? instance).faces)
-        if (materials[face.materialIdx]?.emission.some((v) => v > 0))
-          emitterFaces++;
+        if (emitterWeights[face.materialIdx] > 0) emitterFaces++;
     const primitiveCount = [...meshes.map((m) => m.bvh), tlas].reduce(
       (sum, bvh) => sum + bvh.reduce((n, node) => n + node.faces.length, 0),
       0
@@ -252,8 +257,8 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
         const mesh = instance.source ?? instance,
           layout = layouts.get(mesh)!;
         for (const face of mesh.faces) {
-          const material = materials[face.materialIdx];
-          if (!material || !material.emission.some((v) => v > 0)) continue;
+          const luminance = emitterWeights[face.materialIdx];
+          if (!(luminance > 0)) continue;
           const world = instance.matrix ?? mat4.create();
           const points = face.points.map((p) => {
             const value = mesh.vertices[p.position];
@@ -280,11 +285,7 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
               a[2] * b[0] - a[0] * b[2],
               a[0] * b[1] - a[1] * b[0]
             ) / 2;
-          const weight =
-            area *
-            (0.2126 * material.emission[0] +
-              0.7152 * material.emission[1] +
-              0.0722 * material.emission[2]);
+          const weight = area * luminance;
           if (weight >= 0) {
             emitterRecords.push({
               object,
@@ -468,6 +469,7 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
       instanceStackDepth: hierarchyDepth(tlas),
       emitterOffset,
       emitterCount,
+      emitterWeights,
       updateGeometry(deformed = true) {
         surfaceCache.clear();
         if (deformed) {
@@ -497,49 +499,53 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
     const data = new ArrayBuffer(
       Math.max(1, materials.length + lights.length) * defs.structs.Material.size
     );
-    materials.forEach((m, i) => {
-      const refs = [
-        m.baseColorTexture,
-        m.normalTexture,
-        m.metallicRoughnessTexture,
-        m.emissiveTexture,
-      ];
-      makeStructuredView(
-        defs.structs.Material,
-        data,
-        i * defs.structs.Material.size
-      ).set({
-        color: m.color,
-        emission: m.emission,
-        metallic: m.metallic ?? -1,
-        roughness: m.roughness ?? 1,
-        opacity: m.opacity ?? 1,
-        alphaCutoff: m.alphaCutoff ?? -1,
-        doubleSided: m.doubleSided ? 1 : 0,
-        normalScale: m.normalScale ?? 1,
-        transmission: Math.min(1, Math.max(0, m.transmission ?? 0)),
-        ior: Math.max(1.0001, m.ior ?? 1.5),
-        textureLayers: refs.map((r) =>
-          r ? (textureAddresses?.[r.index] ?? r.index) : -1
-        ),
-        textureTransforms: refs.map((r) => [
-          ...(r?.offset ?? [0, 0]),
-          ...(r?.scale ?? [1, 1]),
-        ]),
-        textureRotation: refs.map((r) => r?.rotation ?? 0),
-        textureWrapping: refs.map((r) => [
-          r?.wrapS ?? 10497,
-          r?.wrapT ?? 10497,
-        ]),
+    function packMaterials() {
+      materials.forEach((m, i) => {
+        const refs = [
+          m.baseColorTexture,
+          m.normalTexture,
+          m.metallicRoughnessTexture,
+          m.emissiveTexture,
+        ];
+        makeStructuredView(
+          defs.structs.Material,
+          data,
+          i * defs.structs.Material.size
+        ).set({
+          color: m.color,
+          emission: m.emission,
+          metallic: m.metallic ?? -1,
+          roughness: m.roughness ?? 1,
+          opacity: m.opacity ?? 1,
+          alphaCutoff: m.alphaCutoff ?? -1,
+          doubleSided: m.doubleSided ? 1 : 0,
+          normalScale: m.normalScale ?? 1,
+          transmission: Math.min(1, Math.max(0, m.transmission ?? 0)),
+          ior: Math.max(1.0001, m.ior ?? 1.5),
+          textureLayers: refs.map((r) =>
+            r ? (textureAddresses?.[r.index] ?? r.index) : -1
+          ),
+          textureTransforms: refs.map((r) => [
+            ...(r?.offset ?? [0, 0]),
+            ...(r?.scale ?? [1, 1]),
+          ]),
+          textureRotation: refs.map((r) => r?.rotation ?? 0),
+          textureWrapping: refs.map((r) => [
+            r?.wrapS ?? 10497,
+            r?.wrapT ?? 10497,
+          ]),
+        });
       });
-    });
+    }
+    packMaterials();
     const materialsBuffer = await buffer(
       data,
       'PBR materials and lights',
       0,
       'materials'
     );
-    function updateLights() {
+    function updateLights(materialsChanged = false) {
+      if (materialsChanged) packMaterials();
       lights.forEach((light, i) =>
         makeStructuredView(
           defs.structs.Material,

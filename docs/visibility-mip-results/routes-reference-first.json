@@ -1,0 +1,2209 @@
+{
+  "id": "reference",
+  "width": 2560,
+  "height": 1440,
+  "layers": 8,
+  "count": 16384,
+  "projections": 30,
+  "measurements": [
+    {
+      "name": "resident",
+      "group": "mixed",
+      "bytes": 359421856,
+      "scratch": 262180,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.699862,
+        "classify": 0.124544,
+        "compact": 0.009536000000000001,
+        "fallback": 0.21190399999999998,
+        "reuse": 0.35744000000000004,
+        "rebuild": 3.0527919999999997,
+        "bvh": 0.23827199999999998
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 6468,
+          "changed": 0,
+          "falseClear": 45,
+          "falseBlock": 0,
+          "confirmedBlocked": 54
+        },
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 16006,
+          "changed": 0,
+          "falseClear": 6,
+          "falseBlock": 0,
+          "confirmedBlocked": 30
+        },
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        },
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 1,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.7830020000000006,
+          "classify": 0.132416,
+          "compact": 0.010176,
+          "fallback": 0.23225600000000002,
+          "reuse": 0.37657599999999997,
+          "rebuild": 3.160281999999999,
+          "bvh": 0.25177600000000006
+        },
+        {
+          "triangles": 0,
+          "build": 2.699862,
+          "classify": 0.12428800000000002,
+          "compact": 0.009216000000000002,
+          "fallback": 0.206144,
+          "reuse": 0.34137599999999996,
+          "rebuild": 3.0420059999999998,
+          "bvh": 0.224
+        },
+        {
+          "triangles": 0,
+          "build": 2.6721120000000007,
+          "classify": 0.124416,
+          "compact": 0.009536000000000001,
+          "fallback": 0.22483200000000003,
+          "reuse": 0.36019200000000007,
+          "rebuild": 3.033072,
+          "bvh": 0.22592
+        },
+        {
+          "triangles": 0,
+          "build": 2.694456,
+          "classify": 0.12480000000000002,
+          "compact": 0.024512,
+          "fallback": 0.2064,
+          "reuse": 0.35744000000000004,
+          "rebuild": 3.0527919999999997,
+          "bvh": 0.23827199999999998
+        },
+        {
+          "triangles": 0,
+          "build": 2.733094,
+          "classify": 0.124544,
+          "compact": 0.009344000000000002,
+          "fallback": 0.21190399999999998,
+          "reuse": 0.34739200000000003,
+          "rebuild": 3.0813819999999996,
+          "bvh": 0.23961599999999997
+        }
+      ]
+    },
+    {
+      "name": "resident",
+      "group": "local",
+      "bytes": 359421856,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.698728,
+        "classify": 0.07001600000000001,
+        "compact": 0.007807999999999999,
+        "fallback": 0.13030399999999998,
+        "reuse": 0.20966400000000002,
+        "rebuild": 2.909287999999999,
+        "bvh": 0.09855999999999998
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 6468,
+          "changed": 0,
+          "falseClear": 45,
+          "falseBlock": 0,
+          "confirmedBlocked": 54
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.692512,
+          "classify": 0.06969600000000001,
+          "compact": 0.00768,
+          "fallback": 0.125952,
+          "reuse": 0.20512,
+          "rebuild": 2.8982719999999995,
+          "bvh": 0.11244799999999999
+        },
+        {
+          "triangles": 0,
+          "build": 2.690612,
+          "classify": 0.07001600000000001,
+          "compact": 0.008192,
+          "fallback": 0.132096,
+          "reuse": 0.2112,
+          "rebuild": 2.902708,
+          "bvh": 0.09855999999999998
+        },
+        {
+          "triangles": 0,
+          "build": 2.72849,
+          "classify": 0.070208,
+          "compact": 0.007807999999999999,
+          "fallback": 0.13030399999999998,
+          "reuse": 0.20966400000000002,
+          "rebuild": 2.938922,
+          "bvh": 0.098368
+        },
+        {
+          "triangles": 0,
+          "build": 2.7306099999999995,
+          "classify": 0.07001600000000002,
+          "compact": 0.007680000000000001,
+          "fallback": 0.127168,
+          "reuse": 0.206528,
+          "rebuild": 2.9379060000000004,
+          "bvh": 0.09868800000000001
+        },
+        {
+          "triangles": 0,
+          "build": 2.698728,
+          "classify": 0.069952,
+          "compact": 0.007807999999999999,
+          "fallback": 0.130432,
+          "reuse": 0.209792,
+          "rebuild": 2.909287999999999,
+          "bvh": 0.09824000000000001
+        }
+      ]
+    },
+    {
+      "name": "resident",
+      "group": "broad",
+      "bytes": 359421856,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.720607999999999,
+        "classify": 0.04768,
+        "compact": 0.007552,
+        "fallback": 0.20268800000000003,
+        "reuse": 0.274368,
+        "rebuild": 2.9942740000000008,
+        "bvh": 0.18905599999999995
+      },
+      "rates": [
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 16006,
+          "changed": 0,
+          "falseClear": 6,
+          "falseBlock": 0,
+          "confirmedBlocked": 30
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.745886,
+          "classify": 0.04768,
+          "compact": 0.007552,
+          "fallback": 0.20121599999999998,
+          "reuse": 0.25811200000000006,
+          "rebuild": 3.0047020000000004,
+          "bvh": 0.18886400000000003
+        },
+        {
+          "triangles": 0,
+          "build": 2.720607999999999,
+          "classify": 0.04735999999999999,
+          "compact": 0.0076159999999999995,
+          "fallback": 0.217792,
+          "reuse": 0.274368,
+          "rebuild": 2.995744,
+          "bvh": 0.20998400000000003
+        },
+        {
+          "triangles": 0,
+          "build": 2.6783340000000004,
+          "classify": 0.06790399999999999,
+          "compact": 0.007679999999999999,
+          "fallback": 0.20268800000000003,
+          "reuse": 0.27968,
+          "rebuild": 2.9586539999999997,
+          "bvh": 0.1888
+        },
+        {
+          "triangles": 0,
+          "build": 2.6774740000000006,
+          "classify": 0.04755199999999999,
+          "compact": 0.007552,
+          "fallback": 0.22201600000000002,
+          "reuse": 0.2787199999999999,
+          "rebuild": 2.9570260000000004,
+          "bvh": 0.189248
+        },
+        {
+          "triangles": 0,
+          "build": 2.734882,
+          "classify": 0.04774399999999999,
+          "compact": 0.007424,
+          "fallback": 0.20211199999999999,
+          "reuse": 0.258944,
+          "rebuild": 2.9942740000000008,
+          "bvh": 0.18905599999999995
+        }
+      ]
+    },
+    {
+      "name": "resident",
+      "group": "crossing",
+      "bytes": 359421856,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.7025379999999997,
+        "classify": 0.022208000000000002,
+        "compact": 0.007232000000000001,
+        "fallback": 0.004544,
+        "reuse": 0.035519999999999996,
+        "rebuild": 2.738442,
+        "bvh": 0.07731199999999999
+      },
+      "rates": [
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.701497999999999,
+          "classify": 0.021824000000000003,
+          "compact": 0.007296,
+          "fallback": 0.004544,
+          "reuse": 0.035135999999999994,
+          "rebuild": 2.7369539999999994,
+          "bvh": 0.07731199999999999
+        },
+        {
+          "triangles": 0,
+          "build": 2.7025379999999997,
+          "classify": 0.021888000000000005,
+          "compact": 0.007232000000000001,
+          "fallback": 0.0044800000000000005,
+          "reuse": 0.035072,
+          "rebuild": 2.738442,
+          "bvh": 0.07744000000000001
+        },
+        {
+          "triangles": 0,
+          "build": 2.735306,
+          "classify": 0.022271999999999997,
+          "compact": 0.007104000000000001,
+          "fallback": 0.0044800000000000005,
+          "reuse": 0.035519999999999996,
+          "rebuild": 2.7714659999999998,
+          "bvh": 0.07731199999999999
+        },
+        {
+          "triangles": 0,
+          "build": 2.74178,
+          "classify": 0.022208000000000002,
+          "compact": 0.007359999999999999,
+          "fallback": 0.004672000000000001,
+          "reuse": 0.035904,
+          "rebuild": 2.7781960000000008,
+          "bvh": 0.07718399999999999
+        },
+        {
+          "triangles": 0,
+          "build": 2.7018120000000003,
+          "classify": 0.0224,
+          "compact": 0.007232000000000001,
+          "fallback": 0.004672000000000001,
+          "reuse": 0.03564799999999999,
+          "rebuild": 2.7381000000000006,
+          "bvh": 0.07756800000000003
+        }
+      ]
+    },
+    {
+      "name": "resident",
+      "group": "free",
+      "bytes": 359421856,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.6984339999999998,
+        "classify": 0.06080000000000001,
+        "compact": 0.00736,
+        "fallback": 0.017728000000000004,
+        "reuse": 0.087424,
+        "rebuild": 2.7863059999999997,
+        "bvh": 0.059840000000000004
+      },
+      "rates": [
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 1,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.6984339999999998,
+          "classify": 0.060672000000000004,
+          "compact": 0.007679999999999999,
+          "fallback": 0.017792000000000002,
+          "reuse": 0.087424,
+          "rebuild": 2.7863059999999997,
+          "bvh": 0.059584000000000005
+        },
+        {
+          "triangles": 0,
+          "build": 2.7278119999999997,
+          "classify": 0.06105600000000001,
+          "compact": 0.00736,
+          "fallback": 0.017664000000000003,
+          "reuse": 0.087808,
+          "rebuild": 2.8162599999999998,
+          "bvh": 0.059840000000000004
+        },
+        {
+          "triangles": 0,
+          "build": 2.748654,
+          "classify": 0.06080000000000001,
+          "compact": 0.007104000000000001,
+          "fallback": 0.017408000000000003,
+          "reuse": 0.087104,
+          "rebuild": 2.8365259999999997,
+          "bvh": 0.059904000000000006
+        },
+        {
+          "triangles": 0,
+          "build": 2.6927239999999992,
+          "classify": 0.06073600000000001,
+          "compact": 0.007743999999999999,
+          "fallback": 0.017792000000000002,
+          "reuse": 0.087808,
+          "rebuild": 2.7815559999999997,
+          "bvh": 0.05964800000000001
+        },
+        {
+          "triangles": 0,
+          "build": 2.695988,
+          "classify": 0.06080000000000002,
+          "compact": 0.007040000000000001,
+          "fallback": 0.017728000000000004,
+          "reuse": 0.087424,
+          "rebuild": 2.784052,
+          "bvh": 0.05990400000000001
+        }
+      ]
+    },
+    {
+      "name": "guard",
+      "group": "mixed",
+      "bytes": 359421856,
+      "scratch": 262180,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.729746,
+        "classify": 0.147072,
+        "compact": 0.009472000000000001,
+        "fallback": 0.22016000000000005,
+        "reuse": 0.38387199999999994,
+        "rebuild": 3.1109280000000004,
+        "bvh": 0.225344
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 12789,
+          "changed": 6321,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 54
+        },
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 16350,
+          "changed": 344,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 30
+        },
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        },
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 1,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.75779,
+          "classify": 0.15667200000000003,
+          "compact": 0.010176,
+          "fallback": 0.241728,
+          "reuse": 0.410048,
+          "rebuild": 3.1691180000000005,
+          "bvh": 0.250944
+        },
+        {
+          "triangles": 0,
+          "build": 2.6863539999999997,
+          "classify": 0.14636800000000003,
+          "compact": 0.009472000000000001,
+          "fallback": 0.217024,
+          "reuse": 0.374592,
+          "rebuild": 3.06165,
+          "bvh": 0.22502399999999997
+        },
+        {
+          "triangles": 0,
+          "build": 2.7261600000000006,
+          "classify": 0.147072,
+          "compact": 0.009216000000000002,
+          "fallback": 0.22591999999999998,
+          "reuse": 0.38387199999999994,
+          "rebuild": 3.1109280000000004,
+          "bvh": 0.225344
+        },
+        {
+          "triangles": 0,
+          "build": 2.7352619999999996,
+          "classify": 0.16927999999999996,
+          "compact": 0.009728,
+          "fallback": 0.22016000000000005,
+          "reuse": 0.40051200000000003,
+          "rebuild": 3.136222,
+          "bvh": 0.224704
+        },
+        {
+          "triangles": 0,
+          "build": 2.729746,
+          "classify": 0.138304,
+          "compact": 0.009472000000000001,
+          "fallback": 0.21811199999999997,
+          "reuse": 0.36748800000000004,
+          "rebuild": 3.097937999999999,
+          "bvh": 0.225728
+        }
+      ]
+    },
+    {
+      "name": "bypass",
+      "group": "mixed",
+      "bytes": 359421856,
+      "scratch": 262180,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.715864,
+        "classify": 0.118464,
+        "compact": 0.009280000000000002,
+        "fallback": 0.22470400000000001,
+        "reuse": 0.355264,
+        "rebuild": 3.071896,
+        "bvh": 0.24537600000000004
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 6468,
+          "changed": 0,
+          "falseClear": 45,
+          "falseBlock": 0,
+          "confirmedBlocked": 54
+        },
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 16376,
+          "changed": 370,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        },
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        },
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 1,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.806394,
+          "classify": 0.118464,
+          "compact": 0.009728,
+          "fallback": 0.254976,
+          "reuse": 0.38489599999999996,
+          "rebuild": 3.192314,
+          "bvh": 0.277888
+        },
+        {
+          "triangles": 0,
+          "build": 2.8453259999999996,
+          "classify": 0.142016,
+          "compact": 0.009600000000000001,
+          "fallback": 0.21702399999999997,
+          "reuse": 0.37004800000000004,
+          "rebuild": 3.2158860000000002,
+          "bvh": 0.24883200000000003
+        },
+        {
+          "triangles": 0,
+          "build": 2.685784,
+          "classify": 0.112064,
+          "compact": 0.009280000000000002,
+          "fallback": 0.22470400000000001,
+          "reuse": 0.347456,
+          "rebuild": 3.03388,
+          "bvh": 0.223744
+        },
+        {
+          "triangles": 0,
+          "build": 2.701574,
+          "classify": 0.12774400000000002,
+          "compact": 0.009216,
+          "fallback": 0.21030400000000007,
+          "reuse": 0.348672,
+          "rebuild": 3.0509500000000003,
+          "bvh": 0.24537600000000004
+        },
+        {
+          "triangles": 0,
+          "build": 2.715864,
+          "classify": 0.113024,
+          "compact": 0.008960000000000001,
+          "fallback": 0.23174399999999998,
+          "reuse": 0.355264,
+          "rebuild": 3.071896,
+          "bvh": 0.22540800000000003
+        }
+      ]
+    },
+    {
+      "name": "routed",
+      "group": "mixed",
+      "bytes": 359421856,
+      "scratch": 262180,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.777236,
+        "classify": 0.143936,
+        "compact": 0.009664,
+        "fallback": 0.21836799999999998,
+        "reuse": 0.39001600000000003,
+        "rebuild": 3.199764,
+        "bvh": 0.22624
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 12789,
+          "changed": 6321,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 54
+        },
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 16380,
+          "changed": 374,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        },
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        },
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 1,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.777236,
+          "classify": 0.164992,
+          "compact": 0.010112,
+          "fallback": 0.24499200000000002,
+          "reuse": 0.4217600000000001,
+          "rebuild": 3.199764,
+          "bvh": 0.25024
+        },
+        {
+          "triangles": 0,
+          "build": 2.7186879999999998,
+          "classify": 0.162432,
+          "compact": 0.009536000000000001,
+          "fallback": 0.21670399999999995,
+          "reuse": 0.39001600000000003,
+          "rebuild": 3.109664,
+          "bvh": 0.22374400000000003
+        },
+        {
+          "triangles": 0,
+          "build": 2.9065700000000003,
+          "classify": 0.140096,
+          "compact": 0.009856,
+          "fallback": 0.251456,
+          "reuse": 0.402432,
+          "rebuild": 3.3101540000000007,
+          "bvh": 0.22476800000000002
+        },
+        {
+          "triangles": 0,
+          "build": 2.8770499999999997,
+          "classify": 0.140032,
+          "compact": 0.009664,
+          "fallback": 0.217792,
+          "reuse": 0.36895999999999995,
+          "rebuild": 3.246842,
+          "bvh": 0.241856
+        },
+        {
+          "triangles": 0,
+          "build": 2.7410020000000004,
+          "classify": 0.143936,
+          "compact": 0.009088,
+          "fallback": 0.21836799999999998,
+          "reuse": 0.3729279999999999,
+          "rebuild": 3.1146339999999997,
+          "bvh": 0.22624
+        }
+      ]
+    },
+    {
+      "name": "routed",
+      "group": "local",
+      "bytes": 359421856,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.713304,
+        "classify": 0.08793599999999999,
+        "compact": 0.007552,
+        "fallback": 0.12076800000000001,
+        "reuse": 0.218176,
+        "rebuild": 2.9323640000000006,
+        "bvh": 0.09900799999999998
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 12789,
+          "changed": 6321,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 54
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.6976500000000003,
+          "classify": 0.087296,
+          "compact": 0.007872,
+          "fallback": 0.12159999999999999,
+          "reuse": 0.218176,
+          "rebuild": 2.916658,
+          "bvh": 0.09868799999999998
+        },
+        {
+          "triangles": 0,
+          "build": 2.713304,
+          "classify": 0.08793599999999999,
+          "compact": 0.007424,
+          "fallback": 0.12057599999999999,
+          "reuse": 0.217792,
+          "rebuild": 2.9319279999999996,
+          "bvh": 0.09881600000000001
+        },
+        {
+          "triangles": 0,
+          "build": 2.7130359999999993,
+          "classify": 0.08710400000000001,
+          "compact": 0.007871999999999999,
+          "fallback": 0.122368,
+          "reuse": 0.21855999999999998,
+          "rebuild": 2.9323640000000006,
+          "bvh": 0.09900799999999998
+        },
+        {
+          "triangles": 0,
+          "build": 2.744422,
+          "classify": 0.108352,
+          "compact": 0.007552,
+          "fallback": 0.12076800000000001,
+          "reuse": 0.23820800000000006,
+          "rebuild": 2.983526,
+          "bvh": 0.114112
+        },
+        {
+          "triangles": 0,
+          "build": 2.7705,
+          "classify": 0.08812800000000001,
+          "compact": 0.007488,
+          "fallback": 0.11923200000000002,
+          "reuse": 0.21644800000000003,
+          "rebuild": 2.9883559999999996,
+          "bvh": 0.13369599999999998
+        }
+      ]
+    },
+    {
+      "name": "routed",
+      "group": "broad",
+      "bytes": 359421856,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.75766,
+        "classify": 0.05324799999999998,
+        "compact": 0.007552,
+        "fallback": 0.224512,
+        "reuse": 0.296832,
+        "rebuild": 3.055324,
+        "bvh": 0.19052799999999998
+      },
+      "rates": [
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 16380,
+          "changed": 374,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.75766,
+          "classify": 0.065856,
+          "compact": 0.007424,
+          "fallback": 0.22175999999999998,
+          "reuse": 0.296832,
+          "rebuild": 3.055324,
+          "bvh": 0.18854400000000002
+        },
+        {
+          "triangles": 0,
+          "build": 2.7654800000000006,
+          "classify": 0.05312,
+          "compact": 0.00736,
+          "fallback": 0.222272,
+          "reuse": 0.28460799999999997,
+          "rebuild": 3.050984,
+          "bvh": 0.18899199999999997
+        },
+        {
+          "triangles": 0,
+          "build": 2.7592739999999996,
+          "classify": 0.05318399999999999,
+          "compact": 0.007679999999999999,
+          "fallback": 0.251264,
+          "reuse": 0.31392,
+          "rebuild": 3.0741539999999996,
+          "bvh": 0.19052799999999998
+        },
+        {
+          "triangles": 0,
+          "build": 2.7422719999999994,
+          "classify": 0.05324799999999998,
+          "compact": 0.007552,
+          "fallback": 0.224512,
+          "reuse": 0.286848,
+          "rebuild": 3.03008,
+          "bvh": 0.21017599999999997
+        },
+        {
+          "triangles": 0,
+          "build": 2.757648,
+          "classify": 0.07404799999999999,
+          "compact": 0.008063999999999998,
+          "fallback": 0.22502400000000003,
+          "reuse": 0.308288,
+          "rebuild": 3.0672159999999997,
+          "bvh": 0.210304
+        }
+      ]
+    },
+    {
+      "name": "routed",
+      "group": "crossing",
+      "bytes": 359421856,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.879244,
+        "classify": 0.023487999999999995,
+        "compact": 0.007552,
+        "fallback": 0.004608,
+        "reuse": 0.036928,
+        "rebuild": 2.917452,
+        "bvh": 0.077568
+      },
+      "rates": [
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.770674,
+          "classify": 0.023104,
+          "compact": 0.007679999999999999,
+          "fallback": 0.004608,
+          "reuse": 0.036608,
+          "rebuild": 2.8081139999999998,
+          "bvh": 0.077568
+        },
+        {
+          "triangles": 0,
+          "build": 2.8895639999999996,
+          "classify": 0.023487999999999995,
+          "compact": 0.006784000000000002,
+          "fallback": 0.0048000000000000004,
+          "reuse": 0.0368,
+          "rebuild": 2.9270680000000002,
+          "bvh": 0.090752
+        },
+        {
+          "triangles": 0,
+          "build": 2.879244,
+          "classify": 0.024000000000000004,
+          "compact": 0.006976000000000001,
+          "fallback": 0.004736000000000001,
+          "reuse": 0.037183999999999995,
+          "rebuild": 2.917452,
+          "bvh": 0.077376
+        },
+        {
+          "triangles": 0,
+          "build": 2.896712,
+          "classify": 0.023423999999999997,
+          "compact": 0.007552,
+          "fallback": 0.004608,
+          "reuse": 0.036928,
+          "rebuild": 2.934344,
+          "bvh": 0.09779199999999999
+        },
+        {
+          "triangles": 0,
+          "build": 2.8346979999999995,
+          "classify": 0.02368,
+          "compact": 0.007871999999999999,
+          "fallback": 0.004416000000000001,
+          "reuse": 0.03712,
+          "rebuild": 2.872394,
+          "bvh": 0.07750400000000002
+        }
+      ]
+    },
+    {
+      "name": "routed",
+      "group": "free",
+      "bytes": 359421856,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 2.8386699999999996,
+        "classify": 0.065664,
+        "compact": 0.007743999999999999,
+        "fallback": 0.017856000000000004,
+        "reuse": 0.092736,
+        "rebuild": 2.952014,
+        "bvh": 0.05996800000000001
+      },
+      "rates": [
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 1,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 2.837462,
+          "classify": 0.06534400000000001,
+          "compact": 0.007807999999999999,
+          "fallback": 0.017984000000000003,
+          "reuse": 0.092288,
+          "rebuild": 2.93071,
+          "bvh": 0.05996800000000001
+        },
+        {
+          "triangles": 0,
+          "build": 2.911924,
+          "classify": 0.065664,
+          "compact": 0.007296,
+          "fallback": 0.017984000000000003,
+          "reuse": 0.092736,
+          "rebuild": 3.0056839999999996,
+          "bvh": 0.059904000000000006
+        },
+        {
+          "triangles": 0,
+          "build": 2.798286,
+          "classify": 0.097344,
+          "compact": 0.007872,
+          "fallback": 0.017728,
+          "reuse": 0.12409599999999998,
+          "rebuild": 2.923214,
+          "bvh": 0.09183999999999998
+        },
+        {
+          "triangles": 0,
+          "build": 2.86445,
+          "classify": 0.06495999999999999,
+          "compact": 0.007743999999999999,
+          "fallback": 0.017856000000000004,
+          "reuse": 0.09196800000000001,
+          "rebuild": 2.9573780000000003,
+          "bvh": 0.059648
+        },
+        {
+          "triangles": 0,
+          "build": 2.8386699999999996,
+          "classify": 0.085696,
+          "compact": 0.007552,
+          "fallback": 0.017856000000000004,
+          "reuse": 0.11244799999999999,
+          "rebuild": 2.952014,
+          "bvh": 0.080704
+        }
+      ]
+    },
+    {
+      "name": "front",
+      "group": "mixed",
+      "bytes": 53568,
+      "scratch": 262180,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.036787999999999994,
+        "compact": 0.007296000000000001,
+        "fallback": 0.2699520000000001,
+        "reuse": 0.3144719999999999,
+        "rebuild": 0.3144719999999999,
+        "bvh": 0.250048
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 16302,
+          "changed": 9944,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 82
+        },
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 15802,
+          "changed": 936,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 582
+        },
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        },
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 16384,
+          "changed": 16383,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.036857999999999995,
+          "compact": 0.007424000000000001,
+          "fallback": 0.29318399999999994,
+          "reuse": 0.33785000000000004,
+          "rebuild": 0.33785000000000004,
+          "bvh": 0.250048
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.036731999999999994,
+          "compact": 0.007168000000000001,
+          "fallback": 0.265856,
+          "reuse": 0.310332,
+          "rebuild": 0.310332,
+          "bvh": 0.269184
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.036778,
+          "compact": 0.006784000000000001,
+          "fallback": 0.2699520000000001,
+          "reuse": 0.31421800000000005,
+          "rebuild": 0.31421800000000005,
+          "bvh": 0.225024
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.036787999999999994,
+          "compact": 0.007488,
+          "fallback": 0.287872,
+          "reuse": 0.33266,
+          "rebuild": 0.33266,
+          "bvh": 0.22496
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.037032,
+          "compact": 0.007296000000000001,
+          "fallback": 0.26956800000000003,
+          "reuse": 0.3144719999999999,
+          "rebuild": 0.3144719999999999,
+          "bvh": 0.26892800000000006
+        }
+      ]
+    },
+    {
+      "name": "front",
+      "group": "local",
+      "bytes": 53568,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.012405999999999995,
+        "compact": 0.005184000000000001,
+        "fallback": 0.12006399999999999,
+        "reuse": 0.13779999999999998,
+        "rebuild": 0.13779999999999998,
+        "bvh": 0.09728
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 16302,
+          "changed": 9944,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 82
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.012111999999999996,
+          "compact": 0.00512,
+          "fallback": 0.147904,
+          "reuse": 0.16571200000000003,
+          "rebuild": 0.16571200000000003,
+          "bvh": 0.09875199999999999
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.012405999999999995,
+          "compact": 0.005632000000000001,
+          "fallback": 0.138944,
+          "reuse": 0.157366,
+          "rebuild": 0.157366,
+          "bvh": 0.114624
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.012231999999999996,
+          "compact": 0.005248000000000001,
+          "fallback": 0.12006399999999999,
+          "reuse": 0.13779999999999998,
+          "rebuild": 0.13779999999999998,
+          "bvh": 0.097088
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.012507999999999995,
+          "compact": 0.005184000000000001,
+          "fallback": 0.11475199999999999,
+          "reuse": 0.132636,
+          "rebuild": 0.132636,
+          "bvh": 0.09728
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.012433999999999997,
+          "compact": 0.0048000000000000004,
+          "fallback": 0.11219199999999999,
+          "reuse": 0.130002,
+          "rebuild": 0.130002,
+          "bvh": 0.09715200000000002
+        }
+      ]
+    },
+    {
+      "name": "front",
+      "group": "broad",
+      "bytes": 53568,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.012325999999999997,
+        "compact": 0.005632000000000002,
+        "fallback": 0.203456,
+        "reuse": 0.22126600000000002,
+        "rebuild": 0.22126600000000002,
+        "bvh": 0.18912
+      },
+      "rates": [
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 15802,
+          "changed": 936,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 582
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011985999999999997,
+          "compact": 0.005440000000000001,
+          "fallback": 0.203456,
+          "reuse": 0.22126600000000002,
+          "rebuild": 0.22126600000000002,
+          "bvh": 0.21945599999999998
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.012263999999999997,
+          "compact": 0.005696000000000001,
+          "fallback": 0.20160000000000006,
+          "reuse": 0.220136,
+          "rebuild": 0.220136,
+          "bvh": 0.22508799999999998
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.031909999999999994,
+          "compact": 0.005632000000000002,
+          "fallback": 0.219584,
+          "reuse": 0.257894,
+          "rebuild": 0.257894,
+          "bvh": 0.18905600000000003
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.012325999999999997,
+          "compact": 0.004992000000000001,
+          "fallback": 0.198848,
+          "reuse": 0.216678,
+          "rebuild": 0.216678,
+          "bvh": 0.1888
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.025008000000000006,
+          "compact": 0.005888000000000001,
+          "fallback": 0.23264,
+          "reuse": 0.263792,
+          "rebuild": 0.263792,
+          "bvh": 0.18912
+        }
+      ]
+    },
+    {
+      "name": "front",
+      "group": "crossing",
+      "bytes": 53568,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.011821999999999997,
+        "compact": 0.004800000000000001,
+        "fallback": 0.004032000000000001,
+        "reuse": 0.020769999999999997,
+        "rebuild": 0.020769999999999997,
+        "bvh": 0.07519999999999999
+      },
+      "rates": [
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011827999999999997,
+          "compact": 0.004288000000000001,
+          "fallback": 0.0039040000000000004,
+          "reuse": 0.020596000000000003,
+          "rebuild": 0.020596000000000003,
+          "bvh": 0.07519999999999999
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011761999999999996,
+          "compact": 0.004800000000000001,
+          "fallback": 0.004096000000000001,
+          "reuse": 0.02085,
+          "rebuild": 0.02085,
+          "bvh": 0.07539199999999999
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011681999999999998,
+          "compact": 0.004800000000000001,
+          "fallback": 0.004032000000000001,
+          "reuse": 0.020769999999999997,
+          "rebuild": 0.020769999999999997,
+          "bvh": 0.07519999999999998
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011821999999999997,
+          "compact": 0.004928000000000001,
+          "fallback": 0.004224,
+          "reuse": 0.021422,
+          "rebuild": 0.021422,
+          "bvh": 0.108928
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011845999999999997,
+          "compact": 0.004544000000000001,
+          "fallback": 0.003904000000000001,
+          "reuse": 0.020614,
+          "rebuild": 0.020614,
+          "bvh": 0.07519999999999999
+        }
+      ]
+    },
+    {
+      "name": "front",
+      "group": "free",
+      "bytes": 53568,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.011379999999999998,
+        "compact": 0.005184000000000001,
+        "fallback": 0.08953600000000002,
+        "reuse": 0.10657800000000002,
+        "rebuild": 0.10657800000000002,
+        "bvh": 0.05043199999999999
+      },
+      "rates": [
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 16384,
+          "changed": 16383,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011379999999999998,
+          "compact": 0.00512,
+          "fallback": 0.101952,
+          "reuse": 0.11909200000000002,
+          "rebuild": 0.11909200000000002,
+          "bvh": 0.05023999999999999
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011329999999999998,
+          "compact": 0.005120000000000001,
+          "fallback": 0.07097600000000001,
+          "reuse": 0.08768200000000001,
+          "rebuild": 0.08768200000000001,
+          "bvh": 0.049279999999999984
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011589999999999998,
+          "compact": 0.0056960000000000005,
+          "fallback": 0.096512,
+          "reuse": 0.11411800000000001,
+          "rebuild": 0.11411800000000001,
+          "bvh": 0.070016
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011328,
+          "compact": 0.005504000000000001,
+          "fallback": 0.070592,
+          "reuse": 0.08780800000000001,
+          "rebuild": 0.08780800000000001,
+          "bvh": 0.063232
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.011537999999999998,
+          "compact": 0.005184000000000001,
+          "fallback": 0.08953600000000002,
+          "reuse": 0.10657800000000002,
+          "rebuild": 0.10657800000000002,
+          "bvh": 0.05043199999999999
+        }
+      ]
+    },
+    {
+      "name": "chord",
+      "group": "mixed",
+      "bytes": 53568,
+      "scratch": 262180,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.21508600000000003,
+        "compact": 0.014015999999999997,
+        "fallback": 0.54176,
+        "reuse": 0.770504,
+        "rebuild": 0.770504,
+        "bvh": 0.5957119999999999
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 10040,
+          "changed": 9124,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 82
+        },
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 15795,
+          "changed": 935,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 582
+        },
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        },
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 0,
+          "changed": 1,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.203516,
+          "compact": 0.014207999999999997,
+          "fallback": 0.6026239999999999,
+          "reuse": 0.8214359999999999,
+          "rebuild": 0.8214359999999999,
+          "bvh": 0.5935999999999999
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.215794,
+          "compact": 0.013823999999999996,
+          "fallback": 0.5346559999999999,
+          "reuse": 0.7649779999999999,
+          "rebuild": 0.7649779999999999,
+          "bvh": 0.5975040000000001
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.21525399999999997,
+          "compact": 0.014399999999999996,
+          "fallback": 0.609856,
+          "reuse": 0.840662,
+          "rebuild": 0.840662,
+          "bvh": 0.5935360000000001
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.21508600000000003,
+          "compact": 0.014015999999999997,
+          "fallback": 0.537408,
+          "reuse": 0.7672140000000002,
+          "rebuild": 0.7672140000000002,
+          "bvh": 0.5957119999999999
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.21402400000000002,
+          "compact": 0.013888,
+          "fallback": 0.54176,
+          "reuse": 0.770504,
+          "rebuild": 0.770504,
+          "bvh": 0.597824
+        }
+      ]
+    },
+    {
+      "name": "chord",
+      "group": "local",
+      "bytes": 53568,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.145044,
+        "compact": 0.011839999999999998,
+        "fallback": 0.265664,
+        "reuse": 0.42276800000000003,
+        "rebuild": 0.42276800000000003,
+        "bvh": 0.24627200000000007
+      },
+      "rates": [
+        {
+          "label": "local",
+          "count": 16384,
+          "traced": 10040,
+          "changed": 9124,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 82
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.184654,
+          "compact": 0.012095999999999999,
+          "fallback": 0.290816,
+          "reuse": 0.4882700000000001,
+          "rebuild": 0.4882700000000001,
+          "bvh": 0.24652800000000002
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.18460200000000002,
+          "compact": 0.011839999999999998,
+          "fallback": 0.28703999999999996,
+          "reuse": 0.4846339999999999,
+          "rebuild": 0.4846339999999999,
+          "bvh": 0.24672000000000002
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.14459,
+          "compact": 0.011071999999999999,
+          "fallback": 0.264448,
+          "reuse": 0.4210700000000001,
+          "rebuild": 0.4210700000000001,
+          "bvh": 0.24627200000000007
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.144944,
+          "compact": 0.011327999999999998,
+          "fallback": 0.265664,
+          "reuse": 0.42276800000000003,
+          "rebuild": 0.42276800000000003,
+          "bvh": 0.24537600000000007
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.145044,
+          "compact": 0.011967999999999998,
+          "fallback": 0.25804799999999994,
+          "reuse": 0.415316,
+          "rebuild": 0.415316,
+          "bvh": 0.24550400000000006
+        }
+      ]
+    },
+    {
+      "name": "chord",
+      "group": "broad",
+      "bytes": 53568,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.171656,
+        "compact": 0.011519999999999999,
+        "fallback": 0.5137919999999999,
+        "reuse": 0.698812,
+        "rebuild": 0.698812,
+        "bvh": 0.5008639999999999
+      },
+      "rates": [
+        {
+          "label": "broad",
+          "count": 16384,
+          "traced": 15795,
+          "changed": 935,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 582
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.172476,
+          "compact": 0.011775999999999998,
+          "fallback": 0.5137919999999999,
+          "reuse": 0.698812,
+          "rebuild": 0.698812,
+          "bvh": 0.56896
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.171656,
+          "compact": 0.011264,
+          "fallback": 0.5029760000000001,
+          "reuse": 0.6866000000000001,
+          "rebuild": 0.6866000000000001,
+          "bvh": 0.499648
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.172194,
+          "compact": 0.01216,
+          "fallback": 0.5859200000000001,
+          "reuse": 0.7712979999999999,
+          "rebuild": 0.7712979999999999,
+          "bvh": 0.501824
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.171632,
+          "compact": 0.011519999999999999,
+          "fallback": 0.5247360000000001,
+          "reuse": 0.708528,
+          "rebuild": 0.708528,
+          "bvh": 0.5008639999999999
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.14389199999999996,
+          "compact": 0.010112,
+          "fallback": 0.43232,
+          "reuse": 0.587412,
+          "rebuild": 0.587412,
+          "bvh": 0.411456
+        }
+      ]
+    },
+    {
+      "name": "chord",
+      "group": "crossing",
+      "bytes": 53568,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.020634000000000003,
+        "compact": 0.009663999999999999,
+        "fallback": 0.007551999999999997,
+        "reuse": 0.038176,
+        "rebuild": 0.038176,
+        "bvh": 0.152192
+      },
+      "rates": [
+        {
+          "label": "crossing",
+          "count": 16384,
+          "traced": 0,
+          "changed": 0,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 16384
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.020634000000000003,
+          "compact": 0.00928,
+          "fallback": 0.007487999999999999,
+          "reuse": 0.038106,
+          "rebuild": 0.038106,
+          "bvh": 0.152192
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.02039,
+          "compact": 0.009344,
+          "fallback": 0.007551999999999997,
+          "reuse": 0.03799,
+          "rebuild": 0.03799,
+          "bvh": 0.15161599999999997
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.020704,
+          "compact": 0.009663999999999999,
+          "fallback": 0.007487999999999998,
+          "reuse": 0.038176,
+          "rebuild": 0.038176,
+          "bvh": 0.152
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.020465999999999998,
+          "compact": 0.009664,
+          "fallback": 0.007551999999999998,
+          "reuse": 0.038322,
+          "rebuild": 0.038322,
+          "bvh": 0.15251199999999998
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.021381999999999998,
+          "compact": 0.010495999999999998,
+          "fallback": 0.008,
+          "reuse": 0.04071,
+          "rebuild": 0.04071,
+          "bvh": 0.218368
+        }
+      ]
+    },
+    {
+      "name": "chord",
+      "group": "free",
+      "bytes": 53568,
+      "scratch": 65572,
+      "triangles": 0,
+      "median": {
+        "triangles": 0,
+        "build": 0,
+        "classify": 0.027762,
+        "compact": 0.009472000000000001,
+        "fallback": 0.007679999999999999,
+        "reuse": 0.04561999999999999,
+        "rebuild": 0.04561999999999999,
+        "bvh": 0.120128
+      },
+      "rates": [
+        {
+          "label": "free",
+          "count": 16384,
+          "traced": 0,
+          "changed": 1,
+          "falseClear": 0,
+          "falseBlock": 0,
+          "confirmedBlocked": 0
+        }
+      ],
+      "timings": [
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.028505999999999997,
+          "compact": 0.035584000000000005,
+          "fallback": 0.007679999999999999,
+          "reuse": 0.07228199999999999,
+          "rebuild": 0.07228199999999999,
+          "bvh": 0.14828799999999998
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.027989999999999998,
+          "compact": 0.009728,
+          "fallback": 0.007551999999999999,
+          "reuse": 0.04578199999999999,
+          "rebuild": 0.04578199999999999,
+          "bvh": 0.11974399999999998
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.027571999999999996,
+          "compact": 0.009344000000000002,
+          "fallback": 0.007807999999999999,
+          "reuse": 0.04561999999999999,
+          "rebuild": 0.04561999999999999,
+          "bvh": 0.11987199999999999
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.027762,
+          "compact": 0.009087999999999999,
+          "fallback": 0.007743999999999999,
+          "reuse": 0.04561799999999999,
+          "rebuild": 0.04561799999999999,
+          "bvh": 0.12032
+        },
+        {
+          "triangles": 0,
+          "build": 0,
+          "classify": 0.027743999999999994,
+          "compact": 0.009472000000000001,
+          "fallback": 0.0076159999999999995,
+          "reuse": 0.045599999999999995,
+          "rebuild": 0.045599999999999995,
+          "bvh": 0.120128
+        }
+      ]
+    }
+  ],
+  "runs": 5,
+  "repeats": 16,
+  "pairs": [
+    {
+      "selectPairs": "facing",
+      "count": 16384,
+      "proposed": 1565,
+      "visible": 1489,
+      "blocked": 76,
+      "distance": 32,
+      "ms": 0.308338,
+      "traversal": 1.808064,
+      "timings": [
+        0.308338,
+        0.30884399999999995,
+        0.308596,
+        0.307736,
+        0.308202
+      ],
+      "bad": [
+        {
+          "a": [
+            1.668790514170616,
+            -2.28349950455732,
+            -2.2807215281542366
+          ],
+          "b": [
+            1.6782900169821533,
+            -2.133027610561703,
+            -1.9327467778120697
+          ],
+          "normalA": [
+            0,
+            0.4385316073894501,
+            -0.00026259824517183006
+          ],
+          "normalB": [
+            -0.7170441150665283,
+            -0.7989343404769897,
+            0.3042404353618622
+          ]
+        },
+        {
+          "a": [
+            -0.3779866064852707,
+            -0.319009972849271,
+            -3.862735550370873
+          ],
+          "b": [
+            -0.20575409631444416,
+            -0.31798360339505005,
+            -3.8406556696750274
+          ],
+          "normalA": [
+            0.007166608702391386,
+            -0.0020226389169692993,
+            0.14541378617286682
+          ],
+          "normalB": [
+            -0.1721148043870926,
+            0.36894574761390686,
+            0.1342114955186844
+          ]
+        },
+        {
+          "a": [
+            2.275974545043104,
+            -2.2830482810028343,
+            -1.5271910142271539
+          ],
+          "b": [
+            2.2204785345222673,
+            -2.1169597217240264,
+            -1.416802679391612
+          ],
+          "normalA": [
+            0,
+            0.4385316073894501,
+            -0.00026259824517183006
+          ],
+          "normalB": [
+            -0.078714519739151,
+            -0.29967015981674194,
+            0.3304665982723236
+          ]
+        }
+      ]
+    },
+    {
+      "selectPairs": "concave",
+      "count": 16384,
+      "proposed": 13,
+      "visible": 13,
+      "blocked": 0,
+      "distance": 2,
+      "ms": 0.31364800000000004,
+      "traversal": 0.12595200000000004,
+      "timings": [
+        0.3139200000000001,
+        0.31231600000000004,
+        0.31364800000000004,
+        0.31248600000000004,
+        1.3955419999999998
+      ],
+      "bad": []
+    },
+    {
+      "selectPairs": "horizon",
+      "count": 16384,
+      "proposed": 1565,
+      "visible": 1512,
+      "blocked": 53,
+      "distance": 32,
+      "ms": 1.4746460000000001,
+      "traversal": 0.5197440000000001,
+      "timings": [
+        1.392758,
+        1.4746460000000001,
+        1.39178,
+        1.500766,
+        1.5005279999999999
+      ],
+      "bad": [
+        {
+          "a": [
+            1.668790514170616,
+            -2.28349950455732,
+            -2.2807215281542366
+          ],
+          "b": [
+            1.6782900169821533,
+            -2.133027610561703,
+            -1.9327467778120697
+          ],
+          "normalA": [
+            0,
+            0.4385316073894501,
+            -0.00026259824517183006
+          ],
+          "normalB": [
+            -0.7170441150665283,
+            -0.7989343404769897,
+            0.3042404353618622
+          ]
+        },
+        {
+          "a": [
+            2.275974545043104,
+            -2.2830482810028343,
+            -1.5271910142271539
+          ],
+          "b": [
+            2.2204785345222673,
+            -2.1169597217240264,
+            -1.416802679391612
+          ],
+          "normalA": [
+            0,
+            0.4385316073894501,
+            -0.00026259824517183006
+          ],
+          "normalB": [
+            -0.078714519739151,
+            -0.29967015981674194,
+            0.3304665982723236
+          ]
+        },
+        {
+          "a": [
+            1.9846373587601276,
+            -2.283162198239367,
+            -1.7174295621410653
+          ],
+          "b": [
+            2.024007683549747,
+            -2.2490991210028133,
+            -1.6470490312891064
+          ],
+          "normalA": [
+            0,
+            0.4385316073894501,
+            -0.00026259824517183006
+          ],
+          "normalB": [
+            -0.9170978665351868,
+            -2.6010220050811768,
+            1.0746052265167236
+          ]
+        }
+      ]
+    },
+    {
+      "selectPairs": "interval",
+      "count": 16384,
+      "proposed": 1558,
+      "visible": 1509,
+      "blocked": 49,
+      "distance": 32,
+      "ms": 2.5799920000000003,
+      "traversal": 0.15711999999999998,
+      "timings": [
+        2.5799920000000003,
+        4.012327999999999,
+        3.872433999999999,
+        0.30945,
+        0.30927000000000004
+      ],
+      "bad": [
+        {
+          "a": [
+            1.668790514170616,
+            -2.28349950455732,
+            -2.2807215281542366
+          ],
+          "b": [
+            1.6782900169821533,
+            -2.133027610561703,
+            -1.9327467778120697
+          ],
+          "normalA": [
+            0,
+            0.4385316073894501,
+            -0.00026259824517183006
+          ],
+          "normalB": [
+            -0.7170441150665283,
+            -0.7989343404769897,
+            0.3042404353618622
+          ]
+        },
+        {
+          "a": [
+            2.275974545043104,
+            -2.2830482810028343,
+            -1.5271910142271539
+          ],
+          "b": [
+            2.2204785345222673,
+            -2.1169597217240264,
+            -1.416802679391612
+          ],
+          "normalA": [
+            0,
+            0.4385316073894501,
+            -0.00026259824517183006
+          ],
+          "normalB": [
+            -0.078714519739151,
+            -0.29967015981674194,
+            0.3304665982723236
+          ]
+        },
+        {
+          "a": [
+            1.9846373587601276,
+            -2.283162198239367,
+            -1.7174295621410653
+          ],
+          "b": [
+            2.024007683549747,
+            -2.2490991210028133,
+            -1.6470490312891064
+          ],
+          "normalA": [
+            0,
+            0.4385316073894501,
+            -0.00026259824517183006
+          ],
+          "normalB": [
+            -0.9170978665351868,
+            -2.6010220050811768,
+            1.0746052265167236
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 import { linkComputeModule } from './shaderModule';
 import type { PointPool } from './pointPool';
 import { pointPoolAccessWGSL } from './pointPoolPaging';
+import { isPatch, patchLayout, patchCodec } from './gaussian';
 import { OPTICAL_PATH_WORDS } from './shaders/opticalPath';
 import {
   createMemo,
@@ -315,6 +316,25 @@ export function gatherSparseSamples(
 }
 
 export function sparseRecordFields(words: number) {
+  if (isPatch(words)) {
+    const f = patchLayout(words);
+    return {
+      ...f,
+      flags: f.state + 2,
+      error: f.state + 3,
+      gradients: false,
+      hessians: false,
+      derivatives: false,
+      gradient: words,
+      hessian: words,
+      directional: true,
+      physical: true,
+      optical: 0,
+      connection: 0,
+      dimensions: 10,
+      gaussian: true,
+    };
+  }
   const isPhysical = (n: number) =>
     [40, 41, 52, 53, 70, 71, 82, 83].includes(n);
   const isDiffuse = (n: number) => [17, 18, 29, 30, 47, 48, 59, 60].includes(n);
@@ -386,6 +406,7 @@ export function sparseRecordFields(words: number) {
 }
 export const sparseSampleCodec = (prefix: string, words = 10) => {
   const f = sparseRecordFields(words);
+  if (isPatch(words)) return patchCodec(prefix, words);
   if (f.directional) return directionalSampleCodec(prefix, words);
   return /*wgsl*/ `
   fn ${prefix}Decode(w:array<u32,${words}>)->HistorySample {

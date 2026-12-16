@@ -11,7 +11,7 @@ it.each([
   { gi: false, jacobian: true },
   { gi: false, jacobian: false },
 ])(
-  'retains zero-count Taylor cells and initializes their radiance in place under Keep first (GI $gi, Jacobian $jacobian)',
+  'retains zero-count Gaussian predictions and initializes their radiance in place under Keep first (GI $gi, Jacobian $jacobian)',
   async ({ gi, jacobian }) => {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'width:12px;height:12px';
@@ -108,6 +108,38 @@ it.each([
         values[base + 4] = 3 + 0.4 * u + 0.3 * v;
         values[base + 5] = 2 + 0.2 * u - 0.2 * v;
         values[base + 6] = 1 + 0.1 * u + 0.05 * v;
+        // Supply a joint Gaussian for the affine incident field above. The
+        // two triangles use different barycentric axes on this unit quad.
+        const d = base + fields.direction;
+        data[d + 7] = 8;
+        data[d + 14] = 8;
+        values[d + 15] = 8;
+        values[d + 16] = 8;
+        const cov = d + 27;
+        values.fill(0, cov, cov + 55);
+        const dx = [0.4, 0.2, 0.1],
+          dy = [0.3, -0.2, 0.05];
+        const axes =
+          data[base + 3] === 0
+            ? [dx, dx.map((v, i) => v + dy[i])]
+            : [dx.map((v, i) => v + dy[i]), dy];
+        const basis = [
+          [1, 0],
+          [0, 1],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+          ...dx.map((_, i) => [axes[0][i], axes[1][i]]),
+        ];
+        for (let i = 0; i < 10; i++)
+          for (let j = i; j < 10; j++)
+            values[cov + (i * (19 - i)) / 2 + j] =
+              0.02 * (basis[i][0] * basis[j][0] + basis[i][1] * basis[j][1]);
+        // A broad distribution of incident directions for the synthetic donor.
+        values[cov + 19] = 1;
+        values[cov + 27] = 1;
         data[base + 8] = state.runtime.counter;
         if (gi) {
           data[base + fields.state] = 8;
@@ -172,7 +204,10 @@ it.each([
         if ((refined[4 + refined[2] * words + point] & 2) === 0) {
           initialized++;
           for (let c = 0; c < 3; c++)
-            expect(realColors[base + 4 + c]).toBeCloseTo(1, 5);
+            expect(
+              realColors[base + fields.direction + 4 + c] +
+                realColors[base + fields.direction + 11 + c]
+            ).toBeCloseTo(1, 5);
           if (gi) expect(refined[base + fields.state]).toBeGreaterThan(0);
         }
       }

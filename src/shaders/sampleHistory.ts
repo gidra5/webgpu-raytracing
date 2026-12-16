@@ -1,4 +1,5 @@
 import { SampleRetention } from '../store';
+import { patchMembers, isPatch } from '../gaussian';
 import { opticalPathTypeWGSL } from './opticalPath';
 import {
   sparseSampleAccessors,
@@ -158,7 +159,7 @@ export function sampleHistoryTypes(
   ${gi ? 'struct GIState {updates:u32,lastUpdate:u32,owner:u32,flags:u32}' : ''}
   struct PackedSampleVector {x:f32,y:f32,z:f32}
   // Ordinary GPU storage uses columns below: weight is implicit and side is one bit.
-  ${sparse && sparseRecordFields(sparse.recordWords).physical ? opticalPathTypeWGSL + 'struct SpecularConnection{origin:vec3f,direction:vec3f,weight:vec3f,direct:vec3f,face:u32,object:u32,state:u32,frame:u32}' : ''}
+  ${sparse && !isPatch(sparse.recordWords) && sparseRecordFields(sparse.recordWords).physical ? opticalPathTypeWGSL + 'struct SpecularConnection{origin:vec3f,direction:vec3f,weight:vec3f,direct:vec3f,face:u32,object:u32,state:u32,frame:u32}' : ''}
   struct HistorySample {
     position: vec3f,
     faceIdx: u32,
@@ -170,7 +171,7 @@ export function sampleHistoryTypes(
     frontFace: u32,
     ${gi ? 'gi:GIState,' : ''}
     ${gi && sparse ? 'giError:f32,' : ''}
-    ${sparse && sparseRecordFields(sparse.recordWords).physical ? 'directionOutgoing:vec3f,directionTransport:vec3f,directionObservations:u32,connection:SpecularConnection,optical:OpticalPath,' : ''}
+    ${sparse && isPatch(sparse.recordWords) ? patchMembers : sparse && sparseRecordFields(sparse.recordWords).physical ? 'directionOutgoing:vec3f,directionTransport:vec3f,directionObservations:u32,connection:SpecularConnection,optical:OpticalPath,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).directional ? 'direction:vec3f,directionPDF:f32,directionDirect:vec3f,directionUpdates:u32,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).gradients ? 'radianceGradientU:vec3f,radianceGradientV:vec3f,' : ''}
     ${sparse && sparseRecordFields(sparse.recordWords).hessians ? 'radianceHessianUU:vec3f,radianceHessianUV:vec3f,radianceHessianVU:vec3f,radianceHessianVV:vec3f,' : ''}

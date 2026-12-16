@@ -10,6 +10,8 @@ export function reconstructionSteps(
   filter: Filter,
   options = defaultReconstructionOptions
 ) {
+  if (filter === Filter.GradientDomain)
+    return Array<number>(options.poissonIterations).fill(1);
   return filter >= Filter.Atrous
     ? Array.from(
         { length: options.iterations },
@@ -222,7 +224,8 @@ export const temporalShader = (
   confidence: 'mc' | 'gi' | 'directGI' = 'mc',
   anchorSource = 'currentReconstruction',
   directEvidence = false,
-  presented = false
+  presented = false,
+  writeHistory = true
 ) => /* wgsl */ `
   ${reconstructionTypes}
   ${populationConfidenceWGSL(confidence === 'gi', confidence !== 'mc', presented)}
@@ -290,6 +293,13 @@ export const temporalShader = (
     `
         : ''
     }
+    ${
+      filter === Filter.GradientDomain
+        ? `
+    domainEdges(id,idx,s,raw);
+    result.color.w=select(-1.,0.,raw.w>0.);
+    `
+        : `
     var population=sourcePopulation(idx);
     ${
       directEvidence
@@ -325,7 +335,7 @@ export const temporalShader = (
     result.color.w=select(-1.0,${confidence && confidence !== 'gi' ? 'bootstrap' : 'spatialVariance'}${confidence === 'gi' ? '/sqrt(max(population.effective,1.0))' : ''},raw.w>0.0);
     ${directEvidence ? `if raw.w>0.0&&diffuseGuides[idx].source.w>=2.0{result.color.w=max(diffuseGuides[idx].direct.w,select(0.0,localVariance/max(population.effective,1.0),population.effective<f32(${o.varianceWarmup})));}` : ''}
     ${
-      filter >= Filter.SVGF
+      filter === Filter.SVGF || filter === Filter.ASVGF
         ? /* wgsl */ `
     if frame.counter>0u&&s.birth!=0u {
       let projected=projectHistorySampleInView(s,previousViewInvMatrix);
@@ -395,7 +405,9 @@ export const temporalShader = (
     `
         : ''
     }
-    currentReconstruction[idx]=result;
+    `
+    }
+    ${writeHistory ? 'currentReconstruction[idx]=result;' : ''}
     textureStore(outputImage,id.xy,id.z,result.color);
   }
 `;

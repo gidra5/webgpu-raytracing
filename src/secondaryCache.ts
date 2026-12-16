@@ -23,9 +23,7 @@ import {
   ProjectionType,
   supportsCacheShading,
   usesSharedGI,
-  usesDirectionalPBR,
   rayLightingDepth,
-  usesRadianceDerivativeFit,
   cacheRecordWords,
   viewportSampleCapacity,
   usesSixViewRescue,
@@ -627,18 +625,7 @@ export function createSecondaryCache(
     const r = resources();
     if (!r || !usesSharedGI(state.store)) return;
     const physicalSlots = pointPool!()!.capacity;
-    const gi = buffer(
-      physicalSlots * 8,
-      'Shared cache GI workset',
-      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-    );
-    onCleanup(() => {
-      gi.destroy();
-      owned.delete(gi);
-    });
     return {
-      buffer: gi,
-      valuesOffset: 0,
       primarySlots: r.primarySlots,
       physicalSlots,
       recordWords: r.recordWords,
@@ -888,7 +875,6 @@ export function createSecondaryCache(
             r.parameters,
             r.previousParameters,
             ...(pointPool?.()?.buffers() ?? []),
-            giResources()?.buffer,
           ]
         : [];
     },
@@ -951,14 +937,6 @@ export function createSecondaryCache(
     rayBeginBatch(encoder: GPUCommandEncoder) {
       const r = resources();
       if (!r) return;
-      // Reuse the otherwise idle admission counters for bounded pending-path
-      // claims during tracing; retainFresh clears them before admission.
-      if (usesDirectionalPBR(state.store))
-        encoder.clearBuffer(r.input, r.offerCountWord * 4, r.countCells * 4);
-      // Clear immediately before the next writers, once per batch. Frames with
-      // no jobs do not touch the correction workset.
-      const gi = giResources();
-      if (gi && pointPool?.()) encoder.clearBuffer(gi.buffer, gi.valuesOffset);
       encoder.clearBuffer(
         r.input,
         r.freshWord * 4,
@@ -980,41 +958,8 @@ export function createSecondaryCache(
         );
     },
     rayCommitBatch(encoder: GPUCommandEncoder, dispatch: Dispatch) {
-      const r = resources(),
-        gi = giResources(),
-        freshCreators =
-          !!r?.primaryLayout.shared && !r.independentOwners && !r.backwardOnly,
-        onlyNewAdmissionCorrections =
-          freshCreators &&
-          !!r?.presentation &&
-          raySchedulerActive(state.store) &&
-          !r.diagnosticCapacity &&
-          !r.retentionDiagnostics &&
-          !state.store.reprojection.debug &&
-          !rayCacheAdmissionFrozen();
-      if (gi)
-        dispatch('cacheGIUpdate', encoder, Math.ceil(gi.physicalSlots / 64));
-      // A ray-published fresh record already missed the immutable old index.
-      // Admission can merge it only into another new, uninitialized point.
-      // FinishSeeds consumes those corrections; mature entries cannot be read
-      // again until the next batch clears the workset before tracing.
-      if (gi && pointPool?.() && !onlyNewAdmissionCorrections)
-        encoder.clearBuffer(gi.buffer, gi.valuesOffset);
+      // The cell writer merges the entire joint distribution at admission.
       if (!rayCacheAdmissionFrozen()) retainFresh(encoder, dispatch);
-      if (gi) {
-        for (const entry of onlyNewAdmissionCorrections
-          ? ['cacheGIFinishSeeds']
-          : ['cacheGIUpdate', 'cacheGIFinishSeeds'])
-          dispatch(
-            entry,
-            encoder,
-            Math.ceil(
-              (entry === 'cacheGIFinishSeeds' && freshCreators
-                ? r!.freshSlots
-                : gi.physicalSlots) / 64
-            )
-          );
-      }
     },
     prepareDisplay(encoder: GPUCommandEncoder, dispatch: Dispatch) {
       const r = resources();
@@ -1069,6 +1014,10 @@ export function createSecondaryCache(
       );
     },
     snapshot,
+    presentedPointOffset() {
+      const r = resources();
+      return r?.fusedPresentation ? r.inverseWord : undefined;
+    },
     presentationGeometry(
       x: PipelineBuilder,
       fallback?: (x: PipelineBuilder) => string
@@ -1112,7 +1061,6 @@ export function createSecondaryCache(
         }
       `;
     },
-    giBuffer: () => giResources()?.buffer,
     shader(x: PipelineBuilder, presentationOnly = false) {
       const r = resources();
       if (!r) return '';
@@ -1158,7 +1106,7 @@ export function createSecondaryCache(
         ${x.bindVarBuffer('uniform', 'rescueConfig:RescueConfig', r.parameters)}
         ${x.bindVarBuffer('uniform', 'rescuePreviousConfig:RescueConfig', r.previousParameters)}
         ${secondaryShader(state.store, r, Math.min(256, device.limits.maxComputeWorkgroupsPerDimension), presentationOnly, 'frame.presentationStopProbability')}
-        ${gi ? `struct CacheGIWork{values:array<atomic<u32>>} ${x.bindVarBuffer('storage', 'cacheGI:CacheGIWork', gi.buffer)}  ${cacheGIShader(state.store, gi, plainMetadata)}` : ''}
+        ${gi ? `  ${cacheGIShader(state.store, gi, plainMetadata)}` : ''}
         ${raySchedulerActive(state.store) ? radianceGradientShader(r.recordWords, true, !!r.nativeLayout) : ''}
         ${raySchedulerActive(state.store) && state.store.reconstructionOptions.cacheFill ? cacheReconstructionShader(r.recordWords, !!r.nativeLayout, !(usesSharedGI(state.store) && sparseRecordFields(r.recordWords).derivatives)) : ''}
       `;
@@ -1288,13 +1236,6 @@ export function createSecondaryCache(
           Math.ceil(r.countCells / 64)
         );
       }
-      if (usesRadianceDerivativeFit(state.store) && state.runtime.counter > 1)
-        dispatch(
-          'cacheFitRadianceGradients',
-          encoder,
-          Math.ceil(r.countCells / 64),
-          'UV radiance derivative fit'
-        );
       if (
         raySchedulerActive(state.store) &&
         state.store.reconstructionOptions.cacheFill
@@ -1318,9 +1259,6 @@ export function createSecondaryCache(
       if (!r) return [];
       const offers = !r.independentOwners && !r.backwardOnly;
       return [
-        ...(usesRadianceDerivativeFit(state.store)
-          ? ['cacheFitRadianceGradients']
-          : []),
         ...(raySchedulerActive(state.store) &&
         state.store.reconstructionOptions.cacheFill
           ? ['cacheReconstructStage', 'cacheReconstructCommit']
@@ -1350,9 +1288,6 @@ export function createSecondaryCache(
           : []),
         ...(r.diagnosticCapacity
           ? ['rescueDiagnose', 'rescueDiagnoseOccupancy']
-          : []),
-        ...(usesSharedGI(state.store)
-          ? ['cacheGIUpdate', 'cacheGIFinishSeeds']
           : []),
         'rescueGatherOffers',
         ...(r.primaryLayout.shared ? ['rescueGatherFreshOffers'] : []),

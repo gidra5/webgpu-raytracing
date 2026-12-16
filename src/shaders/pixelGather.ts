@@ -121,7 +121,7 @@ export function pixelGatherShader(
             ? `// Packet multiplicity and view-dependent direct lighting require
         // separate normalization. Conservatively collect the whole bucket.
         let point=h-1u;
-        if pointPoolRecordWord(point,${fields.connection + 16}u)>1u{full=true;break;}
+        if pointPoolRecordWord(point,${fields.direction + 7}u)>1u{full=true;break;}
         if bitcast<f32>(pointPoolRecordWord(point,${fields.direction + 3}u))>0.{
           var query:HistorySample;
           query.position=bitcast<vec3f>(vec3u(pointPoolRecordWord(point,0u),pointPoolRecordWord(point,1u),pointPoolRecordWord(point,2u)));

@@ -5,6 +5,24 @@ import {
   visibilityOptions,
 } from '../src/shaders/lighting';
 
+it('bounds cluster storage independently of connection capacity and child count', () => {
+  const settings = (clusterCapacity: number) =>
+    normalizeSettings(defaultSettings, { pathCache: { clusterCapacity } })
+      .pathCache;
+  expect(settings(-1).clusterCapacity).toBe(0);
+  expect(settings(100000).clusterCapacity).toBe(65536);
+  expect(settings(1)).toMatchObject({
+    clusterCapacity: 1,
+    capacity: defaultSettings.pathCache.capacity,
+    maxClusterSize: 4,
+  });
+  expect(() =>
+    normalizeSettings(defaultSettings, {
+      pathCache: { clusterRetention: 'unknown' as never },
+    })
+  ).toThrow('Invalid path cache settings');
+});
+
 it('validates ray budgets and preserves lighting history when only the budget changes', () => {
   const state = createAppState();
   const revision = state.runtime.historyRevision;
@@ -99,7 +117,7 @@ describe('settings changes', () => {
       state.disposeState();
     }
   });
-  it('keeps dormant derivative preferences without reserving their payload or resetting history', () => {
+  it('ignores legacy derivative preferences without reserving their payload or resetting history', () => {
     const state = createAppState();
     try {
       state.setSettings({
@@ -109,25 +127,25 @@ describe('settings changes', () => {
         reprojection: { pathReprojection: true },
         reconstructionOptions: { cacheFill: false, uvGradientFill: false },
       });
-      expect(state.store.reconstructionOptions.storeJacobian).toBe(true);
-      expect(state.store.reconstructionOptions.storeHessian).toBe(true);
-      expect(cacheRecordWords(state.store)).toBe(127);
+      expect(state.store.reconstructionOptions.storeJacobian).toBe(false);
+      expect(state.store.reconstructionOptions.storeHessian).toBe(false);
+      expect(cacheRecordWords(state.store)).toBe(114);
       expect(usesRadianceDerivativeFit(state.store)).toBe(false);
       const revision = state.runtime.historyRevision;
       state.setRuntime('counter', 12);
       state.setSettings({ reconstructionOptions: { storeJacobian: false } });
       state.setSettings({ reconstructionOptions: { storeJacobian: true } });
-      expect(cacheRecordWords(state.store)).toBe(127);
+      expect(cacheRecordWords(state.store)).toBe(114);
       expect(state.runtime.counter).toBe(12);
       expect(state.runtime.historyRevision).toBe(revision);
-      expect(defaultSettings.reconstructionOptions.storeJacobian).toBe(true);
-      expect(defaultSettings.reconstructionOptions.storeHessian).toBe(true);
+      expect(defaultSettings.reconstructionOptions.storeJacobian).toBe(false);
+      expect(defaultSettings.reconstructionOptions.storeHessian).toBe(false);
     } finally {
       state.disposeState();
     }
   });
   it.each(['sharedGI', 'cacheFill', 'uvGradientFill'] as const)(
-    'allocates only requested RGB derivative fields for active %s',
+    'uses the same Gaussian fields for active %s',
     (consumer) => {
       const directional = consumer !== 'sharedGI';
       for (const jacobian of [false, true])
@@ -146,61 +164,11 @@ describe('settings changes', () => {
               storeHessian: hessian,
             },
           });
-          expect(cacheRecordWords(settings)).toBe(
-            (directional ? 127 : 20) + (jacobian ? 12 : 0) + (hessian ? 30 : 0)
-          );
-          expect(usesRadianceJacobian(settings)).toBe(jacobian);
-          expect(usesRadianceHessian(settings)).toBe(hessian);
-          expect(usesRadianceDerivativeFit(settings)).toBe(jacobian || hessian);
+          expect(cacheRecordWords(settings)).toBe(directional ? 114 : 118);
+          expect(usesRadianceJacobian(settings)).toBe(false);
+          expect(usesRadianceHessian(settings)).toBe(false);
+          expect(usesRadianceDerivativeFit(settings)).toBe(false);
         }
-    }
-  );
-  it.each(['sharedGI', 'cacheFill', 'uvGradientFill'] as const)(
-    'rebuilds records and invalidates history when %s activates dormant derivatives',
-    (consumer) => {
-      const state = createAppState(),
-        directional = consumer !== 'sharedGI';
-      try {
-        state.setSettings({
-          shadingModel: directional
-            ? ShadingModel.MetallicRoughness
-            : ShadingModel.Diffuse,
-          gi: { enabled: false },
-          gBuffer: { policy: SampleRetention.ReplaceOldest },
-          reprojection: { pathReprojection: true },
-          reconstructionOptions: {
-            cacheFill: false,
-            uvGradientFill: false,
-            storeJacobian: true,
-            storeHessian: true,
-          },
-        });
-        const compact = cacheRecordWords(state.store),
-          revision = state.runtime.historyRevision;
-        expect(compact).toBe(directional ? 127 : 17);
-        state.setRuntime('counter', 12);
-        const effect = state.setSettings(
-          consumer === 'sharedGI'
-            ? { gi: { enabled: true } }
-            : { reconstructionOptions: { [consumer]: true } }
-        );
-        expect(effect).toBe('resources');
-        expect(cacheRecordWords(state.store)).toBe(directional ? 169 : 62);
-        expect(state.runtime.counter).toBe(0);
-        expect(state.runtime.historyRevision).toBeGreaterThan(revision);
-        expect(state.store.reconstructionOptions.storeJacobian).toBe(true);
-        expect(state.store.reconstructionOptions.storeHessian).toBe(true);
-        expect(
-          state.setSettings(
-            consumer === 'sharedGI'
-              ? { gi: { enabled: false } }
-              : { reconstructionOptions: { [consumer]: false } }
-          )
-        ).toBe('resources');
-        expect(cacheRecordWords(state.store)).toBe(compact);
-      } finally {
-        state.disposeState();
-      }
     }
   );
   it('validates presentation stop probability and preserves cache history', () => {
@@ -291,8 +259,8 @@ describe('settings changes', () => {
       });
       expect(supportsSixViewRescue(state.store)).toBe(true);
       expect(viewportSampleCapacity(state.store)).toBe(9);
-      expect(usesRadianceGradients(state.store)).toBe(true);
-      expect(cacheRecordWords(state.store)).toBe(32);
+      expect(usesRadianceGradients(state.store)).toBe(false);
+      expect(cacheRecordWords(state.store)).toBe(118);
       state.setSettings({
         reprojection: { secondaryPlanes: false, secondaryViews: false },
         multiview: { reprojectionCapacityScale: 5 },
@@ -309,7 +277,7 @@ describe('settings changes', () => {
         camera: { circleOfConfusion: 0 },
         gi: { enabled: false },
       });
-      expect(cacheRecordWords(state.store)).toBe(17);
+      expect(cacheRecordWords(state.store)).toBe(114);
     } finally {
       state.disposeState();
     }
@@ -520,6 +488,7 @@ describe('settings changes', () => {
         ReconstructionFilter.None,
         ReconstructionFilter.SVGF,
         ReconstructionFilter.ASVGF,
+        ReconstructionFilter.GradientDomain,
       ]) {
         state.setSettings({ reconstruction });
         expect(state.store.reconstruction).toBe(reconstruction);

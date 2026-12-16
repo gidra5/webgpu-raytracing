@@ -127,12 +127,17 @@ it.each([
         const key = [
           ...poolWords.slice(at, at + 4),
           poolWords[at + 7],
-          ...poolWords.slice(at + fields.direction, at + fields.direction + 3),
+          ...poolWords.slice(at + fields.direction, at + fields.direction + 4),
+          ...poolWords.slice(
+            at + fields.direction + 8,
+            at + fields.direction + 11
+          ),
         ].join('/');
         expect(keys.has(key), 'duplicate physical point ' + key).toBe(false);
         keys.add(key);
         prior.set(key, [
           ...poolWords.slice(at + 4, at + 7),
+          ...poolWords.slice(at + fields.direction + 14, at + fields.state),
           poolWords[at + fields.state],
           poolWords[at + fields.state + 1],
         ]);
@@ -141,8 +146,8 @@ it.each([
       expect(unique).toBeGreaterThan(0);
       const workset = renderer.memoryReport.resources.find(
         (r) => r.label === 'Shared cache GI workset'
-      )!;
-      expect(workset.bytes).toBe(poolWords[2] * 32);
+      );
+      expect(workset).toBeUndefined();
       const samples = await renderer.inspectSecondary();
       expect(samples.some((s) => s.view > 0 && s.gi && !s.gi.primary)).toBe(
         true
@@ -178,7 +183,8 @@ it.each([
         const key = [
           ...after.slice(at, at + 4),
           after[at + 7],
-          ...after.slice(at + fields.direction, at + fields.direction + 3),
+          ...after.slice(at + fields.direction, at + fields.direction + 4),
+          ...after.slice(at + fields.direction + 8, at + fields.direction + 11),
         ].join('/');
         expect(
           surviving.has(key),
@@ -191,6 +197,7 @@ it.each([
         expect(
           [
             ...after.slice(at + 4, at + 7),
+            ...after.slice(at + fields.direction + 14, at + fields.state),
             after[at + fields.state],
             after[at + fields.state + 1],
           ],

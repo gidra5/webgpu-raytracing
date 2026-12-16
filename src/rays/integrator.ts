@@ -1,4 +1,3 @@
-import { specularCommitWGSL } from './connections';
 import { SampleDimension } from '../sampling/types';
 import { SkyboxType, VisibilityMode } from '../store';
 import { GISampleFlags } from '../shaders/sampleHistory';
@@ -13,7 +12,7 @@ export type WaveIntegratorOptions = {
   visibilityMode: VisibilityMode;
   coherent?: boolean;
   physicalDirectional?: boolean;
-  optical?: boolean;
+  diffuse?: boolean;
 };
 
 export function rayObservationLayout(
@@ -89,7 +88,6 @@ struct WavePathVertex {
   point:vec4f,identity:vec4u,local:vec4f,edge:vec4f,emission:vec4f,
   ${o.physicalDirectional ? 'outgoing:vec4f,transport:vec4f,' : ''}
 }
-${o.optical ? 'fn opticalVertexTag(job:WaveObservation,index:u32)->OpticalPath{var result:OpticalPath;if job.stage.z==0u{result.event=u32(job.vertices[index].outgoing.w)|select(0u,OPTICAL_ENVIRONMENT_TAG,job.stage.x==0u&&job.hitIds.z==0u);}return result;}' : ''}
 struct WaveObservation {
   ray:Ray,interval:vec4f,
   hit:vec4f,hitIds:vec4u,surface:Surface,point:vec4f,geometric:vec4f,
@@ -101,9 +99,9 @@ struct RayCachedRadiance{found:bool,radiance:vec3f}
 struct RayDirectSeed{ray:Ray,point:vec4f,identity:vec4u,kind:u32,receiver:u32,direction:vec3f,pdf:f32${o.physicalDirectional ? ',outgoing:vec3f,transport:vec3f' : ''}}
 fn waveSeed(slot:u32,serial:u32)->bool {
   var empty:WaveObservation;rayJob.data=empty;
-  ${o.physicalDirectional ? 'rayConnectionActive=false;' : ''}
+
   if !raySeedTarget(slot,serial){return false;}
-  var job=rayJob.data;job.throughput=vec4f(1,1,1,0);${o.physicalDirectional ? 'if rayConnectionActive{job.throughput.w=select(1.,-1.,(rayConnectionSource.connection.state&CONNECTION_DELTA)!=0u);}' : ''}
+  var job=rayJob.data;job.throughput=vec4f(1,1,1,0);
   if job.stage.x==0u{let interval=primaryCameraInterval(job.ray);job.interval=vec4f(interval.min,interval.max,0,0);rayJob.state=WAVE_CLOSEST;}
   else{rayJob.state=WAVE_SHADE;}
   rayJob.data=job;return true;
@@ -111,7 +109,7 @@ fn waveSeed(slot:u32,serial:u32)->bool {
 fn waveClosest(slot:u32){
   var job=rayJob.data;
   var hit:BVHIntersectionResult;
-  if job.stage.y==0u${o.physicalDirectional ? '&&!rayConnectionActive' : ''}{hit=primaryScene(job.ray,Interval(job.interval.x,job.interval.y));}
+  if job.stage.y==0u{hit=primaryScene(job.ray,Interval(job.interval.x,job.interval.y));}
   else{hit=scene(job.ray,Interval(min_dist,f32max));}
   job.hit=vec4f(hit.barycentric,0);job.hitIds=vec4u(hit.faceIdx,hit.objectIdx,u32(hit.hit),0u);
   rayJob.data=job;rayJob.state=WAVE_SHADE;
@@ -156,7 +154,7 @@ fn waveShadeStep(slot:u32){
   var job=rayJob.data;
   sampleContext.vertex=job.stage.y;
   surfaceLod=job.geometric.w;
-  let bounce=job.stage.y;${o.physicalDirectional ? 'rayCacheScale=1.;rayCacheOffset=vec3f(0);' : ''}
+  let bounce=job.stage.y;
   if job.stage.x==0u {
     let hit=BVHIntersectionResult(job.hitIds.z!=0u,job.hit.xyz,job.hitIds.x,job.hitIds.y);
     // Known-fragment targets bypass camera queries altogether.
@@ -165,9 +163,7 @@ fn waveShadeStep(slot:u32){
       rayJob.data=job;rayJob.state=WAVE_CLOSEST;return;
     }
     if !hit.hit {
-      // A resumed connection starts at job vertex zero, but remains a secondary
-      // ray. Preserve its environment/MIS treatment across the job boundary.
-      if bounce==0u${o.physicalDirectional ? '&&!rayConnectionActive' : ''} {
+      if bounce==0u {
         job.terminal=vec4f(sampleSkyboxBackground(job.ray.dir),0);
       }else{
         var incoming=sampleSkybox(job.ray.dir);
@@ -177,7 +173,7 @@ fn waveShadeStep(slot:u32){
       rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;
     }
     ${
-      o.progressive || o.physicalDirectional
+      o.progressive
         ? `if bounce>0u{
       let cached=rayCachedRadiance(hit,job.ray);
       if cached.found{job.terminal=vec4f(cached.radiance,0);job.stage.z=1u;rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;}
@@ -193,7 +189,7 @@ fn waveShadeStep(slot:u32){
     job.hitIds.w=0u;
     let front=u32(dot(geometric,job.ray.dir)<0.);
     if material.doubleSided!=0u&&front==0u{geometric=-geometric;}
-    surfaceLod=textureLOD(hit,job.ray);job.surface=surfaceAt(hit,job.ray);${o.physicalDirectional ? '' : 'job.surface.metallic=-1.;'}
+    surfaceLod=textureLOD(hit,job.ray);job.surface=surfaceAt(hit,job.ray);${o.diffuse || !o.physicalDirectional ? 'job.surface.metallic=-1.;' : ''}
     let position=job.ray.pos+job.ray.dir*hit.barycentric.x;
     job.geometric=vec4f(geometric,surfaceLod);
     job.point=vec4f(offsetRay(position,geometric),0);
@@ -205,7 +201,7 @@ fn waveShadeStep(slot:u32){
   // Evaluate each estimator once, including its visibility query. The former
   // deferred path replayed the complete light proposal after every traversal.
   job.local=vec4f(0);
-  if (bounce==0u${o.physicalDirectional ? '&&!rayConnectionActive' : ''})||${o.emitterCount}u==0u${o.physicalDirectional ? '||job.throughput.w<0.' : ''}{job.local=vec4f(job.surface.emission,0);}
+  if (bounce==0u)||${o.emitterCount}u==0u${o.physicalDirectional ? '||job.throughput.w<0.' : ''}{job.local=vec4f(job.surface.emission,0);}
   for(var light=0u;light<${o.lightCount}u;light++){
     job.local+=vec4f(punctualLightRadiance(job.surface,job.point.xyz,-job.ray.dir,light,true),0);
   }
@@ -219,20 +215,14 @@ fn waveShadeStep(slot:u32){
   }
   job.local+=vec4f(waveEnvironment(&job),0);
   job.local+=vec4f(waveSun(&job),0);
-  ${o.physicalDirectional ? 'job.local=vec4f(job.local.xyz*rayCacheScale+rayCacheOffset,0);' : ''}
+
   {
     job.vertices[bounce].local=vec4f(job.local.xyz,job.vertices[bounce].local.w);
     job.vertices[bounce].emission=vec4f(job.surface.emission,job.vertices[bounce].emission.w);
     job.vertices[bounce].identity.w=job.hitIds.w;
     job.stage.w=bounce+1u;
-    if bounce+1u>=${vertices}u${o.progressive ? '&&false' : ''}${o.physicalDirectional ? '&&!connectionReflective(job.vertices[bounce].identity.x)' : ''}{rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;}
+    if bounce+1u>=${vertices}u{rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;}
     ${o.coherent ? `var uv=sample2D(${SampleDimension.BSDF}u);if bounce==0u{uv=giCoherent2(uv,sampleContext.pixel,job.metadata.z,sampleContext.depthLayer,vec2u(viewport.x,job.metadata.w),0x735a2d97u);}var next=sampleBSDFWithUV(job.surface,-job.ray.dir,uv);` : 'var next=sampleBSDF(job.surface,-job.ray.dir);'}
-    ${`if bounce==0u&&rayJob.selected!=0xffffffffu&&abs(job.vertices[0].edge.w)>0.{
-      next.direction=directionalUnpack(vec2f(job.vertices[0].local.w,job.vertices[0].emission.w));next.pdf=abs(job.vertices[0].edge.w);
-      next.weight=brdf(job.surface,-job.ray.dir,next.direction)*max(0.,dot(job.surface.normal,next.direction))/next.pdf;
-      ${o.physicalDirectional ? 'next.delta=job.vertices[0].edge.w<0.;if next.delta{next.weight=job.vertices[0].transport.xyz;}' : ''}
-    }`}
-    ${o.physicalDirectional ? 'next.weight*=rayCacheScale;' : ''}
     var edge=next.weight;let throughput=job.throughput.xyz*edge;
     if !(next.pdf>0.)||!all(abs(throughput)<vec3f(f32max))${o.physicalDirectional ? '||all(next.weight==vec3f(0))' : ''}{
       ${`let packed=directionalPack(job.geometric.xyz);job.vertices[bounce].edge=vec4f(0,0,0,${o.physicalDirectional ? '-1' : '1'});job.vertices[bounce].local.w=packed.x;job.vertices[bounce].emission.w=packed.y;`}
@@ -240,32 +230,26 @@ fn waveShadeStep(slot:u32){
       rayJob.data=job;rayJob.state=WAVE_COMPLETE;return;
     }
     job.vertices[bounce].edge=vec4f(edge,${o.physicalDirectional ? 'select(next.pdf,-next.pdf,next.delta)' : 'next.pdf'});
-    ${o.physicalDirectional ? `job.vertices[bounce].outgoing=vec4f(-job.ray.dir,0);job.vertices[bounce].transport=vec4f(next.weight,0);${o.optical ? `let lobe=independent1D(${SampleDimension.Lobe}u);let material=job.surface;var event=select(5u,4u,(lobe-material.transmission)/max(1e-8,1.-material.transmission)<select(.5,1.,material.metallic>=1.));if next.delta{event=select(select(1u,2u,material.transmission>0.),3u,dot(material.normal,next.direction)<0.);}job.vertices[bounce].outgoing.w=f32(event);` : ''}` : ''}
+    ${o.physicalDirectional ? `job.vertices[bounce].outgoing=vec4f(-job.ray.dir,0);job.vertices[bounce].transport=vec4f(next.weight,0);` : ''}
     let packedDirection=directionalPack(next.direction);job.vertices[bounce].local.w=packedDirection.x;job.vertices[bounce].emission.w=packedDirection.y;
     job.throughput=vec4f(job.throughput.xyz*edge,${o.physicalDirectional ? 'select(next.pdf,-next.pdf,next.delta)' : 'next.pdf'});
     ${o.physicalDirectional ? 'let offsetNormal=select(-job.geometric.xyz,job.geometric.xyz,dot(job.geometric.xyz,next.direction)>=0.);job.point=vec4f(offsetRay(job.vertices[bounce].point.xyz,offsetNormal),0);' : ''}
     job.ray=Ray(job.point.xyz,next.direction);job.stage=vec4u(0u,bounce+1u,0u,job.stage.w);
     rayJob.state=WAVE_CLOSEST;
-    ${o.physicalDirectional || o.progressive ? `if bounce+1u>=${vertices}u${o.physicalDirectional ? '||(rayConnectionActive&&bounce==0u&&connectionReflective(job.vertices[bounce].identity.x))' : ''}{rayJob.state=WAVE_COMPLETE;}` : ''}
   }
   rayJob.data=job;
 }
 fn waveShade(slot:u32){
   waveShadeStep(slot);
 }
-${
-  o.physicalDirectional
-    ? specularCommitWGSL(vertices, o.emitterCount, o.optical)
-    : `fn waveCommit(slot:u32){
+fn waveCommit(slot:u32){
   var job=rayJob.data;var suffix=job.terminal.xyz;
   for(var n=job.stage.w;n>0u;n--){let vertex=job.vertices[n-1u];let incoming=suffix;
     suffix=vertex.local.xyz+vertex.edge.xyz*incoming;
     job.vertices[n-1u].local=vec4f(incoming,vertex.local.w);
-    ${o.emitterCount > 0 ? 'var direct=vertex.local.xyz;if n>1u{direct+=vertex.emission.xyz;}job.vertices[n-1u].emission=vec4f(direct,vertex.emission.w);' : 'job.vertices[n-1u].emission=vec4f(vertex.local.xyz,vertex.emission.w);'}
+    ${o.emitterCount > 0 ? 'var direct=vertex.local.xyz;if n>1u&&job.vertices[n-2u].edge.w>=0.{direct+=vertex.emission.xyz;}job.vertices[n-1u].emission=vec4f(direct,vertex.emission.w);' : 'job.vertices[n-1u].emission=vec4f(vertex.local.xyz,vertex.emission.w);'}
   }
   job.terminal=vec4f(suffix,0);rayJob.data=job;rayPublishObservation(slot);
-}
-`
 }
 `;
 }

@@ -3,6 +3,8 @@ import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { SampleRetention, SkyboxType } from '../src/store';
 import { createTestState } from './support/appState';
+import { createFace } from '../src/scene/geometry';
+import { refitMesh } from '../src/scene/acceleration';
 import { wall } from './support/secondaryScene';
 
 it('reprojects camera-tour GI without resetting its clock, counters or scene buffers', async () => {
@@ -13,6 +15,13 @@ it('reprojects camera-tour GI without resetting its clock, counters or scene buf
   state.setSettings({
     skybox: SkyboxType.None,
     randomSeed: 23,
+    rayBudget: {
+      enabled: true,
+      unit: 'samples',
+      scaling: 'fixed',
+      fixed: 256,
+      perPixel: 1,
+    },
     camera: { jitterStrength: 0, far: 10 },
     gBuffer: {
       layers: 1,
@@ -44,7 +53,7 @@ it('reprojects camera-tour GI without resetting its clock, counters or scene buf
   const cameras = [
     { name: 'Tour', position: [0, 0, 0], orientation: [0, 0, 0, 1] },
   ];
-  let change: 'camera' | 'transforms' = 'camera';
+  let change: 'camera' | 'geometry' | 'transforms' = 'camera';
   const renderer = await createRenderer(canvas, state);
   try {
     await renderer.loadScene({
@@ -61,6 +70,16 @@ it('reprojects camera-tour GI without resetting its clock, counters or scene buf
       clips: [{ name: 'Tour', camera: true, duration: 2, tracks: [] }],
       evaluate: (_clip, time) => {
         cameras[0].position = [time * 0.001, 0, 0];
+        if (change === 'geometry') {
+          for (const p of model.vertices) p[0] *= 1.01;
+          model.faces = model.faces.map((face) => {
+            const [p0, p1, p2] = face.points.map(
+              (p) => model.vertices[p.position]
+            );
+            return createFace({ ...face, p0, p1, p2 });
+          });
+          refitMesh(model);
+        }
         return change;
       },
     });
@@ -101,6 +120,18 @@ it('reprojects camera-tour GI without resetting its clock, counters or scene buf
         )
       ).toEqual([]);
       expect(state.runtime.error).toBe('');
+      // Deform the actual mesh, keeping the same primitive identities.
+      // With no fresh jobs the previous anchor must follow its barycentrics.
+      state.setSettings({ rayBudget: { fixed: 0 } });
+      change = 'geometry';
+      state.setRuntime('animation', 'time', 7 / 60);
+      await renderer.renderFrame(19);
+      const deformed = await renderer.inspectSamples(4, 4, 0);
+      const patch = deformed.samples.find((s) => s.birth === birth);
+      expect(patch).toBeDefined();
+      expect(patch!.position[0]).toBeCloseTo(position[0] * 1.01, 5);
+      expect(patch!.gaussian?.gradient?.observations).toBe(1);
+      expect(state.runtime.counter).toBe(counter + 7);
       change = 'transforms';
       await renderer.renderFrame(20);
       expect(state.runtime.historyRevision).toBeGreaterThan(revision);

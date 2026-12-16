@@ -353,6 +353,10 @@ async function execute(
       return;
     case 'input':
       return; // Input updates are coalesced by the message handler.
+    case 'updateLighting':
+      await renderer.updateLighting(command.change);
+      publish(true);
+      return;
     case 'restartSampling':
       await renderer.restartSampling();
       publish(true);

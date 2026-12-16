@@ -10,7 +10,7 @@ export function cacheExactShader(directional: boolean, physical = false) {
   }`;
   return `fn cacheExact(a:HistorySample,b:HistorySample)->bool{return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position)${directional ? '&&all(a.direction==b.direction)' : ''}${physical ? '&&all(a.directionOutgoing==b.directionOutgoing)' : ''};}`;
 }
-export const directionalSamplesWGSL = /*wgsl*/ `
+export const directionalSurfaceWGSL = /*wgsl*/ `
   fn directionalPack(n:vec3f)->vec2f{
     let p=n.xy/max(abs(n.x)+abs(n.y)+abs(n.z),1e-30);
     return select(p,(1.-abs(p.yx))*select(vec2f(-1),vec2f(1),p>=vec2f(0)),n.z<0.);
@@ -41,6 +41,10 @@ export const directionalSamplesWGSL = /*wgsl*/ `
     var surface=surfaceAt(hit,Ray(sample.position+normal,-normal));
     surface.metallic=-1.;return surface;
   }
+`;
+export const directionalSamplesWGSL =
+  directionalSurfaceWGSL +
+  /*wgsl*/ `
   fn directionalPresented(sample:HistorySample)->vec3f{
     if !(sample.directionPDF>0.){return vec3f(0);}
     let surface=directionalSurface(sample);let outgoing=normalize(viewMatrix[3].xyz-sample.position);

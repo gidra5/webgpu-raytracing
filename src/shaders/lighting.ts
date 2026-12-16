@@ -44,7 +44,8 @@ export default (
   indexed = false,
   method = MeshLightSampling.Area,
   visibilityCheckProbability: number | string = 1,
-  visibilityMode = VisibilityMode.AssumeVisible
+  visibilityMode = VisibilityMode.AssumeVisible,
+  edit = false
 ) => /* wgsl */ `
   // Next-event estimation: mesh emitters use a world-area × luminance CDF,
   // then a uniform point on the selected triangle. Punctual lights are delta
@@ -68,8 +69,11 @@ export default (
     return min(low,${Math.max(0, emitterCount - 1)}u)+1u;
   }
   fn punctualLightRadiance(surface:Surface,point:vec3f,view:vec3f,i:u32,visibility:bool)->vec3f {
+    return punctualAt(surface,point,view,materials[${materialCount}u+i],visibility);
+  }
+  fn punctualAt(surface:Surface,point:vec3f,view:vec3f,light:Material,visibility:bool)->vec3f {
       var color=vec3f(0);
-      let light=materials[${materialCount}u+i];let kind=u32(light.metallic);
+      let kind=u32(light.metallic);
       var direction=-light.textureTransforms[0].xyz;var distance=1e30;var attenuation=light.roughness;
       if kind>0u {let delta=light.emission-point;distance=length(delta);direction=delta/max(distance,1e-8);attenuation/=max(distance*distance,1e-6);
         if light.opacity>0.0{attenuation*=pow(clamp(1.0-pow(distance/light.opacity,4.0),0.0,1.0),2.0);}
@@ -85,6 +89,9 @@ export default (
     return color;
   }
   fn emitterRadiance(surface:Surface,point:vec3f,view:vec3f,random:vec3f,visibility:bool)->vec3f {
+    return emitterEstimate(surface,point,view,random,visibility${edit ? ',surface,false' : ''});
+  }
+  fn emitterEstimate(surface:Surface,point:vec3f,view:vec3f,random:vec3f,visibility:bool${edit ? ',before:Surface,difference:bool' : ''})->vec3f {
     var color=vec3f(0);
     if ${emitterCount}u>0u {
       let choice=min(random.x,0.9999999);var low=0u;var high=${emitterCount}u;
@@ -103,8 +110,18 @@ export default (
       if surfaceCosine>0.0&&lightCosine>0.0&&probability>0.0&&visibleMaterial(face,uv,true) {
         // Reduce the live material/receiver payload across the shadow traversal
         // to its unoccluded RGB weight. Visibility still multiplies it afterward.
-        let emission=lightMaterial.emission*srgb_to_linear(materialTexture(lightMaterial,3u,faceTexture(face,uv)).rgb);
-        let unoccludedWeight=brdf(surface,view,direction)*emission*surfaceCosine*lightCosine*area/max(1e-10,distance*distance*probability);
+        let texel=srgb_to_linear(materialTexture(lightMaterial,3u,faceTexture(face,uv)).rgb);
+        var reflected=brdf(surface,view,direction)*(lightMaterial.emission*texel);
+        ${
+          edit
+            ? `if difference{
+          reflected-=brdf(before,view,direction)*(previousMaterials[face.materialIdx].emission*texel);
+          if all(reflected==vec3f(0)){return vec3f(0);}
+        }`
+            : ''
+        }
+        let unoccludedWeight=reflected*surfaceCosine*lightCosine*area/max(1e-10,distance*distance*probability);
+        ${edit ? 'if difference{return select(unoccludedWeight,vec3f(0),sceneAnyHit(Ray(point,direction),distance-0.0001));}' : ''}
         var visibilityWeight=vec3f(1);if visibility{visibilityWeight=emitterVisibility(Ray(point,direction),distance-0.0001);}
         if any(visibilityWeight!=vec3f(0)) {
         color+=unoccludedWeight*visibilityWeight;

@@ -50,6 +50,10 @@ export type RendererCommand =
         | 'cacheSnapshot'
         | 'dispose';
     }
+  | {
+      method: 'updateLighting';
+      change: import('../scene/lightingEdit').LightingEdit;
+    }
   | { method: 'captureLinear'; layer: number }
   | { method: 'debugBlock'; milliseconds: number }
   | {

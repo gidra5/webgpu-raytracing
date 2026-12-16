@@ -12,6 +12,7 @@ we can render multiple faces of the clip space cube, to fix low sample rate at g
 We could also fix edge sampling error, if we use the face coverage for a square we are sampling inside.
 By computing the face coverage for a particular pixel square, we could improve our texture sampling accuracy, when pixel covers multiple faces, like on edges.
 
+open source neural denoiser https://www.reddit.com/r/GraphicsProgramming/s/kW8kaaFyTf
 stochactic filtering/AA https://www.shadertoy.com/view/mtXcDN
 # Caching/accumulation
 
@@ -21,6 +22,11 @@ When rendering scenes, we gather samples at specific surface points and then ave
 
 _specular manifold methods_, rendering as optimization, neural rendering, RL, differential rendering
 https://chatgpt.com/c/6b084168-4800-83ed-96c7-c89ea9972300
+
+we can do so much more https://chatgpt.com/c/6b2019f5-b918-83eb-9a5f-8681cd0a5ec7
+https://chatgpt.com/c/6b1fed32-dacc-83eb-b9b2-3a1cd7be06df
+https://chatgpt.com/c/6b212235-489c-83eb-955d-cd44d58f63a8
+
 # Virtualization
 * Geometry
 * World map
@@ -39,6 +45,8 @@ And there are two ways to structuring the computation of these queries
 The first is nice to have because its easy to maintain. We can fully rerender g buffers each frame at sub ms speed. And then cost of tracing is bounded by resolution, not scene complexity. The issue is that standard rasterization samples at fixed points and can represent geometry only at those samples points. Which means we need to rasterize conservatively and estimate bounds on the specific pixel spans. Moreover, representing the scene completely is also quite challenging, and often is even more approximate than raster by itself.
 
 On the other hand, bvh over actual scene allows for an exact intersection of the ray and the primitive, but even well optimized hierarchy can be slow for big scenes
+
+https://blog.demofox.org/2019/03/22/linear-fit-search/
 
 https://blog.selfshadow.com/2018/05/13/multi-faceted-part-1/
 
@@ -272,3 +280,12 @@ https://www.semanticscholar.org/paper/X4Rate%3A-A-Scene-Adaptive-Extrapolation-F
 Neural rendering
 https://www.semanticscholar.org/paper/Neural-Rendering-and-Its-Hardware-Acceleration%3A-A-Yan-Xu/f9649d9eaec791118f12ba694134f72f6796b023
 https://www.semanticscholar.org/paper/Geometric-Integration-for-Neural-Control-Variates-Meister-Harada/ba9d8b92a2a7749aa7bb1837d0dfb971a2630a3b
+
+[11/24/2026 6:31 PM] Roman Храновський: 2. forward and reverse reprojection must agree? or something  
+For a small movement most of the samples should reproject successfully, only leaving disocclusion and extreme angle cases, yet due to precision errors this is often violated by the naive approach.  
+[11/24/2026 6:42 PM] Roman Храновський in reply to Roman Храновський:  
+> ‎⁨2. forward and reverse reprojection must agree?...  
+distance errors are usually considered as cost of doing business, and actual implementations are simply build around that fact to be robust to such errors. But this often implies blurring an image much more aggressively that the method would otherwise allow. A few cheap adjustments can help with that.  
+[11/25/2026 9:43 AM] Roman Храновський in reply to Roman Храновський:  
+> ‎⁨2. forward and reverse reprojection must agree?...  
+when we reproject, we get uvs in another view. We can compare the world pos it gives with the original and measure how much they deviate. For a plane this must be exact up to numerical error, which we can actually estimate by reprojecting the point into the current view that generated it. This is reasonable as this characterizes the interpolated sample's relation to the original point

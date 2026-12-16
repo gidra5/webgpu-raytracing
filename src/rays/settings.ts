@@ -2,8 +2,6 @@ import {
   ProjectionType,
   usesSharedGI,
   cacheRecordWords,
-  defaultSettings,
-  viewportSampleCapacity,
   usesAdaptiveCache,
   usesDirectionalPBR,
   rayLightingDepth,
@@ -25,31 +23,6 @@ export function raySchedulerActive(s: RendererSettings) {
   return usesAdaptiveCache(s);
 }
 
-// A split pool resize keeps both generations of both buffers resident until
-// the GPU has copied the records. On Windows this can push optical tracing
-// into shared memory for seconds and trigger device removal. Reserve once
-// when even the front grid's quotas could fill the pool. Never eagerly
-// allocate an arbitrarily large user limit. ensure() applies the actual
-// device, allocator and metadata limits to this upper bound.
-export function opticalStartupPoints(
-  settings: RendererSettings,
-  pixels: number,
-  windows: boolean
-) {
-  if (
-    !windows ||
-    !usesDirectionalPBR(settings) ||
-    !settings.reprojection.pathReprojection
-  )
-    return 0;
-  const bytes =
-    Math.min(
-      settings.reprojection.pointPoolMiB,
-      defaultSettings.reprojection.pointPoolMiB
-    ) * 1048576;
-  const points = Math.ceil(bytes / (cacheRecordWords(settings) * 4));
-  return pixels * viewportSampleCapacity(settings) >= points ? points : 0;
-}
 export const rayBatchSizes = [
   4096, 16384, 65536, 262144, 524288, 1048576, 2097152,
 ];
@@ -123,12 +96,8 @@ export const rayBatchCapacity = (
     limits,
     budget
   );
-  // Differentiate after tracing, so ordinary budgets fit in one batch without
-  // rebuilding the importance index four times. Bound very large optical
-  // batches to limit their fresh suffix reservation and individual submissions.
-  return settings &&
-    usesDirectionalPBR(settings) &&
-    settings.reprojection.pathReprojection
+  // Limit fresh patch staging and the length of individual GPU submissions.
+  return settings && usesAdaptiveCache(settings)
     ? Math.min(capacity, 65536)
     : capacity;
 };

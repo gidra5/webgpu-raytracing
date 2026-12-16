@@ -104,12 +104,19 @@ it.each([
         real += Number(data[at + fields.direction + 7] > 0);
         floats.set([2, 4, 8], at + 4);
         floats.set([0, 0, 1, 1, 0, 0, 0], at + fields.direction);
-        for (let k = fields.gradient; k < words; k++) data[at + k] = 0;
+        // The RGB MC product already includes the BSDF / proposal factor.
+        floats.fill(
+          1 / Math.PI,
+          at + fields.direction + 11,
+          at + fields.direction + 14
+        );
+        floats.fill(0, at + fields.direction + 27, at + fields.direction + 82);
       }
       expect(real).toBeGreaterThan(0);
+      expect(words).toBe(118);
+      expect(fields.optical).toBe(0);
       gpu.device.queue.writeBuffer(pool(), 0, data);
-      // Pause new samples without changing the layout of the records we
-      // just edited. Disabling the last derivative consumer resets the pool.
+      // Freeze sampling so presentation reads only our controlled patches.
       state.setSettings({ rayBudget: { perPixel: 0 } });
       await renderer.renderFrame(20);
       const image = (await renderer.captureLinear()).pixels;
@@ -141,14 +148,10 @@ it.each([
       for (const p of predicted) {
         const at = 4 + p * words;
         if (!(refined[4 + refined[2] * words + p] & 1)) continue;
-        expect(
-          Array.from(
-            refined.slice(at + fields.direction, at + fields.direction + 3)
-          )
-        ).toEqual(
-          Array.from(
-            data.slice(at + fields.direction, at + fields.direction + 3)
-          )
+        // A synthetic patch has no observations. Its first real observation
+        // supplies the incoming ray, keeping the same geometric anchor.
+        expect(Array.from(refined.slice(at, at + 4))).toEqual(
+          Array.from(data.slice(at, at + 4))
         );
         if (refined[at + fields.direction + 7] > 0) {
           initialized++;

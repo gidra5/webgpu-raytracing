@@ -69,7 +69,7 @@ it('keeps the GI preference while switching in and out of adaptive camera modes'
   }
 });
 
-it('supports directional GI propagation while retaining all optional derivative combinations', () => {
+it('uses one Gaussian layout for directional GI across legacy derivative options', () => {
   for (const j of [false, true])
     for (const h of [false, true]) {
       const s = normalizeSettings(structuredClone(defaultSettings), {
@@ -84,12 +84,12 @@ it('supports directional GI propagation while retaining all optional derivative 
       });
       expect(s.gi.enabled).toBe(true);
       expect(usesSharedGI(s)).toBe(true);
-      expect(cacheRecordWords(s)).toBe(20 + (j ? 12 : 0) + (h ? 30 : 0));
+      expect(cacheRecordWords(s)).toBe(118);
       const f = sparseRecordFields(cacheRecordWords(s));
       expect(f.directional).toBe(true);
-      expect(f.dimensions).toBe(4);
-      expect(f.gradients).toBe(j);
-      expect(f.hessians).toBe(h);
+      expect(f.dimensions).toBe(10);
+      expect(f.derivatives).toBe(false);
+      expect(f.optical).toBe(0);
     }
 });
 
