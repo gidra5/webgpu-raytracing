@@ -3,7 +3,6 @@ import { patchLayout } from '../src/gaussian';
 import { mat4, vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import {
-  ShadingModel,
   cacheRecordWords,
   NormalsType,
   SampleRetention,
@@ -13,21 +12,25 @@ import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
 import { PATH_BYTES } from '../src/rays/pathCache';
 
-it.each([ShadingModel.Diffuse, ShadingModel.MetallicRoughness])(
-  'connects live Gaussian patches after admission with shading %i',
-  async (shadingModel) => {
+it.each([true, false])(
+  'connects live Gaussian patches after admission with shared GI %s',
+  async (shared) => {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'width:8px;height:8px';
     document.body.append(canvas);
     const state = createTestState();
     state.setSettings({
-      pathCache: { percent: 50, capacity: 251 },
-      shadingModel,
+      pathCache: {
+        percent: 50,
+        capacity: 251,
+        retention: shared ? 'throughput' : 'material-balanced',
+      },
       skybox: SkyboxType.None,
       normalsType: NormalsType.Flat,
       randomSeed: 42,
       rayBudget: {
         enabled: true,
+        integrateFilm: true,
         unit: 'samples',
         scaling: 'fixed',
         fixed: 512,
@@ -49,7 +52,7 @@ it.each([ShadingModel.Diffuse, ShadingModel.MetallicRoughness])(
       },
 
       gi: {
-        enabled: shadingModel === ShadingModel.Diffuse,
+        enabled: shared,
         bouncesDepth: 2,
       },
       reconstructionOptions: { storeJacobian: false, storeHessian: false },
@@ -162,6 +165,29 @@ it.each([ShadingModel.Diffuse, ShadingModel.MetallicRoughness])(
         expect(state.runtime.error).toBe('');
       }
 
+      const filmLayout = () =>
+        renderer.memoryReport.resources
+          .find((r) => r.label === 'Cell admission and presentation scratch')
+          ?.layout?.find((p) => p.name === 'Camera footprint means');
+      const filmCounts = async () => {
+        const { offset, bytes } = filmLayout()!;
+        return new Float32Array(
+          await renderer.readBuffer(
+            'Cell admission and presentation scratch',
+            offset,
+            bytes
+          )
+        ).filter((_, i) => i % 4 === 3);
+      };
+      expect(filmLayout()?.bytes).toBe(8 * 8 * 16);
+      {
+        const counts = await filmCounts();
+        expect(counts.length).toBe(64);
+        expect(Math.min(...counts)).toBeGreaterThan(0);
+        expect(Math.max(...counts) - Math.min(...counts)).toBeLessThanOrEqual(
+          1
+        );
+      }
       const paths = new Uint32Array(
         await renderer.readBuffer('Path connections')
       );
@@ -184,7 +210,12 @@ it.each([ShadingModel.Diffuse, ShadingModel.MetallicRoughness])(
         rayBudget: { fixed: 0 },
         pathCache: { clusterCapacity: 1 },
       });
+      // Start the reversible lighting test from a pure patch gather.
+      // A tiny camera move must clear film history without resetting the graph.
+      state.setRuntime('position', vec3.fromValues(0, 0, 0.0001));
+      state.cameraMoved();
       await renderer.renderFrame(16);
+      expect((await filmCounts()).every((x) => x === 0)).toBe(true);
       expect((await renderer.readBuffer('Path clusters')).byteLength).toBe(112);
       expect(
         new Uint32Array(await renderer.readBuffer('Path connections'))
@@ -275,6 +306,7 @@ it.each([ShadingModel.Diffuse, ShadingModel.MetallicRoughness])(
         expect(state.runtime.counter).toBe(counter + k);
       }
       move = false;
+      expect((await filmCounts()).every((x) => x === 0)).toBe(true);
       const moved = await read(),
         t = patchLayout(stride).temporal!;
       expect(

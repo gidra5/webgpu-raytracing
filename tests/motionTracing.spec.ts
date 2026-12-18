@@ -1,3 +1,4 @@
+import { shutterScene, shutterPose } from '../src/shaders/shutterScene';
 import { expect, it } from 'vitest';
 import { createRoot } from 'solid-js';
 import { createStore } from 'solid-js/store';
@@ -104,6 +105,13 @@ it('traces reevaluated deforming geometry and shutter-time occlusion without ret
     scene.materials
   );
   const materials = await uploader.loadMaterialsToBuffers(scene.materials);
+  const interval = shutterScene(gpu, {
+    models: geometry.modelsBuffer,
+    bvh: geometry.bvhBuffer,
+    faces: geometry.facesBuffer,
+    normals: geometry.normalsBuffer,
+    materials: materials.materialsBuffer,
+  })!;
   const textures = await uploadTextures(gpu);
   const sampler = gpu.device.createSampler();
   const input = gpu.createTexture(
@@ -150,6 +158,7 @@ it('traces reevaluated deforming geometry and shutter-time occlusion without ret
             emitters: geometry.emitterCount,
           },
           {
+            interval: interval.bindings(x),
             bindings: `
         ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', geometry.facesBuffer)}
         ${x.bindVarBuffer('read-only-storage', 'normals:array<vec3f>', geometry.normalsBuffer)}
@@ -192,6 +201,7 @@ it('traces reevaluated deforming geometry and shutter-time occlusion without ret
     for (const time of [0, 0.5, 1]) {
       const view = exposure.at(time - 0.5);
       const encoder = gpu.device.createCommandEncoder();
+      interval.capture(encoder);
       blur.encodeTrace(encoder, time, view, 123);
       blur.encodeSample(encoder, time, 0);
       gpu.device.queue.submit([encoder.finish()]);
@@ -209,6 +219,40 @@ it('traces reevaluated deforming geometry and shutter-time occlusion without ret
       expect(at(0)).toEqual(time === 0.5 ? [2, 0, 0] : [0, 0, 3]);
       expect(at(1)).toEqual(time === 0.5 ? [0, 0, 3] : [0, 0, 0]);
     }
+    // One interval spans the whole motion. At both endpoints the front
+    // quad is outside the viewport, so a red hit proves per-ray evaluation.
+    const start = shutterPose(exposure.at(-0.5));
+    const copy = gpu.device.createCommandEncoder();
+    interval.capture(copy);
+    gpu.device.queue.submit([copy.finish()]);
+    const view = exposure.at(0.5);
+    const trace = gpu.device.createCommandEncoder();
+    blur.encodeTrace(trace, 0.5, view, 123, {
+      camera: { from: start, to: shutterPose(view), span: 1 },
+      stream: 37,
+      cohort: 0,
+      strata: 1,
+      interval: { segments: 1, padding: 0 },
+    });
+    gpu.device.queue.submit([trace.finish()]);
+    const tex = [...gpu.resources].find(
+      (r) => r.label === 'Motion blur shutter sample'
+    ) as GPUTexture;
+    const samples = await readTexture(gpu, tex);
+    const times = new Set<number>();
+    let hits = 0;
+    for (let p = 0; p < 32; p++) {
+      const t = samples[4 * p + 3];
+      times.add(t);
+      if (samples[4 * p] > 1) {
+        hits++;
+        expect(Math.abs(20 * (t - 0.5) - 0.5 * ((p % 8) - 3.5))).toBeLessThan(
+          1.251
+        );
+      }
+    }
+    expect(times.size).toBe(32);
+    expect(hits).toBeGreaterThan(0);
     expect((await gpu.device.popErrorScope())?.message).toBeUndefined();
   } finally {
     exposure.restore();

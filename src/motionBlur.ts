@@ -1,4 +1,6 @@
 import { createMemo, createSignal, onCleanup, type Accessor } from 'solid-js';
+import { shutterWGSL } from './shaders/shutter';
+import type { ShutterSampling } from './motionExposure';
 import type { mat4 } from 'gl-matrix';
 import type { GPUContext, PipelineBuilder } from './gpu';
 import type { RendererSettings } from './store';
@@ -109,7 +111,7 @@ export function createMotionBlur(
           'frameImages'
         ),
         frame: uniform(16, 'Motion blur frame'),
-        view: sampled ? uniform(64, 'Motion blur sampled camera') : undefined,
+        view: sampled ? uniform(160, 'Motion blur sampled camera') : undefined,
         tiles: sampled
           ? uniform(tileData.byteLength, 'Motion blur trace tiles')
           : undefined,
@@ -198,7 +200,8 @@ export function createMotionBlur(
                 shader: (x) => `
         ${viewport}
         ${traceShader(x)}
-        ${x.bindVarBuffer('uniform', 'motionView:mat4x4f', d.view)}
+        ${shutterWGSL}
+        ${x.bindVarBuffer('uniform', 'shutter:ShutterCamera', d.view)}
         ${x.bindStorageTexture('trueImage', 'write-only', d.sample, true)}
         struct MotionTraceFrame{seed:u32,time:f32,offset:vec2u}
         ${x.bindGroup()}
@@ -206,7 +209,8 @@ export function createMotionBlur(
         @compute @workgroup_size(8,8)
         fn main(@builtin(global_invocation_id) id:vec3u) {
           let p=id.xy+motionTrace.offset;if any(p>=viewport){return;}
-          textureStore(trueImage,vec2i(p),id.z,vec4f(trueMotionSample(p,id.z,motionTrace.seed),1));
+          if !selectExposure(shutter,p.x+viewport.x*(p.y+viewport.y*id.z),motionTrace.time){return;}
+          textureStore(trueImage,vec2i(p),id.z,vec4f(trueMotionSample(p,id.z,motionTrace.seed),shutterTime));
         }
       `,
               },
@@ -245,7 +249,7 @@ export function createMotionBlur(
       new Uint32Array(frame)[0] = Number(d.valid);
       new Float32Array(frame)[3] = vectorScale;
       gpu.writeBuffer(d.frame, 0, frame);
-      dispatch(encoder, 0);
+      if (vectorScale !== 0) dispatch(encoder, 0);
       dispatch(encoder, 1);
       if (d.output)
         encoder.copyTextureToTexture(
@@ -260,13 +264,42 @@ export function createMotionBlur(
       encoder: GPUCommandEncoder,
       time: number,
       view: mat4,
-      seed: number
+      seed: number,
+      sampling?: ShutterSampling
     ) {
       setTraceReady(true);
       const d = data(),
         pipeline = pipelines()[4];
       if (!d?.sample || !pipeline) return;
-      gpu.writeBuffer(d.view, 0, new Float32Array(view));
+      const pose = new Float32Array(40);
+      pose.set(view);
+      if (sampling) {
+        const { camera, stream, cohort, strata } = sampling;
+        pose.set(
+          [
+            sampling.center ?? 0,
+            sampling.duration ?? 0,
+            sampling.interval?.segments ?? 1,
+            sampling.interval?.padding ?? 0,
+          ],
+          32
+        );
+        new Uint32Array(pose.buffer).set(
+          [sampling.interval ? 3 : camera ? 1 : 2, stream, cohort, strata],
+          36
+        );
+        if (camera) {
+          pose.set(camera.from.orientation, 16);
+          pose.set(camera.to.orientation, 20);
+          pose.set(camera.from.position, 24);
+          pose.set(
+            camera.to.position.map((x, i) => x - camera.from.position[i]),
+            28
+          );
+          pose[31] = camera.span;
+        }
+      }
+      gpu.writeBuffer(d.view, 0, pose);
       const floats = new Float32Array(d.tileData.buffer);
       for (let i = 0; i < d.tileData.length; i += d.stride / 4) {
         d.tileData[i] = seed;

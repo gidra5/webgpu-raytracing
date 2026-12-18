@@ -205,3 +205,6 @@ Reproject(v1, v2)
 Get(p) -> cell data  
 Set(p,data)  
 Ssrt_trace(p, d) -> hit point
+
+Kaleidoscope stress test for reflection and refraction chains
+

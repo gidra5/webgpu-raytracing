@@ -7,7 +7,6 @@ import { wall } from './support/secondaryScene';
 import {
   cacheRecordWords,
   MeshLightSampling,
-  ShadingModel,
   SkyboxType,
   SampleRetention,
 } from '../src/store';
@@ -20,7 +19,6 @@ it.each([false, true])(
     document.body.append(canvas);
     const state = createTestState();
     state.setSettings({
-      shadingModel: ShadingModel.MetallicRoughness,
       meshLightSampling: cache
         ? MeshLightSampling.AreaBRDFMixture
         : MeshLightSampling.Area,

@@ -16,7 +16,7 @@ function declaration(source: string, name: string) {
   return source.slice(start, end);
 }
 
-it('combines incident radiance, BRDF weight and direct light once, excluding NEE emission', async () => {
+it('mixes conditional indirect estimates and leaves direct light and emission to the actual hit', async () => {
   const settings = {
     ...testSettings,
     rayBudget: { ...testSettings.rayBudget, enabled: true },
@@ -24,54 +24,13 @@ it('combines incident radiance, BRDF weight and direct light once, excluding NEE
     gi: { ...testSettings.gi, enabled: true },
   };
   const source = declaration(
-    rayCacheWGSL(settings, 1, 2, true, 1),
+    rayCacheWGSL(settings, 1, 2, false, 1),
     'rayCachedRadiance'
   );
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
-  const errors: string[] = [];
-  gpu.device.addEventListener('uncapturederror', (event) =>
-    errors.push(event.error.message)
-  );
-  const cases = [
-    {
-      taylor: [2, 4, 6],
-      source: [3, 4, 5],
-      expected: [3, 5, 7],
-      loads: 1,
-      emissions: 1,
-      miss: false,
-    },
-    {
-      taylor: [-2, 0, 4],
-      source: [2, 1, 1],
-      expected: [0, 0, 2],
-      loads: 1,
-      emissions: 1,
-      miss: false,
-    },
-    {
-      taylor: [1, 2, 3],
-      source: [2, 2, 2],
-      expected: [0, 0, 0],
-      loads: 0,
-      emissions: 0,
-      miss: true,
-    },
-  ];
-  const input = new Float32Array(cases.length * 8);
-  cases.forEach((fixture, index) => {
-    input.set([...fixture.taylor, Number(fixture.miss ?? false)], index * 8);
-    input.set(fixture.source, index * 8 + 4);
-  });
-  const fixture = gpu.createStorageBuffer(
-    input.byteLength,
-    'Cached emission floor fixture',
-    GPUBufferUsage.COPY_DST
-  );
-  gpu.device.queue.writeBuffer(fixture, 0, input);
   const output = gpu.createStorageBuffer(
-    cases.length * 8 * 4,
-    'Cached emission floor results',
+    4 * 16,
+    'Indirect mixture',
     GPUBufferUsage.COPY_SRC
   );
   const readback = gpu.device.createBuffer({
@@ -79,35 +38,59 @@ it('combines incident radiance, BRDF weight and direct light once, excluding NEE
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
   try {
-    const pipeline = gpu.computePipeline({
+    const pipeline = await gpu.computePipelineAsync({
       shader: (x) => `
-        const CACHE_NONE=0xffffffffu;const f32max=3.402823466e+38;
-        struct HistorySample{directionDirect:vec3f,direction:vec3f,directionPDF:f32}
-        struct Ray{pos:vec3f,dir:vec3f}
-        struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}
-        struct GILookup{slot:u32,radiance:vec3f,frontFace:u32}
-        struct RayCachedRadiance{found:bool,radiance:vec3f}
-        struct Fixture{taylor:vec4f,source:vec4f}
-        struct Result{value:vec4f,metadata:vec4u}
-        var<private> selected:u32;
-        var<private> sourceLoads:u32;var<private> emissionCalls:u32;
-        ${x.bindVarBuffer('read-only-storage', 'fixtures:array<Fixture>', fixture)}
-        ${x.bindVarBuffer('storage', 'output:array<Result>', output)}
-        fn giLookupResult(hit:BVHIntersectionResult,ray:Ray)->GILookup{
-          return GILookup(select(selected,CACHE_NONE,fixtures[selected].taylor.w!=0.),fixtures[selected].taylor.xyz,1u);
-        }
-        fn giLoad(slot:u32)->HistorySample{
-          sourceLoads++;
-          return HistorySample(fixtures[slot].source.xyz,vec3f(0,0,1),.5); } struct Surface{normal:vec3f,metallic:f32,emission:vec3f} var<private> surfaceLod:f32; fn textureLOD(h:BVHIntersectionResult,r:Ray)->f32{return 0.;} fn surfaceAt(h:BVHIntersectionResult,r:Ray)->Surface{emissionCalls++;return Surface(vec3f(0,0,1),0.,vec3f(1));} fn brdf(s:Surface,v:vec3f,d:vec3f)->vec3f{return vec3f(.25);}
-        ${source}
-        @compute @workgroup_size(1)fn main(@builtin(global_invocation_id) id:vec3u){
-          selected=id.x;
-          let hit=BVHIntersectionResult(true,vec3f(2,0,0),5u,7u);
-          let ray=Ray(vec3f(4,6,8),vec3f(1,2,3));
-          let result=rayCachedRadiance(hit,ray);
-          output[id.x]=Result(vec4f(result.radiance,0),vec4u(u32(result.found),sourceLoads,emissionCalls,0u));
-        }
-      `,
+      const f32max=3.402823466e+38;
+      struct Frame{counter:u32}struct Config{pad:vec4u}
+      var<private> frame:Frame;var<private> rescueConfig:Config;
+      struct GI{lastUpdate:u32}
+      struct HistorySample{position:vec3f,objectIdx:u32,birth:u32,gi:GI,patchGain:vec3f,contribution:vec3f,directionDirect:vec3f,directionTransport:vec3f,patchEvidence:f32}
+      struct Ray{pos:vec3f,dir:vec3f}
+      struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}
+      struct Geometry{p:vec3f,w:f32,f:u32,o:u32}
+      struct RayCachedRadiance{found:bool,radiance:vec3f}
+      ${x.bindVarBuffer('storage', 'output:array<vec4f>', output)}
+      fn worldNormalForGeometry(g:Geometry)->vec3f{return vec3f(0,0,1);}
+      var<private> draw:f32;
+      fn independent1D(dimension:u32)->f32{return draw;}
+      fn directionalPack(d:vec3f)->vec2f{return d.xy;}
+      fn cacheCoordinates(s:HistorySample,p:u32,prev:bool)->vec3f{return vec3f(.5,.5,1);}
+      fn cacheGIPlaneLayers(p:u32)->u32{return 1u;}
+      fn cacheLayerSize(p:u32,d:u32)->vec2u{return vec2u(1);}
+      fn cacheLayerXY(xy:vec2f,p:u32,d:u32)->vec2f{return xy;}
+      fn cacheCell(p:u32,xy:vec2u,d:u32)->u32{return 0u;}
+      fn cacheCount(cell:u32)->u32{return 2u;}
+      fn cacheCurrentCellPoints(cell:u32)->vec2u{return vec2u(0);}
+      fn cacheCurrentCellPoint(r:vec2u,k:u32)->u32{return k+1u;}
+      fn pointPoolReferenced(id:u32)->bool{return true;}
+      fn pointPoolReconstructed(id:u32)->bool{return false;}
+      fn pointPoolRecordWord(id:u32,field:u32)->u32{
+        if field==7u{return 0x80000000u;}
+        if field==3u{return 0u;}
+        return 2u;
+      }
+      fn pointPoolReadRecord(id:u32,n:u32)->u32{return id;}
+      fn auxSparseDecode(id:u32)->HistorySample{
+        var s:HistorySample;
+        s.birth=1u;s.gi.lastUpdate=1u;s.patchEvidence=select(1.,3.,id==1u);
+        s.directionDirect=vec3f(100);s.directionTransport=select(vec3f(2,0,1),vec3f(0,4,1),id==1u);
+        s.contribution=vec3f(1);s.patchGain=vec3f(.5);
+        return s;
+      }
+      fn patchSupports(s:HistorySample,wo:vec3f)->bool{return true;}
+      fn patchFit(s:HistorySample,q:vec4f,o:bool,b:mat2x4f,strict:bool)->vec4f{
+        if !strict||q.x>.0015{return vec4f(0);}
+        return vec4f(1,1,1+1000.*q.x,select(1.,.5,s.patchEvidence>1.));
+      }
+      ${source}
+      @compute @workgroup_size(1)fn main(@builtin(global_invocation_id) id:vec3u){
+        frame.counter=1u;rescueConfig.pad.w=1u;
+        draw=select(.7,.8,id.x==3u);
+        let hit=BVHIntersectionResult(true,vec3f(1,.001*f32(id.x%3u),0),0u,0u);
+        let r=rayCachedRadiance(hit,Ray(vec3f(0),vec3f(0,0,-1)));
+        output[id.x]=vec4f(r.radiance,f32(r.found));
+      }
+    `,
     });
     const encoder = gpu.device.createCommandEncoder();
     gpu.computePass(encoder, {}, (pass) => {
@@ -115,31 +98,20 @@ it('combines incident radiance, BRDF weight and direct light once, excluding NEE
       pipeline.bindGroups.forEach((group, index) =>
         pass.setBindGroup(index, group)
       );
-      pass.dispatchWorkgroups(cases.length);
+      pass.dispatchWorkgroups(4);
     });
     encoder.copyBufferToBuffer(output, readback);
     gpu.device.queue.submit([encoder.finish()]);
     await readback.mapAsync(GPUMapMode.READ);
-    const mapped = readback.getMappedRange();
-    const values = new Float32Array(mapped);
-    const integers = new Uint32Array(mapped);
-    expect(errors).toEqual([]);
-    cases.forEach((fixture, index) => {
-      const at = index * 8;
-      expect(
-        Array.from(values.slice(at, at + 3)),
-        `radiance case ${index}`
-      ).toEqual(fixture.expected);
-      expect(
-        Array.from(integers.slice(at + 4, at + 8)),
-        `lookup work case ${index}`
-      ).toEqual([Number(!fixture.miss), fixture.loads, fixture.emissions, 0]);
-    });
+    const data = new Float32Array(readback.getMappedRange());
+    // Component weights 1 and 1.5, plus an in-support shift scaled by gain.
+    [0.8, 2.4, 1, 1, 0.8, 2.4, 1.5, 1, 0, 0, 0, 0, 0, 0, 0, 0].forEach((v, i) =>
+      expect(data[i]).toBeCloseTo(v, 5)
+    );
     readback.unmap();
   } finally {
     readback.destroy();
     output.destroy();
-    fixture.destroy();
     gpu.dispose();
   }
 }, 60000);

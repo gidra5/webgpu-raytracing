@@ -438,7 +438,47 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
         })),
       permutation
     );
+    let deformation = 0;
     return {
+      // A(t) * p(t) has a quadratic cross term under simultaneous object
+      // motion and mesh deformation. Bound its deviation from the chord
+      // by |delta A| * max |delta p| / 4 for every instance.
+      shutterBounds() {
+        const before = deformation;
+        const prior = new Float32Array(modelData.slice(0));
+        const oldRoots = new Map<number, Float32Array>();
+        for (const layout of layouts.values()) {
+          const at = layout.bvh.offset * 8;
+          oldRoots.set(at, boundsF32.slice(at, at + 8));
+        }
+        return () => {
+          if (before === deformation) return 0;
+          const end = new Float32Array(modelData);
+          let padding = 0;
+          instances.forEach((instance, i) => {
+            const at = layouts.get(instance.source ?? instance)!.bvh.offset * 8;
+            const root = oldRoots.get(at)!;
+            for (let row = 0; row < 3; row++) {
+              let span = 0;
+              for (let axis = 0; axis < 3; axis++) {
+                const k =
+                  (i * defs.structs.Model.size +
+                    defs.structs.Model.fields.world.offset) /
+                    4 +
+                  axis * 4 +
+                  row;
+                const range = Math.max(
+                  Math.abs(root[axis + 4] - boundsF32[at + axis]),
+                  Math.abs(boundsF32[at + axis + 4] - root[axis])
+                );
+                span += Math.abs(end[k] - prior[k]) * range;
+              }
+              padding = Math.max(padding, span * 0.25);
+            }
+          });
+          return padding;
+        };
+      },
       rasterChunks,
       rasterOrder:
         permutation && ordered
@@ -473,6 +513,7 @@ export function createSceneUploader(gpu: GPUContext, check = () => {}) {
       updateGeometry(deformed = true) {
         surfaceCache.clear();
         if (deformed) {
+          deformation++;
           for (const _ of meshBatches()) {
             /* Animation updates finish before any GPU consumer runs. */
           }

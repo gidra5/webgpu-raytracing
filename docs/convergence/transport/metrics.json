@@ -1,0 +1,1049 @@
+{
+  "samplerComparisons": [
+    {
+      "controls": {
+        "area-sobol": {
+          "ids": [
+            "area-sobol-42-4",
+            "area-sobol-31337-4"
+          ],
+          "ms": [
+            9097.300000011921,
+            372.5999999642372
+          ],
+          "linearRelativeRMSE": 0.3071977911903507,
+          "displayRMSE": 0.10760613771763905,
+          "displayP99": 0.47243492115408753,
+          "relativeMeanLuminanceDifference": 0.010319547601928278,
+          "brightOutliers": 69,
+          "visibleExcess": 1031,
+          "displayLuminanceDelta": -0.000916087253371239,
+          "peakExposedLuminance": 29.7635501619339,
+          "reverseBrightOutliers": 56,
+          "reverseVisibleExcess": 1121,
+          "reversePeak": 29.76851212654114
+        },
+        "ris-white": {
+          "ids": [
+            "ris-white-42-4",
+            "ris-white-31337-4"
+          ],
+          "ms": [
+            9293,
+            393.80000001192093
+          ],
+          "linearRelativeRMSE": 0.42836783778691395,
+          "displayRMSE": 0.1187810393191093,
+          "displayP99": 0.48604555888869455,
+          "relativeMeanLuminanceDifference": -0.024953683682222137,
+          "brightOutliers": 36,
+          "visibleExcess": 1469,
+          "displayLuminanceDelta": -0.00018963586262711393,
+          "peakExposedLuminance": 29.94177015724182,
+          "reverseBrightOutliers": 47,
+          "reverseVisibleExcess": 1551,
+          "reversePeak": 30.00397582130432
+        }
+      },
+      "spp": 4,
+      "baseline": {
+        "ids": [
+          "reference-42-4",
+          "reference-31337-4"
+        ],
+        "ms": [
+          10928.900000035763,
+          10709.699999988079
+        ],
+        "linearRelativeRMSE": 0.4365449702720556,
+        "displayRMSE": 0.11534970308187505,
+        "displayP99": 0.512441463755268,
+        "relativeMeanLuminanceDifference": -0.027601002192172718,
+        "brightOutliers": 63,
+        "visibleExcess": 1184,
+        "displayLuminanceDelta": -0.00012185810372914672,
+        "peakExposedLuminance": 29.762450350189212,
+        "reverseBrightOutliers": 78,
+        "reverseVisibleExcess": 1269,
+        "reversePeak": 29.868681935501098
+      },
+      "improved": {
+        "ids": [
+          "ris-42-4",
+          "ris-31337-4"
+        ],
+        "ms": [
+          9011.300000011921,
+          402.5
+        ],
+        "linearRelativeRMSE": 0.29418225924150077,
+        "displayRMSE": 0.1112564370243196,
+        "displayP99": 0.4613156420323232,
+        "relativeMeanLuminanceDifference": 0.013103257897851672,
+        "brightOutliers": 35,
+        "visibleExcess": 1348,
+        "displayLuminanceDelta": -0.0006946912195349969,
+        "peakExposedLuminance": 30.362049344825746,
+        "reverseBrightOutliers": 24,
+        "reverseVisibleExcess": 1388,
+        "reversePeak": 30.015938593292237
+      },
+      "betweenMeans": {
+        "linearRelativeRMSE": 0.27782585752045497,
+        "displayRMSE": 0.09413915327019526,
+        "displayP99": 0.39673873870002124,
+        "relativeMeanLuminanceDifference": -0.017115026724087903,
+        "brightOutliers": 25,
+        "visibleExcess": 886,
+        "displayLuminanceDelta": 0.006893772552308657,
+        "peakExposedLuminance": 30.015554312133787
+      }
+    },
+    {
+      "controls": {
+        "area-sobol": {
+          "ids": [
+            "area-sobol-42-8",
+            "area-sobol-31337-8"
+          ],
+          "ms": [
+            9526.400000035763,
+            793
+          ],
+          "linearRelativeRMSE": 0.19742076491806507,
+          "displayRMSE": 0.09057261122320226,
+          "displayP99": 0.4095478630730064,
+          "relativeMeanLuminanceDifference": 0.003740746723397993,
+          "brightOutliers": 50,
+          "visibleExcess": 619,
+          "displayLuminanceDelta": -0.00014161260382717725,
+          "peakExposedLuminance": 29.719834832572936,
+          "reverseBrightOutliers": 30,
+          "reverseVisibleExcess": 628,
+          "reversePeak": 30.69287055835724
+        },
+        "ris-white": {
+          "ids": [
+            "ris-white-42-8",
+            "ris-white-31337-8"
+          ],
+          "ms": [
+            9733.100000023842,
+            841.1999999880791
+          ],
+          "linearRelativeRMSE": 0.3245236233673503,
+          "displayRMSE": 0.0950489076263748,
+          "displayP99": 0.37665848390135187,
+          "relativeMeanLuminanceDifference": -0.017129617232205612,
+          "brightOutliers": 27,
+          "visibleExcess": 810,
+          "displayLuminanceDelta": -0.00004083909452573972,
+          "peakExposedLuminance": 29.79203005619049,
+          "reverseBrightOutliers": 37,
+          "reverseVisibleExcess": 816,
+          "reversePeak": 29.853629027175902
+        }
+      },
+      "spp": 8,
+      "baseline": {
+        "ids": [
+          "reference-42-8",
+          "reference-31337-8"
+        ],
+        "ms": [
+          12989,
+          12549.5
+        ],
+        "linearRelativeRMSE": 0.33366049590025976,
+        "displayRMSE": 0.09705455525566586,
+        "displayP99": 0.4269300014248747,
+        "relativeMeanLuminanceDifference": -0.020488298112558857,
+        "brightOutliers": 47,
+        "visibleExcess": 745,
+        "displayLuminanceDelta": 0.000021540241306282817,
+        "peakExposedLuminance": 29.733892928314205,
+        "reverseBrightOutliers": 57,
+        "reverseVisibleExcess": 759,
+        "reversePeak": 29.731822363090515
+      },
+      "improved": {
+        "ids": [
+          "ris-42-8",
+          "ris-31337-8"
+        ],
+        "ms": [
+          9456.200000047684,
+          839
+        ],
+        "linearRelativeRMSE": 0.18543587909781917,
+        "displayRMSE": 0.0875346177881414,
+        "displayP99": 0.35446479395110414,
+        "relativeMeanLuminanceDifference": 0.004071414451593769,
+        "brightOutliers": 24,
+        "visibleExcess": 654,
+        "displayLuminanceDelta": -0.0002863843761245972,
+        "peakExposedLuminance": 30.03516194477081,
+        "reverseBrightOutliers": 11,
+        "reverseVisibleExcess": 666,
+        "reversePeak": 29.856182949638367
+      },
+      "betweenMeans": {
+        "linearRelativeRMSE": 0.17731221045271206,
+        "displayRMSE": 0.07816162673566161,
+        "displayP99": 0.33036165816791846,
+        "relativeMeanLuminanceDifference": -0.004278293845758883,
+        "brightOutliers": 14,
+        "visibleExcess": 510,
+        "displayLuminanceDelta": 0.006050805105672757,
+        "peakExposedLuminance": 29.87256548156738
+      }
+    },
+    {
+      "controls": {
+        "area-sobol": {
+          "ids": [
+            "area-sobol-42-16",
+            "area-sobol-31337-16"
+          ],
+          "ms": [
+            10296.900000035763,
+            1569.7999999523163
+          ],
+          "linearRelativeRMSE": 0.11639360466015404,
+          "displayRMSE": 0.07837292981270058,
+          "displayP99": 0.38411611537372903,
+          "relativeMeanLuminanceDifference": 0.003998454940755252,
+          "brightOutliers": 27,
+          "visibleExcess": 553,
+          "displayLuminanceDelta": 0.000287946545968432,
+          "peakExposedLuminance": 29.705952317047117,
+          "reverseBrightOutliers": 18,
+          "reverseVisibleExcess": 516,
+          "reversePeak": 30.19166249847412
+        },
+        "ris-white": {
+          "ids": [
+            "ris-white-42-16",
+            "ris-white-31337-16"
+          ],
+          "ms": [
+            10575.300000011921,
+            1772.5
+          ],
+          "linearRelativeRMSE": 0.21843398982747386,
+          "displayRMSE": 0.07522183761364715,
+          "displayP99": 0.2954948911411081,
+          "relativeMeanLuminanceDifference": -0.01157657143107259,
+          "brightOutliers": 15,
+          "visibleExcess": 422,
+          "displayLuminanceDelta": -0.00040551922041583095,
+          "peakExposedLuminance": 29.893469103240964,
+          "reverseBrightOutliers": 18,
+          "reverseVisibleExcess": 487,
+          "reversePeak": 29.774232374954224
+        }
+      },
+      "spp": 16,
+      "baseline": {
+        "ids": [
+          "reference-42-16",
+          "reference-31337-16"
+        ],
+        "ms": [
+          17162.100000023842,
+          16352.699999988079
+        ],
+        "linearRelativeRMSE": 0.2273657162308596,
+        "displayRMSE": 0.08460900012820748,
+        "displayP99": 0.3905285535125899,
+        "relativeMeanLuminanceDifference": -0.007635024889264559,
+        "brightOutliers": 31,
+        "visibleExcess": 633,
+        "displayLuminanceDelta": 0.0001981436644953423,
+        "peakExposedLuminance": 29.717757117462156,
+        "reverseBrightOutliers": 33,
+        "reverseVisibleExcess": 609,
+        "reversePeak": 29.71822489585876
+      },
+      "improved": {
+        "ids": [
+          "ris-42-16",
+          "ris-31337-16"
+        ],
+        "ms": [
+          10252.100000023842,
+          1765.800000011921
+        ],
+        "linearRelativeRMSE": 0.10767365500491893,
+        "displayRMSE": 0.06779860790896323,
+        "displayP99": 0.26941938384005104,
+        "relativeMeanLuminanceDifference": 0.003235915648397826,
+        "brightOutliers": 11,
+        "visibleExcess": 362,
+        "displayLuminanceDelta": -0.00011093251362258243,
+        "peakExposedLuminance": 29.86811424217224,
+        "reverseBrightOutliers": 5,
+        "reverseVisibleExcess": 360,
+        "reversePeak": 29.825119010162354
+      },
+      "betweenMeans": {
+        "linearRelativeRMSE": 0.1282568326182436,
+        "displayRMSE": 0.06673567380068592,
+        "displayP99": 0.2809636973224359,
+        "relativeMeanLuminanceDifference": 0.0004175794300476886,
+        "brightOutliers": 5,
+        "visibleExcess": 251,
+        "displayLuminanceDelta": 0.005072517238181594,
+        "peakExposedLuminance": 29.815312535095217
+      }
+    },
+    {
+      "controls": {
+        "area-sobol": {
+          "ids": [
+            "area-sobol-42-32",
+            "area-sobol-31337-32"
+          ],
+          "ms": [
+            11773,
+            3048.099999964237
+          ],
+          "linearRelativeRMSE": 0.07521669302365294,
+          "displayRMSE": 0.07052980332781143,
+          "displayP99": 0.35241696961007923,
+          "relativeMeanLuminanceDifference": -0.0023726254346881828,
+          "brightOutliers": 6,
+          "visibleExcess": 565,
+          "displayLuminanceDelta": -0.0003073517017685498,
+          "peakExposedLuminance": 29.710515188217162,
+          "reverseBrightOutliers": 16,
+          "reverseVisibleExcess": 558,
+          "reversePeak": 29.76980565719604
+        },
+        "ris-white": {
+          "ids": [
+            "ris-white-42-32",
+            "ris-white-31337-32"
+          ],
+          "ms": [
+            12154.100000023842,
+            3339.599999964237
+          ],
+          "linearRelativeRMSE": 0.15817406331879652,
+          "displayRMSE": 0.05814382839963173,
+          "displayP99": 0.2172335850068263,
+          "relativeMeanLuminanceDifference": -0.01461226026358467,
+          "brightOutliers": 5,
+          "visibleExcess": 193,
+          "displayLuminanceDelta": -0.00020717001782312515,
+          "peakExposedLuminance": 29.801069436264036,
+          "reverseBrightOutliers": 9,
+          "reverseVisibleExcess": 207,
+          "reversePeak": 29.763458320236207
+        }
+      },
+      "spp": 32,
+      "baseline": {
+        "ids": [
+          "reference-42-32",
+          "reference-31337-32"
+        ],
+        "ms": [
+          25513.600000023842,
+          23909.5
+        ],
+        "linearRelativeRMSE": 0.1592456934111644,
+        "displayRMSE": 0.07557053710163367,
+        "displayP99": 0.36307635168167807,
+        "relativeMeanLuminanceDifference": -0.014626568477476565,
+        "brightOutliers": 14,
+        "visibleExcess": 579,
+        "displayLuminanceDelta": -0.0001665632036233473,
+        "peakExposedLuminance": 29.71270795230865,
+        "reverseBrightOutliers": 21,
+        "reverseVisibleExcess": 602,
+        "reversePeak": 29.719847513580323
+      },
+      "improved": {
+        "ids": [
+          "ris-42-32",
+          "ris-31337-32"
+        ],
+        "ms": [
+          11797.5,
+          3369.600000023842
+        ],
+        "linearRelativeRMSE": 0.06314373369314638,
+        "displayRMSE": 0.05243227250776761,
+        "displayP99": 0.19780355255636267,
+        "relativeMeanLuminanceDifference": 0.003714133946270867,
+        "brightOutliers": 1,
+        "visibleExcess": 193,
+        "displayLuminanceDelta": 0.0001297512903947609,
+        "peakExposedLuminance": 29.847822474861147,
+        "reverseBrightOutliers": 1,
+        "reverseVisibleExcess": 167,
+        "reversePeak": 29.832455999565124
+      },
+      "betweenMeans": {
+        "linearRelativeRMSE": 0.0869888281776354,
+        "displayRMSE": 0.056553320456227234,
+        "displayP99": 0.2425312820752826,
+        "relativeMeanLuminanceDifference": 0.005096978407281125,
+        "brightOutliers": 0,
+        "visibleExcess": 131,
+        "displayLuminanceDelta": 0.004121442263291494,
+        "peakExposedLuminance": 29.808290008163453
+      }
+    },
+    {
+      "controls": {
+        "area-sobol": {
+          "ids": [
+            "area-sobol-42-64",
+            "area-sobol-31337-64"
+          ],
+          "ms": [
+            14798.699999988079,
+            6406.899999976158
+          ],
+          "linearRelativeRMSE": 0.04812590331854999,
+          "displayRMSE": 0.06320420280421502,
+          "displayP99": 0.2977235763899773,
+          "relativeMeanLuminanceDifference": -0.0013234507491854868,
+          "brightOutliers": 2,
+          "visibleExcess": 484,
+          "displayLuminanceDelta": -0.0002834943233737676,
+          "peakExposedLuminance": 29.7064229888916,
+          "reverseBrightOutliers": 6,
+          "reverseVisibleExcess": 502,
+          "reversePeak": 29.891293806076046
+        },
+        "ris-white": {
+          "ids": [
+            "ris-white-42-64",
+            "ris-white-31337-64"
+          ],
+          "ms": [
+            15492.600000023842,
+            6505.5
+          ],
+          "linearRelativeRMSE": 0.11591082040426119,
+          "displayRMSE": 0.04365583801771873,
+          "displayP99": 0.15710230719261706,
+          "relativeMeanLuminanceDifference": -0.007771779754161371,
+          "brightOutliers": 3,
+          "visibleExcess": 81,
+          "displayLuminanceDelta": -0.00023457713253564002,
+          "peakExposedLuminance": 29.794090793418885,
+          "reverseBrightOutliers": 6,
+          "reverseVisibleExcess": 89,
+          "reversePeak": 29.764075402259827
+        }
+      },
+      "spp": 64,
+      "baseline": {
+        "ids": [
+          "reference-42-64",
+          "reference-31337-64"
+        ],
+        "ms": [
+          42039,
+          38611.89999997616
+        ],
+        "linearRelativeRMSE": 0.12022996077975542,
+        "displayRMSE": 0.06632952660192787,
+        "displayP99": 0.3032556873698187,
+        "relativeMeanLuminanceDifference": -0.00873790382072622,
+        "brightOutliers": 8,
+        "visibleExcess": 475,
+        "displayLuminanceDelta": -0.000297827769595874,
+        "peakExposedLuminance": 29.74881159992218,
+        "reverseBrightOutliers": 15,
+        "reverseVisibleExcess": 519,
+        "reversePeak": 29.877426238059996
+      },
+      "improved": {
+        "ids": [
+          "ris-42-64",
+          "ris-31337-64"
+        ],
+        "ms": [
+          14960.700000047684,
+          6536.600000023842
+        ],
+        "linearRelativeRMSE": 0.0377426026342843,
+        "displayRMSE": 0.03938985144319917,
+        "displayP99": 0.1450880895773101,
+        "relativeMeanLuminanceDifference": 0.0020989797779700403,
+        "brightOutliers": 0,
+        "visibleExcess": 81,
+        "displayLuminanceDelta": 0.00012687225910820322,
+        "peakExposedLuminance": 29.7921553068161,
+        "reverseBrightOutliers": 0,
+        "reverseVisibleExcess": 81,
+        "reversePeak": 29.75211811389923
+      },
+      "betweenMeans": {
+        "linearRelativeRMSE": 0.06593168448445934,
+        "displayRMSE": 0.048349986964711614,
+        "displayP99": 0.19961008522500737,
+        "relativeMeanLuminanceDifference": 0.004758757517451074,
+        "brightOutliers": 0,
+        "visibleExcess": 81,
+        "displayLuminanceDelta": 0.0033493706284588418,
+        "peakExposedLuminance": 29.756850766563414
+      }
+    },
+    {
+      "controls": {
+        "area-sobol": {
+          "ids": [
+            "area-sobol-42-128",
+            "area-sobol-31337-128"
+          ],
+          "ms": [
+            20579.69999998808,
+            12238
+          ],
+          "linearRelativeRMSE": 0.03273940132552668,
+          "displayRMSE": 0.05583473687554101,
+          "displayP99": 0.24899065982896934,
+          "relativeMeanLuminanceDifference": -0.00005785426911470531,
+          "brightOutliers": 2,
+          "visibleExcess": 354,
+          "displayLuminanceDelta": 0.000049649001458082744,
+          "peakExposedLuminance": 29.867095665740965,
+          "reverseBrightOutliers": 5,
+          "reverseVisibleExcess": 326,
+          "reversePeak": 29.79766943073273
+        },
+        "ris-white": {
+          "ids": [
+            "ris-white-42-128",
+            "ris-white-31337-128"
+          ],
+          "ms": [
+            21834.700000047684,
+            13058.300000011921
+          ],
+          "linearRelativeRMSE": 0.08259659148885978,
+          "displayRMSE": 0.03199604735651451,
+          "displayP99": 0.1139014555219871,
+          "relativeMeanLuminanceDifference": -0.007566347381598,
+          "brightOutliers": 1,
+          "visibleExcess": 25,
+          "displayLuminanceDelta": -0.00016936533400739364,
+          "peakExposedLuminance": 29.745130333709714,
+          "reverseBrightOutliers": 2,
+          "reverseVisibleExcess": 37,
+          "reversePeak": 29.77540375137329
+        }
+      },
+      "spp": 128,
+      "baseline": {
+        "ids": [
+          "reference-42-128",
+          "reference-31337-128"
+        ],
+        "ms": [
+          75309.90000003576,
+          68045.59999996424
+        ],
+        "linearRelativeRMSE": 0.17649684873751867,
+        "displayRMSE": 0.05921451486057965,
+        "displayP99": 0.2567755528668486,
+        "relativeMeanLuminanceDifference": -0.003314811780888077,
+        "brightOutliers": 11,
+        "visibleExcess": 353,
+        "displayLuminanceDelta": -0.00011358935063584975,
+        "peakExposedLuminance": 29.858053277969358,
+        "reverseBrightOutliers": 6,
+        "reverseVisibleExcess": 361,
+        "reversePeak": 29.788108648872374
+      },
+      "improved": {
+        "ids": [
+          "ris-42-128",
+          "ris-31337-128"
+        ],
+        "ms": [
+          21081.900000035763,
+          12598
+        ],
+        "linearRelativeRMSE": 0.023598466243076592,
+        "displayRMSE": 0.027677225885073767,
+        "displayP99": 0.10098516669319131,
+        "relativeMeanLuminanceDifference": 0.0011696620002596939,
+        "brightOutliers": 0,
+        "visibleExcess": 19,
+        "displayLuminanceDelta": 0.00008452685876305897,
+        "peakExposedLuminance": 29.75738978652954,
+        "reverseBrightOutliers": 0,
+        "reverseVisibleExcess": 30,
+        "reversePeak": 29.747399976348877
+      },
+      "betweenMeans": {
+        "linearRelativeRMSE": 0.08692754376308139,
+        "displayRMSE": 0.04086014235543628,
+        "displayP99": 0.16331422174380378,
+        "relativeMeanLuminanceDifference": 0.0007738622544161579,
+        "brightOutliers": 0,
+        "visibleExcess": 46,
+        "displayLuminanceDelta": 0.0021527694338501564,
+        "peakExposedLuminance": 29.73628541946411
+      }
+    },
+    {
+      "controls": {
+        "area-sobol": {
+          "ids": [
+            "area-sobol-42-256",
+            "area-sobol-31337-256"
+          ],
+          "ms": [
+            32520,
+            23806.599999964237
+          ],
+          "linearRelativeRMSE": 0.11719169524271862,
+          "displayRMSE": 0.049097522409118514,
+          "displayP99": 0.2177965331109026,
+          "relativeMeanLuminanceDifference": -0.005216058599508487,
+          "brightOutliers": 3,
+          "visibleExcess": 249,
+          "displayLuminanceDelta": -0.00002200014464286832,
+          "peakExposedLuminance": 29.910274900627137,
+          "reverseBrightOutliers": 1,
+          "reverseVisibleExcess": 278,
+          "reversePeak": 29.86483807888031
+        },
+        "ris-white": {
+          "ids": [
+            "ris-white-42-256",
+            "ris-white-31337-256"
+          ],
+          "ms": [
+            34162.5,
+            25703.19999998808
+          ],
+          "linearRelativeRMSE": 0.05946160159104446,
+          "displayRMSE": 0.023929726492810575,
+          "displayP99": 0.08396451861196948,
+          "relativeMeanLuminanceDifference": -0.0024582690257223165,
+          "brightOutliers": 0,
+          "visibleExcess": 14,
+          "displayLuminanceDelta": -0.00007175463761085533,
+          "peakExposedLuminance": 29.740755560493465,
+          "reverseBrightOutliers": 0,
+          "reverseVisibleExcess": 17,
+          "reversePeak": 29.861022625923155
+        }
+      },
+      "spp": 256,
+      "baseline": {
+        "ids": [
+          "reference-42-256",
+          "reference-31337-256"
+        ],
+        "ms": [
+          140862.60000002384,
+          127262.39999997616
+        ],
+        "linearRelativeRMSE": 0.0989272630128808,
+        "displayRMSE": 0.051582358918485706,
+        "displayP99": 0.22580352542910945,
+        "relativeMeanLuminanceDifference": -0.000829810937697898,
+        "brightOutliers": 5,
+        "visibleExcess": 260,
+        "displayLuminanceDelta": -0.00016216028783197498,
+        "peakExposedLuminance": 30.031907880592346,
+        "reverseBrightOutliers": 1,
+        "reverseVisibleExcess": 299,
+        "reversePeak": 29.86942204418182
+      },
+      "improved": {
+        "ids": [
+          "ris-42-256",
+          "ris-31337-256"
+        ],
+        "ms": [
+          33365.40000003576,
+          25468.900000035763
+        ],
+        "linearRelativeRMSE": 0.014702408204075151,
+        "displayRMSE": 0.019461740279814004,
+        "displayP99": 0.07144169938707695,
+        "relativeMeanLuminanceDifference": 0.00006484162380268485,
+        "brightOutliers": 0,
+        "visibleExcess": 11,
+        "displayLuminanceDelta": 0.00006372384510893025,
+        "peakExposedLuminance": 29.730979249572755,
+        "reverseBrightOutliers": 0,
+        "reverseVisibleExcess": 11,
+        "reversePeak": 29.800609416770932
+      },
+      "betweenMeans": {
+        "linearRelativeRMSE": 0.04879969943611378,
+        "displayRMSE": 0.033847089904052524,
+        "displayP99": 0.13951228492571208,
+        "relativeMeanLuminanceDifference": 0.0009430423158880226,
+        "brightOutliers": 0,
+        "visibleExcess": 36,
+        "displayLuminanceDelta": 0.0013853118741201514,
+        "peakExposedLuminance": 29.759863136672976
+      }
+    },
+    {
+      "controls": {
+        "area-sobol": {
+          "ids": [
+            "area-sobol-42-512",
+            "area-sobol-31337-512"
+          ],
+          "ms": [
+            56162.30000001192,
+            47024
+          ],
+          "linearRelativeRMSE": 0.060067135433252525,
+          "displayRMSE": 0.042276881659624344,
+          "displayP99": 0.18266651129546854,
+          "relativeMeanLuminanceDifference": -0.002585410999519228,
+          "brightOutliers": 1,
+          "visibleExcess": 156,
+          "displayLuminanceDelta": -0.00018318106882030938,
+          "peakExposedLuminance": 29.791445449447632,
+          "reverseBrightOutliers": 1,
+          "reverseVisibleExcess": 172,
+          "reversePeak": 29.777598364830016
+        },
+        "ris-white": {
+          "ids": [
+            "ris-white-42-512",
+            "ris-white-31337-512"
+          ],
+          "ms": [
+            58771.5,
+            50693.5
+          ],
+          "linearRelativeRMSE": 0.04056170902578651,
+          "displayRMSE": 0.01750931915206968,
+          "displayP99": 0.05927260668459167,
+          "relativeMeanLuminanceDifference": -0.0014924519270278554,
+          "brightOutliers": 0,
+          "visibleExcess": 10,
+          "displayLuminanceDelta": 0.000037290160446135236,
+          "peakExposedLuminance": 29.76329812412262,
+          "reverseBrightOutliers": 0,
+          "reverseVisibleExcess": 14,
+          "reversePeak": 29.774940613555906
+        }
+      },
+      "spp": 512,
+      "baseline": {
+        "ids": [
+          "reference-42-512",
+          "reference-31337-512"
+        ],
+        "ms": [
+          274087.10000002384,
+          245559.59999996424
+        ],
+        "linearRelativeRMSE": 0.06999642309854205,
+        "displayRMSE": 0.0440296871392832,
+        "displayP99": 0.19023284893628833,
+        "relativeMeanLuminanceDifference": -0.00188785116084631,
+        "brightOutliers": 1,
+        "visibleExcess": 165,
+        "displayLuminanceDelta": -0.0001835951255818238,
+        "peakExposedLuminance": 29.78453503704071,
+        "reverseBrightOutliers": 2,
+        "reverseVisibleExcess": 200,
+        "reversePeak": 29.878312345695495
+      },
+      "improved": {
+        "ids": [
+          "ris-42-512",
+          "ris-31337-512"
+        ],
+        "ms": [
+          58652.10000002384,
+          49989.700000047684
+        ],
+        "linearRelativeRMSE": 0.008595527534482499,
+        "displayRMSE": 0.013135049470849867,
+        "displayP99": 0.047505328794268914,
+        "relativeMeanLuminanceDifference": 0.00020414451124279795,
+        "brightOutliers": 0,
+        "visibleExcess": 1,
+        "displayLuminanceDelta": 0.00008471170827403931,
+        "peakExposedLuminance": 29.73443425197601,
+        "reverseBrightOutliers": 0,
+        "reverseVisibleExcess": 3,
+        "reversePeak": 29.749384014129635
+      },
+      "betweenMeans": {
+        "linearRelativeRMSE": 0.03747687070692792,
+        "displayRMSE": 0.028121785184954944,
+        "displayP99": 0.11222851952584009,
+        "relativeMeanLuminanceDifference": 0.0001684804002716591,
+        "brightOutliers": 0,
+        "visibleExcess": 32,
+        "displayLuminanceDelta": 0.0008788582595865393,
+        "peakExposedLuminance": 29.729722371101378
+      }
+    }
+  ],
+  "referenceMethod": "ris",
+  "scene": "emerald-dusk",
+  "profile": "full",
+  "width": 320,
+  "height": 180,
+  "exposure": 8,
+  "depth": 8,
+  "seeds": [
+    42,
+    31337
+  ],
+  "referenceSPP": 4096,
+  "referenceDisagreement": {
+    "linearRelativeRMSE": 0.003504138668806288,
+    "displayRMSE": 0.006279866083174062,
+    "displayP99": 0.022511352119136782,
+    "relativeMeanLuminanceDifference": -0.00019655692057635993,
+    "brightOutliers": 0,
+    "visibleExcess": 0,
+    "displayLuminanceDelta": 0.000011642465743890065,
+    "peakExposedLuminance": 29.736075044250487
+  },
+  "checkpoints": {
+    "graph-42-76": {
+      "linearRelativeRMSE": 0.5036751241030198,
+      "displayRMSE": 0.11653486019974106,
+      "displayP99": 0.482221508800821,
+      "relativeMeanLuminanceDifference": 0.002476026504946383,
+      "brightOutliers": 27,
+      "visibleExcess": 1258,
+      "displayLuminanceDelta": -0.009701521303287585,
+      "peakExposedLuminance": 42.38144151725769,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 70145.90000003576
+    },
+    "plain-42-40": {
+      "linearRelativeRMSE": 0.4644783917462577,
+      "displayRMSE": 0.10700215523416966,
+      "displayP99": 0.45022557678366654,
+      "relativeMeanLuminanceDifference": 0.026985049710759216,
+      "brightOutliers": 25,
+      "visibleExcess": 1043,
+      "displayLuminanceDelta": -0.008340286843548556,
+      "peakExposedLuminance": 50.99712744216919,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 0,
+      "pathRetention": "throughput",
+      "residuals": {
+        "graphPercent": 0,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 11319.899999976158
+    },
+    "graph-42-124": {
+      "linearRelativeRMSE": 0.8327556968696321,
+      "displayRMSE": 0.11041514698833384,
+      "displayP99": 0.4635025984586935,
+      "relativeMeanLuminanceDifference": 0.05129729821765275,
+      "brightOutliers": 39,
+      "visibleExcess": 1145,
+      "displayLuminanceDelta": -0.008288865674967899,
+      "peakExposedLuminance": 216.93245112304686,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 80105.60000002384
+    },
+    "plain-42-128": {
+      "linearRelativeRMSE": 0.3036659887278666,
+      "displayRMSE": 0.08459327030158403,
+      "displayP99": 0.3440842024255823,
+      "relativeMeanLuminanceDifference": 0.016583271765983468,
+      "brightOutliers": 10,
+      "visibleExcess": 638,
+      "displayLuminanceDelta": -0.006480175157990691,
+      "peakExposedLuminance": 37.49186786766052,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 0,
+      "pathRetention": "throughput",
+      "residuals": {
+        "graphPercent": 0,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 25921.5
+    },
+    "graph-raw-42-124": {
+      "linearRelativeRMSE": 0.5751275090672044,
+      "displayRMSE": 0.1331026053352667,
+      "displayP99": 0.5485165913511947,
+      "relativeMeanLuminanceDifference": 0.018557400075844097,
+      "brightOutliers": 29,
+      "visibleExcess": 960,
+      "displayLuminanceDelta": -0.023438626163018977,
+      "peakExposedLuminance": 30.313064476776123,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": false,
+      "zeroWeight": 5048,
+      "ms": 79862.90000003576
+    },
+    "plain-raw-42-128": {
+      "linearRelativeRMSE": 0.5313940746899428,
+      "displayRMSE": 0.12635161586246416,
+      "displayP99": 0.5299936660396812,
+      "relativeMeanLuminanceDifference": -0.01340467796992198,
+      "brightOutliers": 27,
+      "visibleExcess": 1015,
+      "displayLuminanceDelta": -0.01999994692695743,
+      "peakExposedLuminance": 29.83937796268463,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 0,
+      "pathRetention": "throughput",
+      "residuals": {
+        "graphPercent": 0,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": false,
+      "zeroWeight": 1127,
+      "ms": 25423.80000001192
+    },
+    "journey-42-128": {
+      "linearRelativeRMSE": 1.0587228673193123,
+      "displayRMSE": 0.1408589440549682,
+      "displayP99": 0.5673119890656574,
+      "relativeMeanLuminanceDifference": 0.015574322636285729,
+      "brightOutliers": 116,
+      "visibleExcess": 1712,
+      "displayLuminanceDelta": -0.015469447175385117,
+      "peakExposedLuminance": 185.2654736465454,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 23009.100000023842
+    },
+    "journey-raw-42-128": {
+      "linearRelativeRMSE": 0.6046393904259708,
+      "displayRMSE": 0.13098335704303443,
+      "displayP99": 0.5406770024873283,
+      "relativeMeanLuminanceDifference": -0.0013524785599294987,
+      "brightOutliers": 39,
+      "visibleExcess": 1007,
+      "displayLuminanceDelta": -0.02281928290552571,
+      "peakExposedLuminance": 30.080053750419616,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": false,
+      "zeroWeight": 6993,
+      "ms": 22758.400000035763
+    }
+  },
+  "cameraPose": [
+    [
+      -38.47235107421875,
+      1.795238971710205,
+      75.7105712890625
+    ],
+    [
+      0.0022792384736458485,
+      -0.06104833820701873,
+      0.0001393990927381136,
+      0.998132198680132
+    ]
+  ]
+}

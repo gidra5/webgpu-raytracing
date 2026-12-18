@@ -1,5 +1,7 @@
 # Sample transport measurements
 
+> See the [current renderer architecture](architecture.md) for active settings and frame order. This page includes earlier experiments and configuration names.
+
 Measured on 2026-11-30 using the available RTX 3070 / NVIDIA Ampere adapter, Chrome 158.0.8127.37, Windows D3D12. Results and PNGs are under `.cache/captures/transport-validated/`; the discarded initial point-connection predictor measurements remain separately under `.cache/captures/transport-benchmark/`.
 
 ## Comparison setup

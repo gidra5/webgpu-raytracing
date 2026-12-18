@@ -1,9 +1,9 @@
 import {
+  MeshLightSampling,
   ProjectionType,
   usesSharedGI,
   cacheRecordWords,
   usesAdaptiveCache,
-  usesDirectionalPBR,
   rayLightingDepth,
   type RendererSettings,
 } from '../store';
@@ -71,11 +71,8 @@ export const rayBatchCapacity = (
   // Only completed suffix records and their admission flags occupy batch
   // storage. Materials, sampler state and partial paths remain shader-local.
   const words = settings
-    ? rayObservationLayout(
-        rayLightingDepth(settings),
-        usesSharedGI(settings),
-        usesDirectionalPBR(settings)
-      ).vertices *
+    ? rayObservationLayout(rayLightingDepth(settings), usesSharedGI(settings))
+        .vertices *
       (cacheRecordWords(settings) + 2)
     : 30;
   const budget =
@@ -98,19 +95,21 @@ export const rayBatchCapacity = (
   );
   // Limit fresh patch staging and the length of individual GPU submissions.
   return settings && usesAdaptiveCache(settings)
-    ? Math.min(capacity, 65536)
+    ? Math.min(
+        capacity,
+        settings.meshLightSampling === MeshLightSampling.Resampled ||
+          rayLightingDepth(settings) >= 3
+          ? 16384
+          : 65536
+      )
     : capacity;
 };
 export function raySchedulerInactiveReason(s: RendererSettings) {
   if (!s.rayBudget.enabled)
     return 'Adaptive ray scheduling is disabled; using pixel sampling.';
-  if (s.camera.circleOfConfusion > 0)
-    return 'Lens blur uses its compatibility renderer.';
   if (s.camera.projectionType !== ProjectionType.Perspective)
     return 'This projection uses its compatibility renderer.';
-  if (s.motionBlur.enabled)
-    return 'Motion blur uses its compatibility renderer.';
   if (!s.reprojection.enabled)
     return 'Enable cache reprojection to use ray scheduling.';
-  return 'Enable secondary planes or views to use ray scheduling. The forward-only cache keeps its compatibility renderer.';
+  return '';
 }

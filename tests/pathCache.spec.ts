@@ -13,7 +13,12 @@ import {
   RESIDUAL_BYTES,
 } from '../src/rays/residuals';
 import { packObstacles } from '../src/rays/inverseBVH';
-import { createPathJobs, PATH_BYTES } from '../src/rays/pathCache';
+import {
+  createPathJobs,
+  graphFence,
+  PATH_BYTES,
+  type GraphStage,
+} from '../src/rays/pathCache';
 
 it('bounds the inverse queries without dropping late movers', () => {
   expect(packObstacles(new Float32Array([1, 2, 3]))).toBeUndefined();
@@ -37,7 +42,7 @@ it('bounds the inverse queries without dropping late movers', () => {
 it('joins visible pairs, refreshes ancestors, propagates once and retires recycled links', async () => {
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
   const device = gpu.device;
-  const words = 91,
+  const words = 115,
     f = patchLayout(words);
   const patches = new Float32Array(4 + words * 4);
   const raw = new Uint32Array(patches.buffer);
@@ -56,6 +61,7 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
     raw[d + 7] = 1;
     patches[d + 10] = 1;
     raw[d + 14] = 1;
+    patches[p + f.evidence] = 1;
     patches[p + f.mass] = 0.5;
     patches[p + f.mass2] = 0.25;
     patches.fill(0.5, p + f.gain, p + f.gain + 3);
@@ -66,31 +72,38 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
     'Test samples',
     GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
   );
-  const g = gaussianPatchShader(false, true);
+  const g = gaussianPatchShader(false);
   const shader =
     g.slice(
       g.indexOf('fn directionalPack'),
-      g.indexOf('fn directionalUnpack')
+      g.indexOf('fn directionalNormal')
     ) +
     g.slice(g.indexOf('fn patchMerge'), g.indexOf('// Conditional incident'));
   const source = (x: PipelineBuilder) => `
    struct HistorySample{position:vec3f,faceIdx:u32,contribution:vec3f,objectIdx:u32,birth:u32,priority:u32,weight:f32,frontFace:u32,direction:vec3f,directionPDF:f32,directionDirect:vec3f,directionUpdates:u32,${patchMembers}}
    struct Frame{sceneTime:f32,counter:u32}
    struct Ray{origin:vec3f,dir:vec3f}
-   struct TestPool{capacity:u32,clock:u32,blocked:u32,pad:u32,samples:array<array<u32,91>>}
+   struct Model{world:mat4x4f}
+   struct Face{e1:vec3f,e2:vec3f}
+   struct Surface{normal:vec3f,transmission:f32,eta:f32,metallic:f32,roughness:f32}
+   fn directionalSurface(s:HistorySample)->Surface{return Surface(directionalNormal(s),1.,.66667,select(0.,1.,pointPool.pad==1u&&s.faceIdx==1u),.2);}
+   fn bsdfPDF(s:Surface,wo:vec3f,wi:vec3f)->f32{return 1.;}
+   fn brdf(s:Surface,wo:vec3f,wi:vec3f)->vec3f{return vec3f(1);}
+   var<private> faces:array<Face,8>;var<private> models:array<Model,1>;
+   struct TestPool{capacity:u32,clock:u32,blocked:u32,pad:u32,samples:array<array<u32,${words}>>}
    ${x.bindVarBuffer('storage', 'pointPool:TestPool', pool)}
    var<private> frame:Frame;
    const seed=42u;
    fn pointPoolHighWater()->u32{return pointPool.capacity;}
    fn pointPoolReferenced(i:u32)->bool{return true;}
    fn pointPoolReconstructed(i:u32)->bool{return false;}
-   fn pointPoolReadRecord(i:u32,n:u32)->array<u32,91>{return pointPool.samples[i];}
-   fn pointPoolWrite(i:u32,r:array<u32,91>){pointPool.samples[i]=r;}
+   fn pointPoolReadRecord(i:u32,n:u32)->array<u32,${words}>{return pointPool.samples[i];}
+   fn pointPoolWrite(i:u32,r:array<u32,${words}>){pointPool.samples[i]=r;}
    fn directionalNormal(s:HistorySample)->vec3f{return vec3f(0,0,select(1.,-1.,s.faceIdx==1u&&s.directionPDF==1.));}
    fn patchUV(p:vec3f,i:u32,j:u32)->vec2f{return vec2f(0);}
    fn offsetRay(p:vec3f,n:vec3f)->vec3f{return p;}
    fn sceneAnyHit(r:Ray,d:f32)->bool{return d>1.1||pointPool.blocked!=0u;}
-   ${patchCodec('auxSparse', 91)}
+   ${patchCodec('auxSparse', words)}
    ${shader}
  `;
   let jobs = createPathJobs(gpu, 17, source, words);
@@ -164,7 +177,11 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
       );
     device.queue.submit([enc.finish()]);
     changes?.destroy();
-    await read.mapAsync(GPUMapMode.READ);
+    try {
+      await read.mapAsync(GPUMapMode.READ);
+    } catch (error) {
+      throw Error((await device.lost).message, { cause: error });
+    }
     const bytes = read.getMappedRange().slice(0);
     read.unmap();
     const nodes = Array.from(
@@ -227,6 +244,82 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
   };
   try {
     await jobs.prepare('test');
+    // A reset cannot have live parents. Proposals read only pre-admission
+    // records, so the first solve needs one build and one downward level.
+    const solve = async (
+      mode: 'direct' | 'batch' | 'fenced' | 'full' | 'grouped',
+      validate = false
+    ) => {
+      device.queue.writeBuffer(pool, 0, patches);
+      const stages: GraphStage[] = [];
+      const input = device.createCommandEncoder();
+      // A direct reset models an externally supplied empty graph whose
+      // height is unknown. This exercises all levels with the same fences.
+      const full = mode === 'full' || mode === 'grouped';
+      if (full) jobs.encode(input, 0, true);
+      const tail = jobs.encode(
+        input,
+        jobs.capacity,
+        !full,
+        4,
+        4,
+        undefined,
+        false,
+        undefined,
+        mode === 'direct' ? undefined : stages
+      );
+      if (validate) {
+        expect(stages.map((x) => x.label)).not.toContain('pathRefresh');
+        expect(stages.map((x) => x.label)).toContain('pathDown');
+      }
+      const commands = [...stages.map((x) => x.buffer), tail.finish()];
+      if (mode === 'fenced' || full) {
+        for (const [i, command] of commands.entries()) {
+          device.queue.submit([command]);
+          if (graphFence(i, commands.length, mode !== 'grouped'))
+            await device.queue.onSubmittedWorkDone();
+        }
+      } else {
+        device.queue.submit(commands);
+        await device.queue.onSubmittedWorkDone();
+      }
+    };
+    if (import.meta.env.VITE_GRAPH_BENCH === '1') {
+      // The tiny fixture measures CPU submission and driver round trips.
+      // Rotate the order to avoid assigning every cold start to one mode.
+      const modes = ['direct', 'batch', 'fenced', 'full', 'grouped'] as const;
+      const timings = {
+        full: [] as number[],
+        grouped: [] as number[],
+        direct: [] as number[],
+        batch: [] as number[],
+        fenced: [] as number[],
+      };
+      for (let i = 0; i < 35; i++) {
+        for (let j = 0; j < modes.length; j++) {
+          const mode = modes[(i + j) % modes.length];
+          const start = performance.now();
+          await solve(mode);
+          if (i >= 5) timings[mode].push(performance.now() - start);
+        }
+      }
+      console.log('[graph timing]', JSON.stringify(timings));
+    }
+    await solve('fenced', true);
+    const copy = device.createCommandEncoder();
+    copy.copyBufferToBuffer(jobs.records, 0, read, 0, jobs.records.size);
+    device.queue.submit([copy.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const snapshot = new Uint32Array(
+      read.getMappedRange().slice(0, jobs.records.size)
+    );
+    read.unmap();
+    const counts = Array.from(
+      { length: jobs.capacity },
+      (_, i) => snapshot[i * (PATH_BYTES / 4) + 7]
+    ).filter(Boolean);
+    expect(counts.length).toBeGreaterThan(1);
+    expect(counts.every((n) => n === 2)).toBe(true);
     raw[2] = 1;
     device.queue.writeBuffer(pool, 0, patches);
     expect((await step(true)).nodes).toHaveLength(0);
@@ -336,6 +429,9 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
     // produce a second vote when a leaf also stores the same connection.
     graph.set([0, 8, 1, 1, 0, 3, 2, 4], edges * stride);
     graph[edges * stride + 15] = 1;
+    // The synthetic clique starts with fully visible edges.
+    for (let k = 0; k <= edges; k++)
+      new Float32Array(graph.buffer)[k * stride + 71] = 1;
     raw[2] = 1;
     device.queue.writeBuffer(pool, 0, patches);
     device.queue.writeBuffer(jobs.records, 0, graph);
@@ -434,6 +530,22 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
     graph[edges * stride + 7] = 0;
     device.queue.writeBuffer(jobs.records, 0, graph);
     expect((await step()).clusters.some((v) => v.size === 4)).toBe(false);
+    // The same incomplete graph still has a finite directional solve.
+    // Missing 1 -> 2 means doubling D1 gives X0=X3=110/49,
+    // X1=X0+6/7 and X2=1+X0/2. An invented edge would give sum 10.
+    jobs.setAdaptiveClusters(true);
+    const uneven = patches.slice();
+    uneven[4 + words + f.direction + 4] = 2;
+    device.queue.writeBuffer(pool, 0, uneven);
+    device.queue.writeBuffer(jobs.records, 0, graph);
+    const incomplete = await step();
+    expect(incomplete.retained).toHaveLength(1);
+    expect(incomplete.retained[0].size).toBe(4);
+    expect(incomplete.clusters.find((v) => v.size === 4)?.total[0]).toBeCloseTo(
+      68 / 7,
+      4
+    );
+    jobs.setAdaptiveClusters(false);
     // Lossless closed transport is singular. Do not inject a clamped solution.
     graph[4 * stride + 7] = 2;
     device.queue.writeBuffer(jobs.records, 0, graph);
@@ -513,6 +625,25 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
     facing[4 + words + f.direction + 4] = 2;
     facing[4 + words + f.gain] = 0.25;
     device.queue.writeBuffer(pool, 0, facing);
+    // Switch just the second material to the smooth metal at normal
+    // incidence. Two directional exits solve L0=1+.5*L1 and L1=2+L0.
+    device.queue.writeBuffer(pool, 12, new Uint32Array([1]));
+    const metalPair = await step(true);
+    expect(metalPair.clusters.find((v) => v.size === 2)?.total[0]).toBeCloseTo(
+      10,
+      3
+    );
+    // Force an independently known directional derivative. The ramp
+    // between frames alone would give 4.0, the propagated rate gives 4.8.
+    const ramp = facing.slice();
+    new Uint32Array(ramp.buffer)[3] = 1;
+    ramp[4 + f.direction + 4] = 1.1;
+    ramp[4 + f.temporal + 3] = 1.2;
+    ramp[4 + f.temporal + 15] = ramp[4 + words + f.temporal + 15] = 1;
+    device.queue.writeBuffer(pool, 0, ramp);
+    const movingMetal = await step(false, 4, 4, undefined, 0.1);
+    expect(movingMetal.retained[0].trend[3]).toBeCloseTo(4.8, 3);
+    device.queue.writeBuffer(pool, 0, facing);
     const pair = await step(true);
     expect(pair.nodes.length).toBe(2);
     expect(pair.clusters.find((v) => v.size === 2)?.total[0]).toBeCloseTo(
@@ -563,6 +694,38 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
     const y0 = 3.5 / (1 - 0.25 * 0.25);
     expect(forward[0].direct + 8 * forward[0].gain).toBeCloseTo(y0);
     expect(forward[1].direct + 8 * forward[1].gain).toBeCloseTo(2 + 0.25 * y0);
+    // A single directed edge. The donor stays unchanged while the
+    // receiver moves onto the glossy lobe of the test BSDF. Its gain
+    // rises from .25 to 1, with no change to incoming radiance.
+    const single = new Uint32Array(jobs.records.size / 4);
+    single.set(loop.nodes.find((n) => n[4] === 0)!);
+    single[19] = single[23] = single[47] = 0;
+    ids[2] = 1; // Reject new links.
+    device.queue.writeBuffer(pool, 0, facing);
+    device.queue.writeBuffer(jobs.records, 0, single);
+    const baseLight = await step();
+    const dst = 4 + words;
+    const transport = dst + f.direction + 11;
+    // This fixture has one traced and one path observation.
+    expect(baseLight.data[dst + f.direction + 7]).toBe(2);
+    expect(baseLight.data[dst + f.observations]).toBe(1);
+    const fraction = 0.5;
+    device.queue.writeBuffer(pool, 12, new Uint32Array([1]));
+    const glossy = await moved(far);
+    expect(value(glossy.data, dst + 4)).toBeCloseTo(
+      value(baseLight.data, dst + 4)
+    );
+    expect(
+      value(glossy.data, transport) - value(baseLight.data, transport)
+    ).toBeCloseTo(0.75 * 5 * fraction);
+    expect(value((await moved(far)).data, transport)).toBeCloseTo(
+      value(glossy.data, transport)
+    );
+    device.queue.writeBuffer(pool, 12, new Uint32Array([0]));
+    expect(value((await moved(far)).data, transport)).toBeCloseTo(
+      value(baseLight.data, transport)
+    );
+    ids[2] = 0;
     // Compare the four-child tridiagonal solve with independent repeated
     // propagation. The test graph contains a verified reverse at each seam.
     graph[edges * stride + 7] = 4;
@@ -597,6 +760,7 @@ it('joins visible pairs, refreshes ancestors, propagates once and retires recycl
     linear.set(graph.subarray(8 * stride, 9 * stride), stride);
     linear.set([0, 1, 1, 1, 0, 3, 2, 4], 2 * stride);
     linear[2 * stride + 15] = 1;
+    new Float32Array(linear.buffer)[2 * stride + 71] = 1;
     for (let j = 0; j < 3; j++)
       new Float32Array(linear.buffer)[j * stride + 22] = -1;
     device.queue.writeBuffer(jobs.records, 0, linear);

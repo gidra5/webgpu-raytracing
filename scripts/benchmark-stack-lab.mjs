@@ -196,8 +196,8 @@ add(
 );
 const small = 'lab+r3+thin+wide+short+split+sparse+scale50';
 for (const [policy, steps, shade] of [
-  ['UniformReservoir', 32, 'diffuse'],
-  ['KeepFirst', 128, 'diffuse'],
+  ['UniformReservoir', 32, 'no-gi'],
+  ['KeepFirst', 128, 'no-gi'],
   ['ReplaceOldest', 32, 'preset'],
   ['ReplaceOldest', 128, 'preset'],
 ]) {
@@ -213,7 +213,7 @@ add(
   'reference',
   512,
   ['lab+wide+short', 'lab+r3+thin+wide+short+split+sparse'],
-  { STACK_REPLAY: 1, STACK_TIMING: 1, STACK_WARM: 72, STACK_SHADE: 'diffuse' }
+  { STACK_REPLAY: 1, STACK_TIMING: 1, STACK_WARM: 72, STACK_SHADE: 'no-gi' }
 );
 for (const scale of [50, 75]) {
   add(
@@ -223,7 +223,7 @@ for (const scale of [50, 75]) {
     ['lab+r3+thin+wide+short+pack+split+sparse+scale' + scale],
     {
       STACK_REPLAY: 1,
-      STACK_SHADE: 'diffuse',
+      STACK_SHADE: 'no-gi',
       STACK_TIMING: 1,
       STACK_PACKED: 1,
       STACK_WARM: 72,
@@ -243,15 +243,15 @@ const combos = [
 add('verify-emerald', 'emerald-day', 2560, [...baseline, ...combos]);
 add('verify-bistro', 'bistro-exterior', 1920, [...baseline, ...combos]);
 add(
-  'verify-diffuse',
+  'verify-no-gi',
   'reference',
   512,
   ['lab+wide+short', 'lab+r3+thin+wide+short+split+block2'],
-  { STACK_REPLAY: 1, STACK_SHADE: 'diffuse', STACK_STEPS: 8, STACK_WARM: 6 }
+  { STACK_REPLAY: 1, STACK_SHADE: 'no-gi', STACK_STEPS: 8, STACK_WARM: 6 }
 );
 add('verify-packed', 'reference', 512, ['lab+r3+thin+wide+short+pack'], {
   STACK_REPLAY: 1,
-  STACK_SHADE: 'diffuse',
+  STACK_SHADE: 'no-gi',
   STACK_TIMING: 1,
   STACK_PACKED: 1,
   STACK_WARM: 72,
@@ -335,11 +335,7 @@ for (const scene of scenes)
               STACK_REPLAY: 1,
               RASTER_LOCAL: local,
               STACK_STEPS: steps,
-              STACK_CAPTURE:
-                width === 512 && !local && steps === 32
-                  ? 'representative'
-                  : 'none',
-              STACK_SHADE: 'diffuse,preset',
+              STACK_SHADE: 'no-gi,preset',
               STACK_POLICY: 'KeepFirst,ReplaceOldest,UniformReservoir',
               PEEL_LAYERS: '2,4,8',
             }
@@ -357,7 +353,7 @@ for (const scene of scenes)
           STACK_TIMING: 1,
           STACK_WARM: 72,
           STACK_STEPS: 8,
-          STACK_SHADE: 'diffuse,preset',
+          STACK_SHADE: 'no-gi,preset',
         }
       );
   }
@@ -375,14 +371,14 @@ for (const scene of ['emerald-day', 'bistro-exterior']) {
     {
       STACK_REPLAY: 1,
       STACK_STEPS: 32,
-      STACK_SHADE: 'preset,diffuse',
+      STACK_SHADE: 'preset,no-gi',
       STACK_WARM: 6,
     }
   );
   add('verify-catalog-half-' + scene, scene, 512, [small], {
     STACK_REPLAY: 1,
     STACK_STEPS: 32,
-    STACK_SHADE: 'preset,diffuse',
+    STACK_SHADE: 'preset,no-gi',
     STACK_WARM: 6,
   });
   add(
@@ -394,7 +390,7 @@ for (const scene of ['emerald-day', 'bistro-exterior']) {
       STACK_REPLAY: 1,
       STACK_STEPS: 8,
       STACK_WARM: 72,
-      STACK_SHADE: 'preset,diffuse',
+      STACK_SHADE: 'preset,no-gi',
       STACK_PACKED: 1,
       STACK_TIMING: 1,
     }
@@ -408,7 +404,7 @@ for (const scene of scenes) {
       STACK_REPLAY: 1,
       STACK_STEPS: 8,
       STACK_WARM: 72,
-      STACK_SHADE: 'preset,diffuse',
+      STACK_SHADE: 'preset,no-gi',
       STACK_TIMING: 1,
     };
     add(
@@ -446,7 +442,7 @@ for (const scale of [50, 75])
         STACK_TIMING: 1,
         STACK_WARM: 72,
         STACK_POOL_MIB: 1024,
-        STACK_SHADE: 'preset,diffuse',
+        STACK_SHADE: 'preset,no-gi',
       }
     );
 // Also compare the original and half-scale catalog captures at scene exposure.
@@ -469,7 +465,7 @@ for (const scene of scenes) {
     scene,
     512,
     [...pairedScreen, 'lab+r3+thin+wide+short+split+sparse'],
-    { STACK_PAIRED_ONLY: 1, STACK_REPLAY: 1, STACK_SHADE: 'diffuse,preset' }
+    { STACK_PAIRED_ONLY: 1, STACK_REPLAY: 1, STACK_SHADE: 'no-gi,preset' }
   );
 }
 // Additional controls where the dense full-height scratch estimate excludes
@@ -569,19 +565,19 @@ for (const scene of ['emerald-day', 'bistro-exterior', 'reference'])
       STACK_REPLAY: 1,
       STACK_PAIRED_ONLY: 1,
       STACK_PAIRED_HDR: 1,
-      STACK_SHADE: 'diffuse,preset',
+      STACK_SHADE: 'no-gi,preset',
     });
   }
 // Short and long motion controls for finalist validation before the
 // exhaustive sweep. Each configuration can be resumed independently.
 for (const [scene, width, layers, local, steps, shade, policy, scale] of [
-  ['bistro-exterior', 512, 4, 1, 128, 'diffuse', 'UniformReservoir', 50],
+  ['bistro-exterior', 512, 4, 1, 128, 'no-gi', 'UniformReservoir', 50],
   ['emerald-day', 512, 2, 1, 128, 'preset', 'KeepFirst', 75],
-  ['reference', 512, 4, 1, 32, 'diffuse', 'ReplaceOldest', 75],
+  ['reference', 512, 4, 1, 32, 'no-gi', 'ReplaceOldest', 75],
   ['emerald-day', 1920, 8, 0, 32, 'preset', 'ReplaceOldest', 50],
-  ['bistro-exterior', 1920, 4, 0, 32, 'diffuse', 'UniformReservoir', 75],
-  ['reference', 1920, 2, 0, 32, 'diffuse', 'KeepFirst', 50],
-  ['emerald-day', 2560, 2, 0, 32, 'diffuse', 'KeepFirst', 50],
+  ['bistro-exterior', 1920, 4, 0, 32, 'no-gi', 'UniformReservoir', 75],
+  ['reference', 1920, 2, 0, 32, 'no-gi', 'KeepFirst', 50],
+  ['emerald-day', 2560, 2, 0, 32, 'no-gi', 'KeepFirst', 50],
   ['bistro-exterior', 2560, 4, 0, 32, 'preset', 'ReplaceOldest', 50],
 ]) {
   const variant = 'lab+r3+thin+wide+short+split+sparse+scale' + scale;
@@ -609,7 +605,6 @@ for (const [scene, width, layers, local, steps, shade, policy, scale] of [
       STACK_POLICY: policy,
       STACK_STEPS: steps,
       STACK_PAIRED_HDR: 1,
-      STACK_CAPTURE: 'none',
     }
   );
 }
@@ -644,9 +639,8 @@ add(
   {
     STACK_PAIRED_HDR: 1,
     STACK_REPLAY: 1,
-    STACK_SHADE: 'diffuse,preset',
+    STACK_SHADE: 'no-gi,preset',
     STACK_STEPS: 8,
-    STACK_CAPTURE: 'none',
   }
 );
 const relaxed = 'lab+r3+thin+wide+sparse+pack';
@@ -701,7 +695,6 @@ for (const scene of ['emerald-day', 'bistro-exterior']) {
         STACK_REPLAY: 1,
         STACK_SHADE: 'preset',
         STACK_STEPS: 8,
-        STACK_CAPTURE: 'none',
       }
     );
   for (const history of [false, true])

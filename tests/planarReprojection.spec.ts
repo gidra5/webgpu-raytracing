@@ -3,12 +3,7 @@ import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
-import {
-  cacheRecordWords,
-  SampleRetention,
-  ShadingModel,
-  SkyboxType,
-} from '../src/store';
+import { cacheRecordWords, SampleRetention, SkyboxType } from '../src/store';
 import { sparseRecordFields } from '../src/sparseHistory';
 
 it.each(['mirror', 'glass', 'occluded mirror'])(
@@ -22,7 +17,6 @@ it.each(['mirror', 'glass', 'occluded mirror'])(
     const state = createTestState();
     state.setSettings({
       randomSeed: 42,
-      shadingModel: ShadingModel.MetallicRoughness,
       skybox: SkyboxType.None,
       sunIntensity: 0,
       environmentIntensity: 0,

@@ -29,7 +29,6 @@ it('compiles motion blur across projections, lenses and reconstruction and relea
     reconstructionOptions: {
       emaEnabled: false,
       fillHoles: false,
-      diffuseLighting: false,
     },
     gi: { bouncesDepth: 1 },
     bloom: { enabled: false },

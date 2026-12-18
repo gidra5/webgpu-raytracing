@@ -9,7 +9,7 @@ import {
   sampleOrderWGSL,
 } from '../src/shaders/sampleHistory';
 import { sparseHistoryLayout, sparseSampleCodec } from '../src/sparseHistory';
-import { defaultSettings, SampleRetention, ShadingModel } from '../src/store';
+import { defaultSettings, SampleRetention } from '../src/store';
 
 function declaration(source: string, name: string) {
   const start = source.indexOf(`fn ${name}(`);
@@ -41,7 +41,6 @@ it('preserves branch mass through equivalent-path merging and a full one-slot re
     errors.push(e.error.message)
   );
   const settings = structuredClone(defaultSettings);
-  settings.shadingModel = ShadingModel.MetallicRoughness;
   settings.reprojection.pathReprojection = false;
   settings.reconstructionOptions.storeJacobian = false;
   settings.reconstructionOptions.storeHessian = false;

@@ -1,8 +1,9 @@
 import { glMatrix } from 'gl-matrix';
 import { createRenderer } from '../../src/render';
 import { createAppState } from '../../src/store';
-import { loadReferenceScene, referencePreset } from '../../src/scene/presets';
-import { importanceLayout } from '../../src/rays/importance';
+import { loadReferenceScene } from '../../src/scene/presets';
+import { rayPriorityLayout } from '../../src/rays/targets';
+import { usesSharedGI } from '../../src/store';
 
 /** Explicit full-resolution regression: toy scenes never grew past the first
  * stable-pool buffer and therefore missed the D3D12 device-hang transition. */
@@ -22,11 +23,9 @@ export async function checkOpticalCache(options: {
   document.body.append(canvas);
   const state = createAppState();
   state.setSettings({
-    ...structuredClone(referencePreset.settings),
-    gBuffer: {
-      ...referencePreset.settings.gBuffer,
-      layers: options.layers ?? 1,
-    },
+    ...(options.layers === undefined
+      ? {}
+      : { gBuffer: { layers: options.layers } }),
     resolutionScale: 1,
     randomSeed: 42,
     rayBudget: { enabled: true, scaling: 'fixed', fixed: options.budget },
@@ -110,11 +109,18 @@ export async function checkOpticalCache(options: {
         pages = 2;
       if (frame % 10 === 0 || frame + 1 === options.frames) {
         const pixels = options.width * options.height;
-        const root = importanceLayout(pixels).levels.at(-1)!.offset;
+        const layout = rayPriorityLayout({
+          pixels,
+          samples: state.store.gBuffer.samples,
+          receiverFeedback: usesSharedGI(state.store),
+          refinement: 1,
+          discovery: 1,
+        });
+        const root = layout.trees[0].levels.at(-1)!.offset;
         const value = new Float32Array(
           await renderer.readBuffer(
             'Ray priorities and coverage claims',
-            (4 + 11 * pixels + 102 + root) * 4,
+            (layout.weightsWord + layout.offsets[0] + root) * 4,
             4
           )
         )[0];

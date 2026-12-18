@@ -30,7 +30,6 @@ it('retains bloom reservoir samples through renderer camera movement and explici
     reconstructionOptions: {
       emaEnabled: false,
       fillHoles: false,
-      diffuseLighting: false,
     },
     gi: { bouncesDepth: 1 },
     randomSeed: 123,

@@ -1,5 +1,7 @@
 # GI accumulation performance
 
+> See the [current renderer architecture](architecture.md) for active settings and frame order. This page includes earlier experiments and configuration names.
+
 > Historical experiment. This implementation has been retired. For the current renderer see [Shared GI accumulation](gi-accumulation.md).
 
 These are historical measurements of the pixel-scheduled renderer. For the current adaptive query budgets, occupied-sample allocation and dispatch-size comparisons, see [adaptive ray scheduling](ray-scheduling.md).
@@ -138,10 +140,11 @@ Additional controls are `BENCH_CAPACITY`, `BENCH_LAYERS`, `BENCH_PROBABILITY`,
 `BENCH_WALK`, `BENCH_MOTION=1`, and `BENCH_PROFILE`. `BENCH_VARIANTS` selects comma
 separated variant names while retaining `path-1` first. `BENCH_REBUILD=1` explicitly
 rebuilds acceleration before measuring, for investigating old prepared caches.
-`BENCH_COHERENT=0` or `1` overrides the scene's sampling preference;
-`BENCH_CAPTURE=1` also saves the profiled frame as a PNG. With no override, the
-reference room uses independent directions and scenes above 100,000 instanced
-triangles enable coherent GI rays. Other GI preferences carry across scene loads.
+`BENCH_COHERENT=0` or `1` overrides the shared sampling preference.
+`BENCH_CAPTURE=1` also saves the profiled frame as a PNG. The renderer starts
+with independent directions and keeps all GI preferences across scene loads.
+To reproduce older measurements on scenes above 100,000 instanced triangles,
+set `BENCH_COHERENT=1` explicitly.
 The profiler requires the optional WebGPU timestamp-query feature and reports
 its absence explicitly. The application itself still works without timestamps.
 

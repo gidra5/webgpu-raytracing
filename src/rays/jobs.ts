@@ -30,11 +30,11 @@ struct WaveJob{state:u32,selected:u32,epoch:u32,serial:u32,data:${payloadType}}
 // field has one writer per pass; pass boundaries make it visible to jobRun.
 struct RayDispatchControl{
   nextSerial:u32,reserved1:array<u32,13>,remaining:u32,reserved15:u32,
-  batchCount:u32,batchSerial:u32,reserved18:array<u32,4>,allocationAllowed:u32,
+  batchCount:u32,batchSerial:u32,firstSlot:u32,reserved19:array<u32,3>,allocationAllowed:u32,
   primaryRequired:atomic<u32>,auxiliaryRequired:atomic<u32>,reserved25:u32,
   incomplete:atomic<u32>,reserved27:array<u32,5>
 }
-struct WaveParameters{allowance:u32,pad0:u32,epoch:u32,frame:u32,pad1:u32,pad2:u32,pad3:u32,shadeSteps:u32}
+struct WaveParameters{allowance:u32,groupsPerBlock:u32,epoch:u32,frame:u32,pad1:u32,pad2:u32,pad3:u32,shadeSteps:u32}
 var<private> rayJob:WaveJob;
 `;
 }
@@ -48,10 +48,18 @@ export function createRayJobs(
     maximumSteps: number;
     /** Complete specialized kernel; the generic state driver remains the fallback. */
     allocationGuard?: boolean;
+    selectTargets?: boolean;
+    spreadSmallBatches?: boolean;
+    /** Interleave small-batch lane counts in the profiling harness. */
+    sweepGroups?: boolean;
     shader: (builder: PipelineBuilder) => string;
   }
 ) {
   const { capacity, payloadWords, maximumSteps } = options;
+  const sweep = options.sweepGroups;
+  const split = sweep || options.spreadSmallBatches;
+  let trial = 0;
+  let spread = 1;
   if (
     ![capacity, payloadWords, maximumSteps].every(
       (n) => Number.isSafeInteger(n) && n > 0
@@ -92,15 +100,32 @@ export function createRayJobs(
       let count=select(0u,min(${capacity}u,remaining),rayDispatch.allocationAllowed!=0u);
       rayDispatch.remaining=remaining-count;
       rayDispatch.batchCount=count;
+      rayDispatch.firstSlot=0u;
       rayDispatch.batchSerial=rayDispatch.nextSerial;
       rayDispatch.nextSerial+=count;
       waveArgumentsBuffer[0]=(count+63u)/64u;
-      waveArgumentsBuffer[1]=1u;waveArgumentsBuffer[2]=1u;
+      waveArgumentsBuffer[1]=${split ? 'waveParameters.groupsPerBlock' : '1u'};waveArgumentsBuffer[2]=1u;
+    }
+    ${
+      options.selectTargets
+        ? `@compute @workgroup_size(64) fn jobSelect(@builtin(global_invocation_id) id:vec3u){
+      if ${split ? 'id.y==0u&&' : ''}id.x<rayDispatch.batchCount{waveSelect(id.x,rayDispatch.batchSerial+id.x);}
+    }`
+        : ''
     }
     // One invocation per scheduled sampling/GI job. No diagnostic counters, reductions or workgroup barriers.
     @compute @workgroup_size(64) fn jobRun(@builtin(global_invocation_id) id:vec3u){
-      if id.x<rayDispatch.batchCount{
-        let slot=id.x;let serial=rayDispatch.batchSerial+slot;
+      ${
+        split
+          ? `// Target selection uses the first Y group. Tracing partitions
+      // the same 64 serials into disjoint, contiguous subsets.
+      let width=64u/waveParameters.groupsPerBlock;
+      if id.x%64u>=width{return;}
+      let slot=rayDispatch.firstSlot+id.x+id.y*width;`
+          : 'let slot=rayDispatch.firstSlot+id.x;'
+      }
+      if slot<rayDispatch.batchCount{
+        let serial=rayDispatch.batchSerial+slot;
         ${`
         var empty:WaveJob;rayJob=empty;rayJob.serial=serial;rayJob.epoch=waveParameters.epoch;rayJob.state=WAVE_SHADE;
         var done=false;
@@ -124,14 +149,18 @@ export function createRayJobs(
   const dispatch = (
     encoder: GPUCommandEncoder,
     entry: string,
-    indirectRun = false
+    indirectRun = false,
+    windowGroups = 0
   ) => {
     const p = pipelines.get(entry);
     if (!p) throw Error('Prepare complete ray jobs first');
-    const pass = encoder.beginComputePass({ label: entry });
+    const pass = encoder.beginComputePass({
+      label: sweep && entry === 'jobRun' ? entry + ' x' + spread : entry,
+    });
     pass.setPipeline(p.pipeline);
     p.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
     if (indirectRun) pass.dispatchWorkgroupsIndirect(indirect, 0);
+    else if (windowGroups) pass.dispatchWorkgroups(windowGroups, spread);
     else pass.dispatchWorkgroups(1);
     pass.end();
   };
@@ -157,6 +186,7 @@ export function createRayJobs(
         ...(options.allocationGuard ? ['waveCheckAllocation'] : []),
         'jobBegin',
         'jobPrepareBatch',
+        ...(options.selectTargets ? ['jobSelect'] : []),
         'jobRun',
       ])
         pipelines.set(
@@ -186,17 +216,43 @@ export function createRayJobs(
         allowance > 0xffffffff
       )
         throw Error('Ray allowance must be an unsigned integer');
+      spread = 1;
+      if (split && allowance > 0 && allowance <= 2048) {
+        spread = sweep ? [1, 4, 16, 64][trial++ % 4] : 16;
+      }
       gpu.device.queue.writeBuffer(
         parameters,
         0,
-        new Uint32Array([allowance, 0, epoch, frame, 0, 0, 0, maximumSteps])
+        new Uint32Array([
+          allowance,
+          spread,
+          epoch,
+          frame,
+          0,
+          0,
+          0,
+          maximumSteps,
+        ])
       );
       dispatch(encoder, 'jobBegin');
     },
-    encode(encoder: GPUCommandEncoder) {
-      if (options.allocationGuard) dispatch(encoder, 'waveCheckAllocation');
-      dispatch(encoder, 'jobPrepareBatch');
-      dispatch(encoder, 'jobRun', true);
+    // A window is a separate submission of the same selected batch. The
+    // caller must submit each window before recording the next offset.
+    encode(encoder: GPUCommandEncoder, firstSlot = 0, windowSize = 0) {
+      if (firstSlot === 0) {
+        if (options.allocationGuard) dispatch(encoder, 'waveCheckAllocation');
+        dispatch(encoder, 'jobPrepareBatch');
+        if (options.selectTargets) dispatch(encoder, 'jobSelect', true);
+      } else {
+        if (!windowSize || firstSlot % 64 !== 0)
+          throw Error('Invalid ray job window');
+        gpu.device.queue.writeBuffer(
+          control,
+          18 * 4,
+          new Uint32Array([firstSlot])
+        );
+      }
+      dispatch(encoder, 'jobRun', !windowSize, Math.ceil(windowSize / 64));
     },
     dispose() {
       control.destroy();

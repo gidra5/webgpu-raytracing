@@ -1,0 +1,274 @@
+{
+  "final-42": [
+    {
+      "frame": 4,
+      "live": 59,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 2,
+      "maxLength": 4,
+      "observed": 59,
+      "deltaReflection": 15,
+      "deltaTransmission": 8,
+      "deltaEither": 22
+    },
+    {
+      "frame": 8,
+      "live": 102,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 22,
+      "maxLength": 8,
+      "observed": 102,
+      "deltaReflection": 19,
+      "deltaTransmission": 8,
+      "deltaEither": 26
+    },
+    {
+      "frame": 16,
+      "live": 121,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 19,
+      "maxLength": 6,
+      "observed": 121,
+      "deltaReflection": 24,
+      "deltaTransmission": 9,
+      "deltaEither": 31
+    },
+    {
+      "frame": 32,
+      "live": 127,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 23,
+      "maxLength": 6,
+      "observed": 127,
+      "deltaReflection": 23,
+      "deltaTransmission": 9,
+      "deltaEither": 30
+    },
+    {
+      "frame": 64,
+      "live": 245,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 102,
+      "maxLength": 15,
+      "observed": 245,
+      "deltaReflection": 17,
+      "deltaTransmission": 9,
+      "deltaEither": 24
+    },
+    {
+      "frame": 128,
+      "live": 4096,
+      "blocked": 0,
+      "partial": 16,
+      "composed": 3378,
+      "maxLength": 79,
+      "observed": 4096,
+      "deltaReflection": 17,
+      "deltaTransmission": 8,
+      "deltaEither": 23
+    }
+  ],
+  "final-raw-42": [
+    {
+      "frame": 4,
+      "live": 59,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 2,
+      "maxLength": 4,
+      "observed": 59,
+      "deltaReflection": 15,
+      "deltaTransmission": 8,
+      "deltaEither": 22
+    },
+    {
+      "frame": 8,
+      "live": 102,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 22,
+      "maxLength": 8,
+      "observed": 102,
+      "deltaReflection": 19,
+      "deltaTransmission": 8,
+      "deltaEither": 26
+    },
+    {
+      "frame": 16,
+      "live": 121,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 19,
+      "maxLength": 6,
+      "observed": 121,
+      "deltaReflection": 24,
+      "deltaTransmission": 9,
+      "deltaEither": 31
+    },
+    {
+      "frame": 32,
+      "live": 127,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 23,
+      "maxLength": 6,
+      "observed": 127,
+      "deltaReflection": 23,
+      "deltaTransmission": 9,
+      "deltaEither": 30
+    },
+    {
+      "frame": 64,
+      "live": 245,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 102,
+      "maxLength": 15,
+      "observed": 245,
+      "deltaReflection": 17,
+      "deltaTransmission": 9,
+      "deltaEither": 24
+    },
+    {
+      "frame": 128,
+      "live": 4096,
+      "blocked": 0,
+      "partial": 16,
+      "composed": 3378,
+      "maxLength": 79,
+      "observed": 4096,
+      "deltaReflection": 17,
+      "deltaTransmission": 8,
+      "deltaEither": 23
+    }
+  ],
+  "return-42": [
+    {
+      "frame": 4,
+      "live": 297,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 3,
+      "maxLength": 3,
+      "observed": 297,
+      "deltaReflection": 187,
+      "deltaTransmission": 47,
+      "deltaEither": 220
+    },
+    {
+      "frame": 8,
+      "live": 316,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 5,
+      "maxLength": 4,
+      "observed": 316,
+      "deltaReflection": 189,
+      "deltaTransmission": 50,
+      "deltaEither": 224
+    },
+    {
+      "frame": 16,
+      "live": 337,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 16,
+      "maxLength": 6,
+      "observed": 337,
+      "deltaReflection": 184,
+      "deltaTransmission": 53,
+      "deltaEither": 219
+    },
+    {
+      "frame": 32,
+      "live": 576,
+      "blocked": 0,
+      "partial": 4,
+      "composed": 108,
+      "maxLength": 14,
+      "observed": 576,
+      "deltaReflection": 173,
+      "deltaTransmission": 54,
+      "deltaEither": 209
+    },
+    {
+      "frame": 128,
+      "live": 1134,
+      "blocked": 0,
+      "partial": 5,
+      "composed": 637,
+      "maxLength": 28,
+      "observed": 1134,
+      "deltaReflection": 129,
+      "deltaTransmission": 22,
+      "deltaEither": 137
+    }
+  ],
+  "return-raw-42": [
+    {
+      "frame": 4,
+      "live": 297,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 3,
+      "maxLength": 3,
+      "observed": 297,
+      "deltaReflection": 187,
+      "deltaTransmission": 47,
+      "deltaEither": 220
+    },
+    {
+      "frame": 8,
+      "live": 316,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 5,
+      "maxLength": 4,
+      "observed": 316,
+      "deltaReflection": 189,
+      "deltaTransmission": 50,
+      "deltaEither": 224
+    },
+    {
+      "frame": 16,
+      "live": 337,
+      "blocked": 0,
+      "partial": 0,
+      "composed": 16,
+      "maxLength": 6,
+      "observed": 337,
+      "deltaReflection": 184,
+      "deltaTransmission": 53,
+      "deltaEither": 219
+    },
+    {
+      "frame": 32,
+      "live": 576,
+      "blocked": 0,
+      "partial": 4,
+      "composed": 108,
+      "maxLength": 14,
+      "observed": 576,
+      "deltaReflection": 173,
+      "deltaTransmission": 54,
+      "deltaEither": 209
+    },
+    {
+      "frame": 128,
+      "live": 1134,
+      "blocked": 0,
+      "partial": 5,
+      "composed": 637,
+      "maxLength": 28,
+      "observed": 1134,
+      "deltaReflection": 129,
+      "deltaTransmission": 22,
+      "deltaEither": 137
+    }
+  ]
+}

@@ -87,11 +87,6 @@ export const defaultReconstructionOptions = {
   emaRate: 0.05,
   emaMotionMode: EMAMotionMode['Scale rate'],
   emaMotionPixels: 32,
-  diffuseLighting: true,
-  indirectIterations: 4,
-  indirectFirstStep: 1,
-  indirectStepScale: 2,
-  indirectRadius: 2,
   varianceRadius: 1,
   varianceFloor: 1,
   temporalAlpha: 0.05,
@@ -354,21 +349,19 @@ export enum MeshLightSampling {
   Area,
   AreaBRDFMixture,
   AnalyticDiffuse,
+  Resampled,
 }
 export enum VisibilityMode {
   Off,
   AssumeVisible,
   RatioRR,
   RatioScale,
+  AdaptiveRatioRR,
 }
 export enum SampleRetention {
   ReplaceOldest,
   UniformReservoir,
   KeepFirst,
-}
-export enum ShadingModel {
-  Diffuse,
-  MetallicRoughness,
 }
 export enum BlitView {
   Image,
@@ -389,7 +382,7 @@ export enum BloomEstimator {
 export const defaultSettings = {
   startPaused: true,
   motionBlur: {
-    enabled: false,
+    enabled: true,
     sampleTrue: true,
     trueSamples: 1,
     controlVariate: 1,
@@ -418,10 +411,7 @@ export const defaultSettings = {
     giBlueNoiseBase: false,
     visibilityMode: VisibilityMode.Off,
     visibilityCheckProbability: 0.25,
-    visibilityCellSize: 0.1,
-    visibilityWarmup: 4,
   },
-  shadingModel: ShadingModel.Diffuse,
   meshLightSampling: MeshLightSampling.Area,
   randomSeed: 0,
   exposure: 1,
@@ -435,13 +425,14 @@ export const defaultSettings = {
   sunDirection: [1, 1, 1] as number[],
   reprojection: {
     enabled: true,
-    pathReprojection: false,
+    pathReprojection: true,
     pointPoolMiB: 2328,
     secondaryPlanes: true,
     secondaryViews: true,
     secondaryDepthResolution: 128,
     layerResolutionScale: 0.75,
     cellFootprint: 2,
+    migrationFrames: 1,
     visibilityCheck: false,
     searchRadius: 1,
     pointAccuracy: 1e-4,
@@ -456,30 +447,33 @@ export const defaultSettings = {
   },
   depthLayer: 0,
   resolutionScale: 1,
-  pixelRenderProbability: 1,
+  pixelRenderProbability: 1, // dead
   performanceBudget: {
-    enabled: false,
+    enabled: true,
     targetFPS: 30,
     memoryMiB: 6144,
   },
   residuals: {
-    graphPercent: 0,
-    imagePercent: 0,
+    graphPercent: 1,
+    imagePercent: 2,
     bounces: 6,
     guidePercent: 25,
+    reuse: true,
   },
   pathCache: {
     clustering: true,
+    adaptiveClusters: true,
     maxClusterSize: 4,
     clusterCapacity: 1024,
     clusterRetention: 'mutual-throughput' as const,
     maxConnectionSize: 4,
     capacity: 4096,
-    percent: 0,
-    retention: 'throughput' as const,
+    percent: 1,
+    retention: 'throughput' as 'throughput' | 'material-balanced',
   },
   rayBudget: {
     enabled: true,
+    integrateFilm: true,
     // Compatibility with saved settings; dispatch budgets count jobs.
     unit: 'samples' as 'queries' | 'samples',
     scaling: 'fixed' as 'per-pixel' | 'fixed',
@@ -487,7 +481,8 @@ export const defaultSettings = {
     fixed: 65536,
   },
   gi: {
-    enabled: false,
+    // Offline captures and controlled comparisons can opt out explicitly.
+    enabled: true, // dead, always enabled
     warmStart: true,
     coherentSampling: true,
     gain: 1,
@@ -564,40 +559,18 @@ export function validateCameraProjection(
 /** Shared radiance records can be used with or without sample movement. */
 export const usesSharedGI = (s: RendererSettings) =>
   s.gi.enabled && usesAdaptiveCache(s);
-/** PBR uses the reprojection cache only with direction-resolved records. */
-export const supportsCacheShading = (s: RendererSettings) =>
-  s.shadingModel === ShadingModel.Diffuse || usesAdaptiveCache(s);
-export const usesDirectionalPBR = (s: RendererSettings) =>
-  usesAdaptiveCache(s) && s.shadingModel === ShadingModel.MetallicRoughness;
-/** Ordinary viewport history separates inherited capacity from fresh N.
- * Sparse caches use three quotas, including GI.
- */
+/** Allocation and scheduling must agree on the sparse cell quotas even
+ * when the primary camera is the only projection. */
+export const usesLayeredCache = usesAdaptiveCache;
+export const supportsSixViewRescue = usesAdaptiveCache;
 export function viewportSampleCapacity(settings: RendererSettings) {
-  return settings.reprojection.enabled && supportsCacheShading(settings)
-    ? (settings.reprojection.secondaryPlanes || usesSixViewRescue(settings)) &&
-      settings.camera.projectionType === ProjectionType.Perspective &&
-      settings.camera.circleOfConfusion === 0
-      ? settings.gBuffer.samples +
-        settings.gBuffer.neighborSamples +
-        settings.gBuffer.graceSamples
-      : settings.gBuffer.samples * settings.multiview.reprojectionCapacityScale
-    : settings.gBuffer.samples;
+  const { samples, neighborSamples, graceSamples } = settings.gBuffer;
+  return usesAdaptiveCache(settings)
+    ? samples + neighborSamples + graceSamples
+    : samples;
 }
-
-/** Native layered cache support, including diffuse GI; lens/custom projections use viewport history. */
 export function usesSixViewRescue(s: RendererSettings) {
-  return (
-    s.reprojection.secondaryViews &&
-    s.reprojection.enabled &&
-    supportsSixViewRescue(s)
-  );
-}
-export function supportsSixViewRescue(s: RendererSettings) {
-  return (
-    supportsCacheShading(s) &&
-    s.camera.projectionType === ProjectionType.Perspective &&
-    s.camera.circleOfConfusion === 0
-  );
+  return s.reprojection.secondaryViews && usesAdaptiveCache(s);
 }
 export type SettingsPatch = {
   [K in keyof RendererSettings]?: RendererSettings[K] extends object
@@ -610,10 +583,7 @@ export function usesAdaptiveCache(s: RendererSettings) {
   return (
     s.rayBudget.enabled &&
     s.reprojection.enabled &&
-    (s.reprojection.secondaryPlanes || s.reprojection.secondaryViews) &&
-    s.camera.circleOfConfusion === 0 &&
-    s.camera.projectionType === ProjectionType.Perspective &&
-    !s.motionBlur.enabled
+    s.camera.projectionType === ProjectionType.Perspective
   );
 }
 // Older captures can request the removed derivative buffers. They never
@@ -646,7 +616,32 @@ export function migrateSettingsPatch(input: SettingsPatch): SettingsPatch {
     next.reconstructionOptions = { ...next.reconstructionOptions };
     delete next.reconstructionOptions.storeJacobian;
     delete next.reconstructionOptions.storeHessian;
+    for (const key of [
+      'diffuseLighting',
+      'indirectIterations',
+      'indirectFirstStep',
+      'indirectStepScale',
+      'indirectRadius',
+    ])
+      delete next.reconstructionOptions[key];
   }
+  // Old diffuse-only presets load with the traced equivalents used by PBR.
+  if (next.meshLightSampling === MeshLightSampling.AnalyticDiffuse)
+    next.meshLightSampling = MeshLightSampling.Area;
+  if (next.sampling) {
+    next.sampling = { ...next.sampling };
+    if (
+      [
+        VisibilityMode.RatioRR,
+        VisibilityMode.RatioScale,
+        VisibilityMode.AdaptiveRatioRR,
+      ].includes(next.sampling.visibilityMode)
+    )
+      next.sampling.visibilityMode = VisibilityMode.Off;
+    delete next.sampling.visibilityCellSize;
+    delete next.sampling.visibilityWarmup;
+  }
+  delete next.shadingModel;
   delete next.directionalSamples;
   delete next.transport;
   // Old capture files may contain the retired application allocation caps.
@@ -730,8 +725,6 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'gi.errorRate': [0.001, 1],
   randomSeed: [0, 0xffffffff, true],
   'sampling.visibilityCheckProbability': [0.01, 1],
-  'sampling.visibilityCellSize': [0.001, 1000],
-  'sampling.visibilityWarmup': [1, 64, true],
   'camera.fov': [Math.PI / 180, Math.PI * 0.99],
   'camera.near': [0.0001, 1000],
   'camera.far': [0.001, 1e7],
@@ -781,6 +774,7 @@ const ranges: Record<string, [number, number, boolean?]> = {
   'reprojection.secondaryDepthResolution': [4, 4096, true],
   'reprojection.layerResolutionScale': [0.01, 1],
   'reprojection.cellFootprint': [1, 2],
+  'reprojection.migrationFrames': [1, 16],
   'gBuffer.layers': [1, 16, true],
   'gBuffer.samples': [1, 64, true],
   'gBuffer.neighborSamples': [0, 64, true],
@@ -839,24 +833,30 @@ export function normalizeSettings(
   for (const key of Object.keys(
     defaultSettings.residuals
   ) as (keyof RendererSettings['residuals'])[]) {
-    if (!Number.isFinite(next.residuals[key]))
+    if (
+      key === 'reuse'
+        ? typeof next.residuals[key] !== 'boolean'
+        : !Number.isFinite(next.residuals[key])
+    )
       throw Error('Invalid residual setting: ' + key);
   }
   if (typeof next.startPaused !== 'boolean')
     throw new Error('Invalid setting: startPaused');
   if (
     typeof next.pathCache?.clustering !== 'boolean' ||
+    typeof next.pathCache.adaptiveClusters !== 'boolean' ||
     typeof next.pathCache.maxConnectionSize !== 'number' ||
     typeof next.pathCache.clusterCapacity !== 'number' ||
     next.pathCache.clusterRetention !== 'mutual-throughput' ||
     typeof next.pathCache.maxClusterSize !== 'number' ||
     typeof next.pathCache?.capacity !== 'number' ||
     typeof next.pathCache.percent !== 'number' ||
-    next.pathCache.retention !== 'throughput'
+    !['throughput', 'material-balanced'].includes(next.pathCache.retention)
   )
     throw Error('Invalid path cache settings');
   if (
     typeof next.rayBudget.enabled !== 'boolean' ||
+    typeof next.rayBudget.integrateFilm !== 'boolean' ||
     !['queries', 'samples'].includes(next.rayBudget.unit) ||
     !['per-pixel', 'fixed'].includes(next.rayBudget.scaling) ||
     typeof next.rayBudget.perPixel !== 'number' ||
@@ -905,9 +905,7 @@ export function normalizeSettings(
   if (
     !Object.values(VisibilityMode).includes(next.sampling.visibilityMode) ||
     typeof next.sampling.visibilityMode !== 'number' ||
-    typeof next.sampling.visibilityCheckProbability !== 'number' ||
-    typeof next.sampling.visibilityCellSize !== 'number' ||
-    typeof next.sampling.visibilityWarmup !== 'number'
+    typeof next.sampling.visibilityCheckProbability !== 'number'
   )
     throw new Error('Invalid visibility RR setting');
   for (const p of reconstructionParameters)
@@ -931,7 +929,6 @@ export function normalizeSettings(
     tonemapping: Tonemapping,
     reconstruction: ReconstructionFilter,
     skybox: SkyboxType,
-    shadingModel: ShadingModel,
     meshLightSampling: MeshLightSampling,
     blitView: BlitView,
   }))
@@ -1004,6 +1001,7 @@ export function classifySettings(patch: SettingsPatch): SettingsEffect {
       'reprojection.visibilityCheck',
       'reprojection.searchRadius',
       'reprojection.cellFootprint',
+      'reprojection.migrationFrames',
       'gi.paused',
       'gi.warmStart',
       'gi.coherentSampling',
@@ -1104,20 +1102,6 @@ export function createAppState() {
       // Full settings snapshots also contain unchanged switches. Compare the
       // resolved record ABI so numeric budget edits preserve accumulation,
       // while entering/leaving the adaptive cache rebuilds its point records.
-      // Changing a pinhole field of view moves the projected pixels without
-      // changing any eye-to-point segment. Keep only compatible cache records.
-      const zoomOnly =
-        Object.keys(changed).length === 1 &&
-        !!changed.camera &&
-        usesAdaptiveCache(next) &&
-        !usesDirectionalPBR(next) &&
-        !usesSharedGI(next) &&
-        Object.keys(next.camera).every(
-          (key) =>
-            key === 'fov' ||
-            key === 'fovOrientation' ||
-            current.camera[key] === next.camera[key as keyof typeof next.camera]
-        );
       const effect =
         cacheRecordWords(current) !== cacheRecordWords(next)
           ? 'resources'
@@ -1126,8 +1110,7 @@ export function createAppState() {
         setStore(reconcile(next));
         if (effect === 'acceleration')
           setRuntime('accelerationRevision', (v) => v + 1);
-        if (!zoomOnly && !['display', 'controls'].includes(effect))
-          resetCounter();
+        if (!['display', 'controls'].includes(effect)) resetCounter();
       });
       return effect;
     };
@@ -1201,8 +1184,7 @@ export function createAppState() {
       });
     };
     const cameraMoved = () => {
-      if (!store.reprojection.enabled || !supportsCacheShading(store))
-        resetCounter();
+      if (!usesAdaptiveCache(store)) resetCounter();
     };
     const setTime = (time: number) => {
       setRuntime(

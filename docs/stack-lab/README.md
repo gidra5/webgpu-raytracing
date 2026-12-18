@@ -92,7 +92,7 @@ The focused rerun compared the application's geometry writer with the previous S
 
 All inspected fronts matched sequential peeling exactly with zero reported order gaps, payload errors or truncated chains on the new path. At two layers on Emerald the previous Stack truncated 515,029 chains at peak and achieved 88.70% requested recall. On the 512 × 384 Reference screen, eight layers improved from 3.79 to 2.95 ms at 0.75. The two-layer run regressed from 1.84 to 4.84 ms. Small-frame timings were variable. Scenes below 4,096 chunks therefore keep the dense layout for two layers, which already occupy the minimum two texture slices.
 
-The first implementation kept original draw order and auxiliary rescans. Spatial ordering changed tie winners and the material split on its own saved less than a millisecond on Emerald. In the paired Emerald test with **identical cached radiance**, reducing rescans lost five additional samples and introduced one new hole on the scene preset. The fixed double-bin control lost 6,470 and introduced 1,844 holes. Its normalized error was 1.91% on the preset and 2.02% using diffuse shading. See the [paired captures and errors](results.md#single-migration-with-the-same-cached-radiance).
+The first implementation kept original draw order and auxiliary rescans. Spatial ordering changed tie winners and the material split on its own saved less than a millisecond on Emerald. In the paired Emerald test with **identical cached radiance**, reducing rescans lost five additional samples and introduced one new hole on the scene preset. The fixed double-bin control lost 6,470 and introduced 1,844 holes. Its normalized error was 1.91% on the preset and 2.02% using diffuse shading. See the [paired measurements](results.md#single-migration-with-the-same-cached-radiance).
 
 **Matched migration.** The final Emerald check at 512 × 384, eight layers and 0.75 scale restored the same cache before each migration and disabled admissions. With full rescanning the sparse writer retained exactly the same sample IDs as Stack in both runs. The scene preset kept 272,353 of 297,857 samples and diffuse kept 272,588 of 298,082. Both had zero additional holes and normalized linear HDR RMSE below 5 × 10⁻⁹ relative to Stack. This checks a single camera move with the same cached lighting. The paired test writes to unpacked output so the renderer can switch implementations without replacing bindings. The application profile exercises the packed output. Independent trajectories still exhibit substantial sampling noise.
 
@@ -213,22 +213,13 @@ The paired benchmark freezes the camera and CPU frame state during replay. It ch
 
 The Reference preset short run had 313,088 canonical points. Stack, its repeat, sequential peeling and Wide with reduced rescanning retained the same 288,358. Of 176,614 optical paths, 19,601 were lost by every method. In the diffuse control, all tested configurations retained 293,925 of 309,964 samples. This included 181,980 samples eligible for first-layer presentation, with no additional losses for the combined material-split variant. The pose change was a 0.025 world-unit translation and 0.07 radian turn. Equal results on this pair cannot establish retention on other content or camera paths.
 
-The 512 × 384 Reference captures below show the final frame after returning and resuming sampling. The error maps use the largest absolute linear RGB error in each pixel, multiplied by (10, 2, 0.3) and clamped. Bright pixels may be stochastic differences. Compare with the repeat before interpreting the variant.
+The Reference runs compare the final frame after returning and resuming sampling at 512 x 384.
 
-| Shading         | Stack                               | Variant                                                      | Absolute error                              | Repeat error                                 |
-| --------------- | ----------------------------------- | ------------------------------------------------------------ | ------------------------------------------- | -------------------------------------------- |
-| Scene preset    | ![Stack preset](preset-stack.png)   | ![Wide and reduced rescanning](preset-variant.png)           | ![Preset error](preset-variant-error.png)   | ![Preset control](preset-repeat-error.png)   |
-| Diffuse control | ![Stack diffuse](diffuse-stack.png) | ![Scaled collection and material split](diffuse-variant.png) | ![Diffuse error](diffuse-variant-error.png) | ![Diffuse control](diffuse-repeat-error.png) |
-
-The matched-seed repeat differs by 94.4% normalized linear HDR RMSE on the final preset frame and 13.4% in diffuse. These noisy tests cannot demonstrate a 1% error bound. The two rows have different warm-ups and trajectories and should only be compared within rows.
+The matched-seed repeat differs by 94.4% normalized linear HDR RMSE on the final preset frame and 13.4% in diffuse. These noisy tests cannot demonstrate a 1% error bound. The two runs have different warm-ups and trajectories and should only be compared within each run.
 
 ### Return to the mirror room
 
 Here is the same comparison after 32 small steps, rapid motion, disocclusion, three frames without new jobs and three recovery frames. Both renderers use the Reference preset, Replace oldest and 0.5 layer scale. The center cube and mirror outlines line up. Large parts of the upper reflection still have missing or noisy lighting in both captures.
-
-| Stack                                   | Sparse packed-slot addressing with split draws | Absolute error                            | Repeat error                             |
-| --------------------------------------- | ---------------------------------------------- | ----------------------------------------- | ---------------------------------------- |
-| ![Stack after return](return-stack.png) | ![Sparse after return](return-variant.png)     | ![Sparse error](return-variant-error.png) | ![Repeat error](return-repeat-error.png) |
 
 Only 780 of 458,262 original Stack points and 783 of 457,862 original sparse points remained after the live return. By comparison, the paired movement alone preserved the same 383,925 of 424,905 points and 206,803 of 241,365 optical paths. Median frame error was 89.01% against Stack, with 91.67% for another Stack trajectory. Glass-region error reached 108.33% versus 108.18% for the repeated control. The large variation precludes a confident 1% comparison. These measurements compare geometries under the same scale and retention policy. They do not establish equivalence between scales.
 
@@ -266,7 +257,7 @@ All rows below used eight layers, 512 × 384, 65,536 jobs per frame, seed 42, th
 
 The additional evictions, recoveries and visible losses compare the same starting cache against Stack at the same scale. The cohort columns use separate live trajectories. At half scale the original Emerald preset cohort fell from 23.9% to 20.7% retained on return compared with 0.75. Both Stack and the experimental renderer show that difference. On Bistro those rates were about 20.5% and 18.3%. The greater history loss is a reason to avoid making half scale a default based on timing alone.
 
-The catalog presets selected diffuse shading. No optical path records were present in those paired inputs. They do not substitute for the Reference mirror and glass test. The Bistro preview contains many dark pixels even though the sparse trajectory had 99.13% median coverage at 0.75. HDR error is high with either implementation. No additional sampling was observed in the zero-budget segments.
+The catalog presets selected diffuse shading. No optical path records were present in those paired inputs. They do not substitute for the Reference mirror and glass test. The Bistro run produced many dark pixels even though the sparse trajectory had 99.13% median coverage at 0.75. HDR error is high with either implementation. No additional sampling was observed in the zero-budget segments.
 
 ### Integrated timing
 
@@ -308,7 +299,7 @@ node scripts/report-stack-lab.mjs
 npx vitest --run tests/stackLab.spec.ts
 ```
 
-Use `--shard` with a replay selector to split the large runs by layer count, policy and shading. For example, `node scripts/benchmark-stack-lab.mjs '^replay-reference-512-32-75-0-8-ReplaceOldest-preset$' --shard` runs one trajectory group. Full replay matrices only export selected PNGs to bound disk use. Numeric comparisons still cover all frames.
+Use `--shard` with a replay selector to split the large runs by layer count, policy and shading. For example, `node scripts/benchmark-stack-lab.mjs '^replay-reference-512-32-75-0-8-ReplaceOldest-preset$' --shard` runs one trajectory group. The replay records numeric comparisons for all frames.
 
 Remove `--list` to execute the listed jobs. The first three Emerald screens were separate batches using `scripts/benchmark-raster-batches.mjs`. The combined `screen-2` reproduces their variant set. `RASTER_CHUNK_SIZE` selects 16, 32 or 64 triangles per chunk. `STACK_REPLAY=1` enables the isolated frame harness. `STACK_PACKED=1` needs a single packed variant and `STACK_TIMING=1` to compile the corresponding cache readers. Paired replay compares the same requested cells using the unpacked R3 writer so all renderer bindings and the common initial cache remain identical.
 
@@ -342,7 +333,7 @@ npx vitest --run tests/stackLab.spec.ts
 
 ```
 
-Use `--shard` with a replay selector to split the large runs by layer count, policy and shading. For example, `node scripts/benchmark-stack-lab.mjs '^replay-reference-512-32-75-0-8-ReplaceOldest-preset$' --shard` runs one trajectory group. Full replay matrices only export selected PNGs to bound disk use. Numeric comparisons still cover all frames.
+Use `--shard` with a replay selector to split the large runs by layer count, policy and shading. For example, `node scripts/benchmark-stack-lab.mjs '^replay-reference-512-32-75-0-8-ReplaceOldest-preset$' --shard` runs one trajectory group. The replay records numeric comparisons for all frames.
 
 Remove `--list` to execute the listed jobs. The first three Emerald screens were separate batches using `scripts/benchmark-raster-batches.mjs`. The combined `screen-2` reproduces their variant set. `RASTER_CHUNK_SIZE` selects 16, 32 or 64 triangles per chunk. `STACK_REPLAY=1` enables the isolated frame harness. `STACK_PACKED=1` needs a single packed variant and `STACK_TIMING=1` to compile the corresponding cache readers. Paired replay compares the same requested cells using the unpacked R3 writer so all renderer bindings and the common initial cache remain identical.
 
@@ -375,7 +366,7 @@ node scripts/report-stack-lab.mjs
 npx vitest --run tests/stackLab.spec.ts
 ```
 
-Use `--shard` with a replay selector to split the large runs by layer count, policy and shading. For example, `node scripts/benchmark-stack-lab.mjs '^replay-reference-512-32-75-0-8-ReplaceOldest-preset$' --shard` runs one trajectory group. Full replay matrices only export selected PNGs to bound disk use. Numeric comparisons still cover all frames.
+Use `--shard` with a replay selector to split the large runs by layer count, policy and shading. For example, `node scripts/benchmark-stack-lab.mjs '^replay-reference-512-32-75-0-8-ReplaceOldest-preset$' --shard` runs one trajectory group. The replay records numeric comparisons for all frames.
 
 Remove `--list` to execute the listed jobs. The first three Emerald screens were separate batches using `scripts/benchmark-raster-batches.mjs`. The combined `screen-2` reproduces their variant set. `RASTER_CHUNK_SIZE` selects 16, 32 or 64 triangles per chunk. `STACK_REPLAY=1` enables the isolated frame harness. `STACK_PACKED=1` needs a single packed variant and `STACK_TIMING=1` to compile the corresponding cache readers. Paired replay compares the same requested cells using the unpacked R3 writer so all renderer bindings and the common initial cache remain identical.
 
@@ -409,7 +400,7 @@ npx vitest --run tests/stackLab.spec.ts
 
 ```
 
-Use `--shard` with a replay selector to split the large runs by layer count, policy and shading. For example, `node scripts/benchmark-stack-lab.mjs '^replay-reference-512-32-75-0-8-ReplaceOldest-preset$' --shard` runs one trajectory group. Full replay matrices only export selected PNGs to bound disk use. Numeric comparisons still cover all frames.
+Use `--shard` with a replay selector to split the large runs by layer count, policy and shading. For example, `node scripts/benchmark-stack-lab.mjs '^replay-reference-512-32-75-0-8-ReplaceOldest-preset$' --shard` runs one trajectory group. The replay records numeric comparisons for all frames.
 
 Remove `--list` to execute the listed jobs. The first three Emerald screens were separate batches using `scripts/benchmark-raster-batches.mjs`. The combined `screen-2` reproduces their variant set. `RASTER_CHUNK_SIZE` selects 16, 32 or 64 triangles per chunk. `STACK_REPLAY=1` enables the isolated frame harness. `STACK_PACKED=1` needs a single packed variant and `STACK_TIMING=1` to compile the corresponding cache readers. Paired replay compares the same requested cells using the unpacked R3 writer so all renderer bindings and the common initial cache remain identical.
 

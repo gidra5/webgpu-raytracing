@@ -5,7 +5,6 @@ import {
   coverageHistoryWGSL,
 } from '../visibilityReuse';
 import { gaussianPatchShader } from './gaussianPatch';
-import { usesDirectionalPBR } from '../store';
 import {
   historyPolicy,
   SampleRetention,
@@ -52,6 +51,7 @@ export type SecondaryCacheLayout = {
   primarySlots: number;
   inverseSlots: number;
   singleDisplay?: boolean;
+  filmSize?: number;
   capacity: number;
   retentionDiagnostics: boolean;
   diagnosticCapacity: number;
@@ -130,6 +130,8 @@ export default (
   const directOffers = !r.independentOwners && !r.backwardOnly;
   const compactSources =
     r.primaryLayout.shared && !r.independentOwners && !r.backwardOnly;
+  const stagger = compactSources && patches;
+  const transferHandles = stagger && raySchedulerActive(s);
   const directUpdateOwners =
     recordFields.physical &&
     compactSources &&
@@ -165,7 +167,7 @@ export default (
     if geometry{key.position=bitcast<vec3f>(vec3u(${read(0)},${read(1)},${read(2)}));let identity=${read(7)};key.objectIdx=select(identity&0x7fffffffu,0xffffffffu,identity==0xffffffffu);}
   `;
   return /*wgsl*/ `
-  ${recordFields.directional ? gaussianPatchShader(recordFields.gi, usesDirectionalPBR(s)) : ''}
+  ${recordFields.directional ? gaussianPatchShader(recordFields.gi, s.camera.circleOfConfusion) : ''}
   const CACHE_PLANE_COUNT=${r.nativeLayout ? r.nativeLayout.planes.length + 1 : 5}u;
   const CACHE_AUX_CELLS=${r.cells}u;
   const CACHE_PRIMARY_CELLS=${primaryCells}u;
@@ -245,7 +247,8 @@ export default (
   // Address transient state through the compact point handle. A binary search
   // over plane descriptors avoids cloning the full projection code at every
   // ownership read; no position/normal/payload fetch is needed.
-  const cacheMetadataPlanes=array<vec4u,${r.sparseLayout.planes.length}>(${r.sparseLayout.planes.map((p) => `vec4u(${p.first}u,${p.dense}u,${p.width * p.height}u,0u)`).join(',')});
+  // WGSL requires a nonempty type even when all slots are primary.
+  const cacheMetadataPlanes=array<vec4u,${Math.max(1, r.sparseLayout.planes.length)}>(${r.sparseLayout.planes.map((p) => `vec4u(${p.first}u,${p.dense}u,${p.width * p.height}u,0u)`).join(',')});
   fn cacheMetadata(i:u32,current:bool)->u32{
     ${r.primaryLayout.shared ? 'if cacheBoundPoint!=0u&&i==cacheBoundSource&&current==cacheBoundCurrent{return cacheBoundPoint;}' : ''}
     if i>=CACHE_SOURCE_COUNT{return 1u+(rescueInput.metadata.x+rescueInput.metadata.y)+i-CACHE_SOURCE_COUNT;}
@@ -425,6 +428,12 @@ export default (
   var<private> cacheAllocationPressure:bool;
   fn cacheRefreshPointPressure(){cacheAllocationPressure=${r.primaryLayout.shared ? '(atomicLoad(&pointPool.overflow)&0x80000000u)!=0u' : 'false'};}
   fn cachePointPressure()->bool{return cacheAllocationPressure;}
+  fn cacheRetainedGroup(n:vec3u,core:bool)->u32{
+    if core&&n.x<${s.gBuffer.samples}u{return 0u;}
+    if !core&&n.y<${r.neighborCapacity}u{return 1u;}
+    if n.z<${r.graceCapacity}u{return 2u;}
+    return CACHE_NONE;
+  }
   fn cacheGroupForCountsCore(source:u32,sample:HistorySample,cell:u32,n:vec3u,core:bool)->u32{
     ${
       patches
@@ -436,9 +445,7 @@ export default (
       if cachePatchSlot(sample,cell,n)!=CACHE_NONE||cacheReplacement(sample,cell,group,n)!=CACHE_NONE{return group;}
       return CACHE_NONE;
     }
-    if core&&n.x<${s.gBuffer.samples}u{return 0u;}
-    if !core&&n.y<${r.neighborCapacity}u{return 1u;}
-    if n.z<${r.graceCapacity}u{return 2u;}
+    return cacheRetainedGroup(n,core);
     `
         : `
     ${usesSharedGI(s) && raySchedulerActive(s) ? `if source>=CACHE_SOURCE_COUNT&&sample.gi.lastUpdate==0u{let base=cacheBase(cell);for(var k=0u;k<n.x+n.y+n.z;k++){let previous=cacheCurrent(base+k);if previous.gi.lastUpdate==0u&&giSamePoint(sample,previous){return select(select(2u,1u,k<n.x+n.y),0u,k<n.x);}}}` : ''}
@@ -453,9 +460,9 @@ export default (
     else{if n.y<${r.neighborCapacity}u{return 1u;}}
     if source<CACHE_SOURCE_COUNT&&n.z<${r.graceCapacity}u{return 2u;}
     ${historyPolicy(s) !== SampleRetention.KeepFirst ? `if source>=CACHE_SOURCE_COUNT{let group=select(1u,0u,core);if ${r.primaryLayout.shared && !recordFields.physical ? 'n[group]>0u' : 'cacheReplacement(sample,cell,group,n)!=CACHE_NONE'}{return group;}}` : ''}
+    return CACHE_NONE;
     `
     }
-    return CACHE_NONE;
   }
   fn cacheGroupForCounts(source:u32,sample:HistorySample,cell:u32,n:vec3u)->u32{return cacheGroupForCountsCore(source,sample,cell,n,cacheCore(sample,cell));}
   fn cacheAdmissionGroup(source:u32,sample:HistorySample,cell:u32)->u32{return cacheGroupForCounts(source,sample,cell,cacheCounts(cell));}
@@ -468,6 +475,12 @@ export default (
   // Resolve the record once and leave its radiance/optical payload untouched.
   fn cacheOrderingSample(source:u32,current:bool,geometry:bool)->HistorySample{
     var key:HistorySample;
+    ${
+      stagger
+        ? `// A staggered offer carries a stable handle instead of a retired cell slot.
+    if (source&0x80000000u)!=0u{let record=source&0x7fffffffu;${orderingFields((word) => `pointPoolRecordWord(record,${word}u)`)}return key;}`
+        : ''
+    }
     if source>=CACHE_SOURCE_COUNT{let at=(source-CACHE_SOURCE_COUNT)*${r.recordWords}u;${orderingFields((word) => `rescueInput.fresh[at+${word}u]`)}return key;}
     ${
       r.primaryLayout.shared
@@ -489,7 +502,7 @@ export default (
   fn cachePatchSlot(sample:HistorySample,cell:u32,n:vec3u)->u32{
     let base=cacheBase(cell);
     for(var k=0u;k<n.x+n.y+n.z;k++){
-      if patchCompatible(cacheQuerySample(base+k),sample){return k;}
+      if patchNeighbor(cacheQuerySample(base+k),sample){return k;}
     }
     return CACHE_NONE;
   }
@@ -513,18 +526,20 @@ export default (
     let adding=existing==CACHE_NONE;
     if count==0u{return obs;}
     var scores:array<f32,${C}>;
+    var nearest=1e30;
     let singleton=log(max(1e-20,select(1.,obs.patchWeight,obs.patchWeight>0.)));
     var peak=select(-1e30,singleton,adding);var contributors=0u;
     for(var k=0u;k<count;k++){
       scores[k]=-1e30;
       if k==skip{continue;}
       let a=cacheQuerySample(base+k);
-      if !(tagged&&k==existing)&&!patchCompatible(a,obs){continue;}
+      if !(tagged&&k==existing)&&!patchNeighbor(a,obs){continue;}
       var score=singleton;
       if count>1u||adding{
         let previous=cacheCurrent(base+k);
         if previous.directionUpdates>0u{
-          let likelihood=patchLikelihood(previous,obs);
+          let likelihood=patchLikelihood(previous,patchChart(previous,obs));
+          nearest=min(nearest,likelihood.y);
           score=likelihood.x;
           if !(abs(score)<1e29){continue;}
         }
@@ -532,6 +547,37 @@ export default (
       scores[k]=score;peak=max(peak,score);contributors++;
     }
     if contributors==0u{return obs;}
+    ${
+      s.gBuffer.samples >= 2
+        ? `
+    // Retain both physical anchors. Combine the old sufficient statistics
+    // before using one component for an observation outside the mixture.
+    // The two core points have the same ownership class and unique writer.
+    var reseed=CACHE_NONE;
+    let owned=min(count,cacheCounts(cell).x);
+    if !adding&&!tagged&&contributors>=2u&&nearest>25.&&peak-singleton<60.&&
+       owned>=2u&&cacheCore(obs,cell){
+      // Rotate over all pairs without a quadratic sweep on every admission.
+      let ticket=frame.counter+cell;
+      let left=select(ticket%owned,0u,owned==2u);
+      let right=(left+1u+(ticket/owned)%(owned-1u))%owned;
+      if scores[left]>-1e29&&scores[right]>-1e29{
+      let a=cacheCurrent(base+left);let b=cacheCurrent(base+right);
+      if patchCanCoalesce(a,b,obs){
+        let combined=patchMerge(a,b);
+        let combinedScore=patchLikelihood(combined,obs).x;
+        if combined.patchEvidence>a.patchEvidence&&abs(combinedScore)<1e29&&combinedScore-singleton<60.{
+          pointPoolWrite(cachePointHandle(base+left,true)-1u,auxSparseEncode(combined));
+          scores[left]=combinedScore;
+          scores[right]=singleton;reseed=right;
+          peak=singleton;
+          for(var j=0u;j<count;j++){peak=max(peak,scores[j]);}
+        }
+      }
+      }
+    }`
+        : ''
+    }
     var birthMass=0.;if adding{birthMass=exp(singleton-peak);}
     var sum=birthMass;
     for(var k=0u;k<count;k++){
@@ -541,7 +587,19 @@ export default (
       let rho=scores[k]/sum;if !(rho>0.){continue;}
       let handle=cachePointHandle(base+k,true);
       let prev=cacheCurrent(base+k);
-      let merged=patchMerge(prev,patchFraction(obs,rho));
+      let update=patchFraction(patchChart(prev,obs),rho);
+      ${
+        s.gBuffer.samples >= 2
+          ? `var merged=update;
+      if k==reseed{
+        merged.position=prev.position;merged.birth=frame.counter+1u;merged.priority=prev.priority;
+        // The anchor remains inside its cell, but this is a new component.
+        // Invalidate previous residuals, path links and temporal rates.
+        merged.anchorStamp=0u;merged.trend=array<f32,16>();
+        ${recordFields.gi ? 'merged.gi=prev.gi;merged.gi.updates=1u;merged.gi.lastUpdate=frame.counter+1u;' : ''}
+      }else{merged=patchMerge(prev,update);}`
+          : 'let merged=patchMerge(prev,update);'
+      }
       pointPoolSetReconstructed(handle-1u,false);
       pointPoolWrite(handle-1u,auxSparseEncode(merged));
     }
@@ -595,6 +653,31 @@ export default (
     var replacement=CACHE_NONE;if n[group]>=limit||(source>=CACHE_SOURCE_COUNT&&cachePointPressure()){replacement=cacheReplacement(sample,cell,group,n);if replacement==CACHE_NONE{return CacheAdmission(CACHE_NONE,CACHE_NONE,CACHE_NONE);}}
     return CacheAdmission(group,replacement,CACHE_NONE);
   }
+  ${
+    transferHandles
+      ? `
+  // Shared Gaussian migration only transfers existing handles. Fresh offers
+  // run in rescueGatherFreshOffers and can additionally merge or replace.
+  fn cacheInsertHandle(cell:u32,point:u32,group:u32,counts:vec3u){
+    var n=counts;var k=n.x+n.y+n.z;let base=cacheBase(cell);
+    var at=k;if group==0u{at=n.x;}else if group==1u{at=n.x+n.y;}
+    while k>at{cacheReference(cell,k,cachePointHandle(base+k-1u,true));k--;}
+    cacheReference(cell,at,point);n[group]++;cacheSetCounts(cell,n);
+  }
+  fn cachePlaceHandle(point:u32,cell:u32,sample:HistorySample)->bool{
+    let n=cacheCounts(cell);
+    let group=cacheRetainedGroup(n,cacheCore(sample,cell));
+    if group==CACHE_NONE{return false;}
+    cacheInsertHandle(cell,point,group,n);
+    return true;
+  }
+  fn cacheTransferHandle(source:u32,cell:u32)->bool{
+    let point=cachePointHandle(source,false);
+    if point==0u{return false;}
+    return cachePlaceHandle(point,cell,cacheOrderingSample(source,false,true));
+  }`
+      : ''
+  }
   fn cacheAdmitPrepared(source:u32,cell:u32,sample:HistorySample,admission:CacheAdmission,providedPoint:u32)->bool{
     var n=cacheCounts(cell);let count=n.x+n.y+n.z;
     ${
@@ -646,11 +729,16 @@ export default (
     let group=admission.group;if group==CACHE_NONE{return false;}
     ${r.primaryLayout.shared ? `var point=0u;if source<CACHE_SOURCE_COUNT{point=cachePointHandle(source,false);}else{${patches ? 'point=reservedPoint;pointPoolWrite(point-1u,auxSparseEncode(seedPatch));' : 'point=providedPoint;if point==CACHE_NONE{point=pointPoolAllocate()+1u;}if point==0u{return false;}pointPoolWrite(point-1u,auxSparseEncode(sample));'}pointPoolSetReconstructed(point-1u,false);${compactSources && raySchedulerActive(s) ? 'cacheSetOwnerPacked(cacheMetadata(source,false),(point<<2u)|1u);' : ''}}` : ''}
     if admission.replacement!=CACHE_NONE{${r.primaryLayout.shared ? `let evicted=cachePointHandle(cacheBase(cell)+admission.replacement,true);if evicted!=0u&&evicted!=point{pointPoolUnmark(evicted-1u);}cacheReference(cell,admission.replacement,point);` : 'cacheStore(cell,admission.replacement,sample);'}return true;}
+    ${
+      transferHandles
+        ? 'cacheInsertHandle(cell,point,group,n);return true;'
+        : `
     var at=count;if group==0u{at=n.x;}else if group==1u{at=n.x+n.y;}
     let base=cacheBase(cell);var k=count;
     while k>at{${r.primaryLayout.shared ? 'cacheReference(cell,k,cachePointHandle(base+k-1u,true));' : 'cacheStore(cell,k,cacheCurrent(base+k-1u));'}${raySchedulerActive(s) ? '' : 'if cell<CACHE_PRIMARY_CELLS{atomicStore(&rescueInput.inverse[base+k],atomicLoad(&rescueInput.inverse[base+k-1u]));}'}k--;}
     ${r.primaryLayout.shared ? 'cacheReference(cell,at,point);' : 'cacheStore(cell,at,sample);'}${raySchedulerActive(s) ? '' : 'if cell<CACHE_PRIMARY_CELLS{atomicStore(&rescueInput.inverse[base+at],source);}'}
-    n[group]++;cacheSetCounts(cell,n);return true;
+    n[group]++;cacheSetCounts(cell,n);return true;`
+    }
   }
   fn cacheAdmit(source:u32,cell:u32,sample:HistorySample)->bool{return cacheAdmitPrepared(source,cell,sample,cachePrepareAdmission(source,cell,sample),CACHE_NONE);}
   @compute @workgroup_size(64) fn rescueRebuildCounts(@builtin(global_invocation_id) id:vec3u){
@@ -761,9 +849,14 @@ export default (
   }
   ${
     compactSources
-      ? `@compute @workgroup_size(1) fn rescuePrepareMigration(){
+      ? `fn migrationPeriod()->u32{return max(1u,(rescueConfig.pad.z>>8u)&255u);}
+  fn migrationPhase()->u32{return rescueConfig.pad.z>>16u;}
+  fn migrationPoint(id:vec3u)->u32{return rescueInvocation(id)*migrationPeriod()+migrationPhase();}
+  @compute @workgroup_size(1) fn rescuePrepareMigration(){
     ${compactCoverage ? 'if (frame.padding&1u)!=0u&&frame.motion!=0u{atomicStore(&rescueInput.stats[12],bitcast<u32>(coverageEmptyRadius()));}' : ''}
-    let count=min(pointPool.capacity,atomicLoad(&pointPool.highWater));let groups=(count+63u)/64u;
+    let count=min(pointPool.capacity,atomicLoad(&pointPool.highWater));
+    let selected=(count+migrationPeriod()-1u-migrationPhase())/migrationPeriod();
+    let groups=(selected+63u)/64u;
     rescueInput.transientControl[0]=min(groups,${groups}u);rescueInput.transientControl[1]=(groups+${groups - 1}u)/${groups}u;rescueInput.transientControl[2]=1u;rescueInput.transientControl[3]=count;
   }`
       : ''
@@ -771,9 +864,26 @@ export default (
   @compute @workgroup_size(64) fn rescueInitialize(@builtin(global_invocation_id) id:vec3u){
     let i=rescueInvocation(id);
     ${compactCoverage ? 'if i==0u{atomicStore(&rescueInput.stats[12],0u);}' : ''}
-    ${r.primaryLayout.shared ? `pointPoolClearReference(i);${linearClassification || compactCoverage ? '' : 'pointPoolInvalidateClassification(i);'}` : ''}
+    ${
+      stagger
+        ? `// Marks survive pool growth. Current cell references are rebuilt below.
+    // State 3 is pending and has no cell quota. State 4 binds virtual source 0
+    // directly to this point, even if its original cell was recycled long ago.
+    var owner=0u;
+    if i>0u&&i<=pointPool.capacity{
+      let p=i-1u;
+      if (rescueConfig.pad.z>>8u)!=0u&&pointPoolReferenced(p){
+        owner=select(3u,4u,p%migrationPeriod()==migrationPhase());
+      }
+      if owner!=3u{pointPoolUnmark(p);}
+      ${linearClassification || compactCoverage ? '' : 'pointPoolInvalidateClassification(p);'}
+    }`
+        : r.primaryLayout.shared
+          ? `pointPoolClearReference(i);${linearClassification || compactCoverage ? '' : 'pointPoolInvalidateClassification(i);'}`
+          : ''
+    }
     // Scheduled fresh payloads/owners are cleared immediately before each batch.
-    if i<${initializeRetainedOnly ? '1u+rescueInput.metadata.x+rescueInput.metadata.y' : 'rescueInput.metadata.z'}{cacheSetOwnerPacked(i,0u);${linearClassification ? '' : 'rescueSetValue(4u+i,CACHE_NONE);'}}
+    if i<${initializeRetainedOnly ? '1u+rescueInput.metadata.x+rescueInput.metadata.y' : 'rescueInput.metadata.z'}{cacheSetOwnerPacked(i,${stagger ? 'owner' : '0u'});${linearClassification ? '' : 'rescueSetValue(4u+i,CACHE_NONE);'}}
     ${initializeRetainedOnly ? '' : `if i<${r.freshSlots}u{rescueInput.fresh[i*${r.recordWords}u+8u]=0u;}`}
     if i<CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS{
       if frame.counter==0u||frame.motion!=0u||rescueConfig.pad.x!=0u||(rescueConfig.pad.z&1u)!=0u{let range=cacheComputeDepthInterval(i);rescueInput.intervals[i]=select(vec2f(1,0),range.xy,range.z>0.);}
@@ -825,11 +935,23 @@ export default (
     for(var k=0u;k<cachePreviousCount(cell);k++){
       let source=base+k;${r.primaryLayout.shared ? 'cacheBindPoint(source,false);if cacheBoundPoint==0u{continue;}' : ''}
       ${compactCoverage ? 'if (frame.padding&10u)!=0u&&!coveragePrepareRelight(cacheBoundPoint){continue;}' : ''}
-      ${compactSources ? 'cacheSetOwnerPacked(cacheBoundPoint,(source+1u)<<2u);' : ''}
+      ${stagger ? 'if (rescueConfig.pad.z>>8u)==0u{cacheSetOwnerPacked(cacheBoundPoint,(source+1u)<<2u);}' : compactSources ? 'cacheSetOwnerPacked(cacheBoundPoint,(source+1u)<<2u);' : ''}
       ${historyPolicy(s) !== SampleRetention.KeepFirst && compactSources ? 'if !unchanged{continue;}' : ''}
-      let sample=rescueSource(source);
+      ${
+        transferHandles && s.camera.circleOfConfusion === 0
+          ? `// Retained points have already merged any pending updates. Keep the
+      // finite-RGB test, but avoid loading the covariance and running fresh admission.
+      var sample=cacheOrderingSample(source,false,true);
+      let p=cacheBoundPoint-1u;
+      sample.contribution=bitcast<vec3f>(vec3u(pointPoolRecordWord(p,4u),pointPoolRecordWord(p,5u),pointPoolRecordWord(p,6u)));
       if !rescueValid(sample)||!cacheContains(sample,cell){continue;}
-      if cacheAdmit(source,cell,sample){rescueSetValue(4u+cacheMetadata(source,false),cell);cacheSetOwnerState(cacheMetadata(source,false),1u);}
+      if cachePlaceHandle(cacheBoundPoint,cell,sample){
+        rescueSetValue(4u+cacheBoundPoint,cell);cacheSetOwnerState(cacheBoundPoint,1u);
+      }`
+          : `let sample=rescueSource(source);
+      if !rescueValid(sample)||!cacheContains(sample,cell){continue;}
+      if cacheAdmit(source,cell,sample){rescueSetValue(4u+cacheMetadata(source,false),cell);cacheSetOwnerState(cacheMetadata(source,false),1u);}`
+      }
     }
   }
 
@@ -947,7 +1069,7 @@ export default (
   @compute @workgroup_size(64) fn rescueSelectOwners(@builtin(global_invocation_id) id:vec3u){
     ${
       compactSources
-        ? `let point=rescueInvocation(id);if point>=rescueInput.transientControl[3]{return;}
+        ? `let point=migrationPoint(id);if point>=rescueInput.transientControl[3]{return;}
     let packed=cacheOwnerPacked(point+1u);if packed==0u||(packed&3u)!=0u{return;}
     cacheBoundSource=(packed>>2u)-1u;cacheBoundPoint=point+1u;cacheBoundCurrent=false;rescueSelectOne(cacheBoundSource);`
         : `let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS{return;}
@@ -1007,6 +1129,7 @@ export default (
     }`
         : `
     var candidate=source+1u;
+    ${stagger ? 'if (rescueConfig.pad.z>>8u)!=0u&&source<CACHE_SOURCE_COUNT{candidate=0x80000000u|cacheBoundPoint;}' : ''}
     for(var k=0u;k<available;k++){
       var old=atomicLoad(&rescueInput.transient[rescueOfferIndex(base+k)]);
       loop{if old!=0u&&!cacheOfferBefore(candidate-1u,old-1u,cell){break;}
@@ -1024,7 +1147,7 @@ export default (
   @compute @workgroup_size(64) fn rescueScatterOffers(@builtin(global_invocation_id) id:vec3u){
     ${
       compactSources
-        ? `let point=rescueInvocation(id);if point>=rescueInput.transientControl[3]{return;}
+        ? `let point=migrationPoint(id);if point>=rescueInput.transientControl[3]{return;}
     let packed=cacheOwnerPacked(point+1u);if packed==0u||(packed&3u)!=0u{return;}
     cacheBoundSource=(packed>>2u)-1u;cacheBoundPoint=point+1u;cacheBoundCurrent=false;rescueScatterOne(cacheBoundSource);`
         : `let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS{return;}
@@ -1041,9 +1164,12 @@ export default (
     if n==0u{atomicStore(&rescueInput.offerCounts[cell],0u);return;}
     let base=cacheOfferBase(cell,false);if base==CACHE_NONE{return;}
     for(var k=0u;k<n;k++){
-      let source=(atomicLoad(&rescueInput.transient[rescueOfferIndex(base+k)])&0x3fffffffu)-1u;
+      let token=atomicLoad(&rescueInput.transient[rescueOfferIndex(base+k)]);
+      if token==0u{continue;}
+      var source=(token&0x3fffffffu)-1u;
+      ${stagger ? 'if (token&0x80000000u)!=0u{cacheBoundSource=0u;cacheBoundPoint=source+1u;cacheBoundCurrent=false;source=0u;}' : ''}
       atomicStore(&rescueInput.transient[rescueOfferIndex(base+k)],0u);
-      if cacheAdmit(source,cell,rescueSource(source)){cacheSetOwnerState(cacheMetadata(source,false),1u);}
+      if ${transferHandles ? 'cacheTransferHandle(source,cell)' : 'cacheAdmit(source,cell,rescueSource(source))'}{cacheSetOwnerState(cacheMetadata(source,false),1u);}
     }
     atomicStore(&rescueInput.offerCounts[cell],0u);
   }
@@ -1494,6 +1620,18 @@ export default (
       cacheSum=cacheBackground;
     }}
     ${r.diagnosticCapacity ? 'atomicAdd(&rescueInput.counters[18],u32(cacheWeight));if cacheExpected>u32(cacheWeight){atomicAdd(&rescueInput.counters[19],cacheExpected-u32(cacheWeight));}' : ''}
+    ${
+      r.filmSize
+        ? `// A surface estimate supplies one decaying prior. The pixel mean includes
+    // every subpixel outcome, even those that could not enter a surface cell.
+    let at=4u*cell;let count=rescueInput.film[at+3u];
+    if count>0.{
+      let mean=vec3f(rescueInput.film[at],rescueInput.film[at+1u],rescueInput.film[at+2u]);
+      if cacheWeight>0.{cacheSum=(cacheSum+mean*(cacheWeight*count))/(1.+count);}
+      else{cacheSum=mean;cacheWeight=1.;}
+    }`
+        : ''
+    }
     textureStore(imageTexture,cacheDisplayPixel,cacheDisplayLayer,vec4f(cacheSum,cacheWeight));
     // Counts are consumed; expose the actual displayed surface to reconstruction.
     // A storage bucket is no longer a camera pixel or a camera visibility layer.
@@ -1532,7 +1670,7 @@ export default (
       cacheComposeCell(pixel+output*viewport.x*viewport.y);
     }
   }
-  ${r.fusedPresentation ? pixelGatherShader(r.recordWords, cellSignatures, presentationStopProbability ?? '0.', residuals) : r.presentation ? cachePresentationShader(r.presentation.levels, groups, r.singleDisplay ? '1u' : import.meta.env.DEV ? `min(${L}u,cachePresentationOutputs)` : `${L}u`, presentationOnly, presentationStopProbability, 'sampling.sequence.x^(sampling.sequence.y*0x27780373u)', recordFields.directional ? 'directionalPresented(sample)' : 'sample.contribution', recordFields.physical ? 'cacheDirectionalAdd(sample);' : undefined, recordFields.physical, recordFields.physical ? { recordWords: r.recordWords, word: recordFields.direction + 7 } : undefined, recordFields.physical && r.primaryLayout.shared ? 'cachePresentationSample(source)' : undefined) : ''}
+  ${r.fusedPresentation ? pixelGatherShader(r.recordWords, cellSignatures, presentationStopProbability ?? '0.', residuals, s.camera.circleOfConfusion > 0) : r.presentation ? cachePresentationShader(r.presentation.levels, groups, r.singleDisplay ? '1u' : import.meta.env.DEV ? `min(${L}u,cachePresentationOutputs)` : `${L}u`, presentationOnly, presentationStopProbability, 'sampling.sequence.x^(sampling.sequence.y*0x27780373u)', recordFields.directional ? 'directionalPresented(sample)' : 'sample.contribution', recordFields.physical ? 'cacheDirectionalAdd(sample);' : undefined, recordFields.physical, recordFields.physical ? { recordWords: r.recordWords, word: recordFields.direction + 7 } : undefined, recordFields.physical && r.primaryLayout.shared ? 'cachePresentationSample(source)' : undefined) : ''}
   ${diagnostics(s, r)}
 `;
 };

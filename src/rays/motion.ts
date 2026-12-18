@@ -120,6 +120,8 @@ fn motionDirections(s:ptr<function,HistorySample>,m:mat3x3f){
    s.patchWeight2=select(newMass*newMass*n,s.patchWeight2*ratio*ratio,oldMass>1e-12);
    s.trend=next.trend;
    s.directionTransport=product+(next.gain-gain)*s.contribution;
+   let rescale=next.gain/max(s.patchGain,vec3f(1e-12));
+   s.transmitGain*=rescale;s.transmitLight*=rescale;
    s.patchGain=next.gain;
    s.directionDirect=next.light-s.directionTransport;
    if motionParams.x>0.&&motionParams.x<=.25{s.patchMean[6]+=motionParams.x;}

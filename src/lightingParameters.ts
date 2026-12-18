@@ -13,8 +13,8 @@ export function createLightingParameters(gpu: GPUContext, s: RendererSettings) {
       0,
       new Float32Array([
         s.sampling.visibilityCheckProbability,
-        s.sampling.visibilityCellSize,
-        s.sampling.visibilityWarmup,
+        0,
+        0,
         0,
         ...s.sunDirection,
         s.sunIntensity,

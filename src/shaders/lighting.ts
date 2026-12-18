@@ -1,29 +1,20 @@
 import { SampleDimension } from '../sampling/types';
-import analyticDiffuse from './analyticDiffuse';
+import analyticDiffuse, { triangleCosineIntegralWGSL } from './analyticDiffuse';
 import {
   MeshLightSampling,
   VisibilityMode,
-  ShadingModel,
   type RendererSettings,
 } from '../store';
 export function visibilityOptions(
   settings: RendererSettings,
   runtime = false
 ): [number | string, VisibilityMode] {
-  let mode =
-    settings.shadingModel !== ShadingModel.Diffuse &&
+  const mode =
     settings.sampling.visibilityMode >= VisibilityMode.RatioRR
       ? VisibilityMode.Off
       : settings.sampling.visibilityMode;
-  if (
-    mode === VisibilityMode.Off &&
-    settings.meshLightSampling === MeshLightSampling.AnalyticDiffuse &&
-    settings.shadingModel === ShadingModel.Diffuse
-  )
-    mode = VisibilityMode.RatioScale;
   return [
-    mode === VisibilityMode.Off ||
-    settings.sampling.visibilityMode === VisibilityMode.Off
+    mode === VisibilityMode.Off
       ? 1
       : runtime
         ? 'lightingParameters.visibility.x'
@@ -32,8 +23,7 @@ export function visibilityOptions(
   ];
 }
 export const effectiveMeshSampling = (s: RendererSettings) =>
-  s.meshLightSampling === MeshLightSampling.AnalyticDiffuse &&
-  s.shadingModel !== ShadingModel.Diffuse
+  s.meshLightSampling === MeshLightSampling.AnalyticDiffuse
     ? MeshLightSampling.Area
     : s.meshLightSampling;
 export default (
@@ -45,7 +35,8 @@ export default (
   method = MeshLightSampling.Area,
   visibilityCheckProbability: number | string = 1,
   visibilityMode = VisibilityMode.AssumeVisible,
-  edit = false
+  edit = false,
+  diffuseControl = false
 ) => /* wgsl */ `
   // Next-event estimation: mesh emitters use a world-area × luminance CDF,
   // then a uniform point on the selected triangle. Punctual lights are delta
@@ -88,6 +79,7 @@ export default (
     for(var i=0u;i<${lightCount}u;i++){color+=punctualLightRadiance(surface,point,view,i,visibility);}
     return color;
   }
+  ${diffuseControl ? triangleCosineIntegralWGSL : ''}
   fn emitterRadiance(surface:Surface,point:vec3f,view:vec3f,random:vec3f,visibility:bool)->vec3f {
     return emitterEstimate(surface,point,view,random,visibility${edit ? ',surface,false' : ''});
   }
@@ -107,6 +99,27 @@ export default (
       let lightMaterial=materials[face.materialIdx];
       let lightCosine=select(max(0.0,dot(lightNormal,-direction)),abs(dot(lightNormal,-direction)),lightMaterial.doubleSided!=0u);
       let surfaceCosine=max(0.0,dot(surface.normal,direction));
+      ${
+        diffuseControl
+          ? `// Per-emitter zero-mean control. Integrate the unoccluded cosine
+      // lobe even when this particular draw is below the receiver horizon.
+      // All sampled visibility, Fresnel and glossy terms remain in the estimator.
+      if probability>0.&&lightCosine>0.&&lightMaterial.alphaCutoff<0.&&surface.metallic<1.&&surface.transmission<1. {
+        let world=models[objectIdx].world;
+        let a=(world*vec4f(face.p0,1)).xyz;
+        let b=a+(world*vec4f(face.e1,0)).xyz;
+        let c=a+(world*vec4f(face.e2,0)).xyz;
+        let integral=diffuseTriangleCosineIntegral(point,surface.normal,a,b,c);
+        let sample=surfaceCosine*lightCosine*area/max(1e-20,distance*distance);
+        let diffuse=select(.96*(1.-surface.metallic)*(1.-surface.transmission),1.,surface.metallic<0.);
+        // Freeze a single texture value for the entire triangle. Using the
+        // random endpoint to scale this difference would bias textured lights.
+        let centroid=faceTexture(face,vec2f(1./3.));
+        let tint=srgb_to_linear(materialTexture(lightMaterial,3u,centroid).rgb);
+        color+=surface.base*lightMaterial.emission*tint*(diffuse*INV_PI*(integral-sample)/probability);
+      }`
+          : ''
+      }
       if surfaceCosine>0.0&&lightCosine>0.0&&probability>0.0&&visibleMaterial(face,uv,true) {
         // Reduce the live material/receiver payload across the shadow traversal
         // to its unoccluded RGB weight. Visibility still multiplies it afterward.
@@ -213,7 +226,7 @@ export default (
     // A cold predictor must not seed Keep-first records with U-F residuals
     // that would only cancel across future observations. At p=1, use ordinary
     // shadow-tested NEE as well: blocked connections then contribute exactly 0.
-    let fullyTraced=${visibilityMode === VisibilityMode.RatioScale ? 'false' : `f32(${visibilityCheckProbability})>=1.${visibilityMode === VisibilityMode.RatioRR ? '||!warm' : ''}`};
+    let fullyTraced=${visibilityMode === VisibilityMode.RatioScale ? 'false' : `f32(${visibilityCheckProbability})>=1.${visibilityMode === VisibilityMode.RatioRR || visibilityMode === VisibilityMode.AdaptiveRatioRR ? '||!warm' : ''}`};
     var analytic=vec3f(0);if !fullyTraced{analytic=analyticUnoccluded(surface,point);}
     let baseline=analytic*ratio;
     let selected=emitterIdentity(min(random.x,.9999999))-1u;
@@ -229,7 +242,17 @@ export default (
       // Textured/cutout lights retain their full stochastic estimate, outside U.
       if sceneAnyHit(ray,distance-.0001){return baseline;}return baseline+unoccluded;
     }
-    let p=select(1.,f32(${visibilityCheckProbability}),warm);
+    ${
+      visibilityMode === VisibilityMode.AdaptiveRatioRR
+        ? `
+    // For binary visibility with a frozen local mean r, expected squared
+    // miss is r*(1-r). Retain an exploration floor for changed occluders.
+    let uncertainty=ratio*(vec3f(1)-ratio);
+    let observations=f32(visibilityCache[prediction.slot].frozenCount);
+    let risk=clamp(sqrt(4.*max(uncertainty.x,max(uncertainty.y,uncertainty.z))+1./max(1.,observations)),0.,1.);
+    let p=select(1.,mix(f32(${visibilityCheckProbability}),1.,risk),warm);`
+        : `let p=select(1.,f32(${visibilityCheckProbability}),warm);`
+    }
     var checked=true;if p<1.{checked=${indexed ? `independent1D(${SampleDimension.Visibility}u)` : 'random_1()'}<p;}
     var visible=1.;if checked{
       visible=select(1.,0.,sceneAnyHit(ray,distance-.0001));

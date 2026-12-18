@@ -2,8 +2,8 @@ import { sequentialReference } from './sequential-reference';
 import { createStackRaster } from '../../src/geometryRaster';
 import { glMatrix, quat, vec3 } from 'gl-matrix';
 import { createRenderer } from '../../src/render';
-import { createAppState, ShadingModel } from '../../src/store';
-import { loadReferenceScene, referencePreset } from '../../src/scene/presets';
+import { createAppState } from '../../src/store';
+import { loadReferenceScene } from '../../src/scene/presets';
 import {
   loadCatalogScene,
   settingsForScene,
@@ -65,10 +65,7 @@ export async function compareFrames(
           undefined,
           true
         );
-  const settings =
-    sceneId === 'reference'
-      ? referencePreset.settings
-      : settingsForScene(scene, sceneId);
+  const settings = settingsForScene(scene, sceneId);
   const camera =
     sceneId === 'reference'
       ? { position: [8.408539, 0, -0.9], orientation: [0, 0, 0, 1] }
@@ -110,7 +107,6 @@ export async function compareFrames(
         state.setSettings({
           ...structuredClone(settings),
           resolutionScale: 1,
-          shadingModel: ShadingModel.Diffuse,
           gi: { enabled: false },
           randomSeed: 42,
           rayBudget: { enabled: true, scaling: 'fixed', fixed: 65536 },
@@ -219,37 +215,6 @@ export async function compareFrames(
                   previous
                 ),
               });
-              if (f === 3 || f === 5) {
-                const preview = document.createElement('canvas');
-                preview.width = width;
-                preview.height = height;
-                const drawing = preview.getContext('2d')!;
-                const rgba = drawing.createImageData(width, height);
-                // Linear history starts at the bottom of the viewport.
-                for (let y = 0; y < height; y++) {
-                  const src = (height - 1 - y) * width * 4;
-                  for (let j = 0; j < width * 4; j++) {
-                    const x = Math.max(0, image.pixels[src + j]);
-                    rgba.data[y * width * 4 + j] =
-                      j % 4 === 3 ? 255 : 255 * Math.pow(x / (1 + x), 1 / 2.2);
-                  }
-                }
-                drawing.putImageData(rgba, 0, 0);
-                const save = (
-                  window as unknown as {
-                    saveAdaptiveFrame: (
-                      name: string,
-                      data: string
-                    ) => Promise<void>;
-                  }
-                ).saveAdaptiveFrame;
-                await save(
-                  [width, layers, Number(local), results.length, mode, f].join(
-                    '-'
-                  ),
-                  preview.toDataURL('image/png').split(',')[1]
-                );
-              }
               previous = image.pixels;
             }
             const allocation =

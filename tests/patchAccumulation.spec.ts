@@ -116,6 +116,29 @@ it('covers an undersampled emitter and shares new observations without replacing
     const { pixels } = await renderer.captureLinear();
     for (let i = 0; i < pixels.length; i += 4)
       expect(pixels[i]).toBeCloseTo(1, 4);
+    state.setSettings({
+      motionBlur: {
+        enabled: true,
+        sampleTrue: true,
+        trueSamples: 2,
+        shutterAngle: 360,
+      },
+      camera: { circleOfConfusion: 0.02 },
+      rayBudget: { fixed: 480 },
+    });
+    for (let i = 0; i < 3; i++) await renderer.renderFrame(50 + i);
+    const timed = await records();
+    expect(timed.size).toBeGreaterThan(0);
+    const pool = new Float32Array(
+      await renderer.readBuffer('Stable cache point pool')
+    );
+    // Upper triangle, diagonal (6,6) in a 10-dimensional covariance.
+    let varied = 0;
+    for (const id of timed.keys()) {
+      const t = pool[4 + id * words + f.covariance + 45];
+      if (t > 0) varied++;
+    }
+    expect(varied).toBeGreaterThan(0);
     expect(errors).toEqual([]);
   } finally {
     await renderer.dispose();

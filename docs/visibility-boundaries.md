@@ -1,7 +1,7 @@
 # Visibility boundary diagnostics
 
 Enable **Debug → Diagnostic views → Visibility boundaries (diagnostic)**. This
-requires the adaptive perspective cache with secondary planes or views enabled.
+requires the adaptive perspective cache.
 It does not change light transport, sample retention, or radiance reconstruction.
 
 **Direct local cell models** is enabled by default under that checkbox. Disable

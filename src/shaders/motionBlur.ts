@@ -43,6 +43,10 @@ ${motionBlurCommon(options, normalized)}
 fn main(@builtin(global_invocation_id) id:vec3u) {
   if any(id.xy>=viewport){return;}
   let p=vec2i(id.xy);var color=vec3f(0);
+  if motionFrame.vectorScale==0.0{
+    textureStore(outputImage,p,id.z,vec4f(source(p,id.z),1));
+    return;
+  }
   for(var i=0u;i<${options.samples}u;i++) {color+=proxyAt(p,id.z,(f32(i)+0.5)/${options.samples}.0);}
   textureStore(outputImage,p,id.z,vec4f(color/${options.samples}.0,1));
 }
@@ -61,12 +65,13 @@ ${motionBlurCommon(options, normalized)}
 fn main(@builtin(global_invocation_id) id:vec3u) {
   if any(id.xy>=viewport){return;}
   let p=vec2i(id.xy);let layer=id.z;
-  let truth=textureLoad(trueImage,p,layer).rgb;
+  let observation=textureLoad(trueImage,p,layer);
+  let truth=observation.rgb;
   let beta=${Number(options.controlVariate).toExponential()};
   var sum=vec3f(0);
   let index=(layer*viewport.y+id.y)*viewport.x+id.x;
   if motionFrame.index>0u{sum=motionResidual[index].rgb;}
-  sum+=truth-beta*proxyAt(p,layer,motionFrame.time);
+  sum+=truth-beta*proxyAt(p,layer,observation.w);
   motionResidual[index]=vec4f(sum,1);
 }
 `;

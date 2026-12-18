@@ -17,7 +17,14 @@ export type RayPriorityCapacities = {
   samples: number;
   /** Normalize point jobs by allocated population, rather than reserved slots. */
   pointRefinement?: boolean;
+  receiverFeedback?: boolean;
+  mirrorQueue?: boolean;
 };
+
+// Advisory spatial feedback only. A slot stores a surface fingerprint and
+// the latest frame in which a specular path reached that neighborhood.
+export const receiverHintWords = (pixels: number) =>
+  2 ** Math.min(18, Math.max(10, Math.ceil(Math.log2(pixels / 8))));
 
 export function rayPriorityLayout(c: RayPriorityCapacities) {
   if (!Number.isInteger(c.samples) || c.samples < 1 || c.samples > 64)
@@ -34,30 +41,59 @@ export function rayPriorityLayout(c: RayPriorityCapacities) {
   const treeWords =
     descriptorWords + trees.reduce((n, tree) => n + tree.words, 0);
   const controlWord = 0,
-    outputWord = 4 + c.pixels,
-    weightsWord = outputWord + c.pixels * 10;
+    claimWord = 5,
+    outputWord = claimWord + c.pixels,
+    colorWord = outputWord + c.pixels,
+    geometryWord = colorWord + c.pixels * 3,
+    receiverWord = geometryWord + c.pixels * 5,
+    receiverWords = c.receiverFeedback ? receiverHintWords(c.pixels) : 0,
+    mirrorWord = receiverWord + receiverWords,
+    weightsWord = mirrorWord + (c.mirrorQueue ? 4 : 0);
   return {
     trees,
     offsets,
     treeWords,
     descriptorWords,
     controlWord,
+    claimWord,
     weightsWord,
     outputWord,
+    colorWord,
+    geometryWord,
+    receiverWord,
+    receiverWords,
+    mirrorWord,
     words: weightsWord + treeWords,
   };
+}
+
+export function rayPresentedSampleWGSL(
+  layout: ReturnType<typeof rayPriorityLayout>
+) {
+  return /*wgsl*/ `
+      fn rayPresentedSample(pixel:u32)->HistorySample{
+        var s:HistorySample;
+        if rayPresentedWords[${layout.outputWord}u+pixel]==0u{return s;}
+        let at=${layout.geometryWord}u+pixel*5u;
+        s.position=bitcast<vec3f>(vec3u(rayPresentedWords[at],rayPresentedWords[at+1u],rayPresentedWords[at+2u]));
+        s.faceIdx=rayPresentedWords[at+3u];let identity=rayPresentedWords[at+4u];s.objectIdx=select(identity&0x7fffffffu,MISS_OBJECT,identity==MISS_OBJECT);s.frontFace=identity>>31u;s.birth=1u;s.weight=1.;return s;
+      }`;
 }
 
 export function rayTargetWGSL(c: RayPriorityCapacities) {
   const bits = Math.ceil(Math.log2(c.pixels));
   return /* wgsl */ `
-// Only the cold-start cursor is shared atomic state. The completed flag is
-// published once by the priority build, before the job dispatch reads it.
-struct RayPriorityControl{initialCursor:atomic<u32>,initialDone:u32,reserved:array<u32,1>,pressureRemaining:atomic<u32>}
+// The priority build publishes the sweep state. Pressure passes reserve
+// refinement work and report any unfulfilled releases before job selection.
+struct RayPriorityControl{initialCursor:atomic<u32>,initialDone:u32,reserved:array<u32,1>,pressureRemaining:atomic<u32>,plannedRefinements:u32}
 struct RayPriorities {
   control:RayPriorityControl,
   claims:array<atomic<u32>,${c.pixels}>,
-  output:array<atomic<u32>,${c.pixels * 10}>,
+  freshCounts:array<atomic<u32>,${c.pixels}>,
+  freshColors:array<atomic<u32>,${c.pixels * 3}>,
+  freshGeometry:array<u32,${c.pixels * 5}>,
+  ${c.receiverFeedback ? `receivers:array<atomic<u32>,${receiverHintWords(c.pixels)}>,` : ''}
+  ${c.mirrorQueue ? 'mirror:array<atomic<u32>,4>,' : ''}
   weights:array<f32>,
 }
 struct RayTarget{kind:u32,index:u32,owner:u32}
@@ -65,7 +101,13 @@ var<private> rayTargetOrderedCDF:bool;
 var<private> rayTargetCDFConfig:vec3u;
 ${priorityWGSL}
 fn rayTreeWord(tree:u32,word:u32)->u32{return bitcast<u32>(rayPriorities.weights[tree*34u+word]);}
-fn rayTreeTotal(tree:u32)->f32{return rayPriorities.weights[rayTreeWord(tree,2u+(rayTreeWord(tree,1u)-1u)*2u)];}
+// A descriptor has room for sixteen (offset,count) pairs. A missing root
+// must never turn into a 0xffffffff-level walk in the job shader.
+fn rayTreeTotal(tree:u32)->f32{
+  let levels=rayTreeWord(tree,1u);
+  if levels==0u||levels>16u{return 0.;}
+  return rayPriorities.weights[rayTreeWord(tree,2u+(levels-1u)*2u)];
+}
 fn rayTreePick(tree:u32,unit:f32)->u32{
   let total=rayTreeTotal(tree);if !(total>0.){return 0xffffffffu;}
   var residual=min(clamp(unit,0.,.99999994)*total,bitcast<f32>(bitcast<u32>(total)-1u));
@@ -82,6 +124,30 @@ fn rayRefinementTotal()->f32{return rayTreeTotal(1u);}fn rayRefinementPick(unit:
 fn rayDiscoveryTotal()->f32{return rayTreeTotal(2u);}fn rayDiscoveryPick(unit:f32)->u32{return rayTreePick(2u,unit);}
 fn rayTargetHash(value:u32)->u32{
   var x=value;x=(x^(x>>16u))*0x7feb352du;x=(x^(x>>15u))*0x846ca68bu;return x^(x>>16u);
+}
+${
+  c.receiverFeedback
+    ? `
+// World-aligned neighborhoods grow with viewing distance. Include instance
+// and triangle so a near occluder cannot inherit a hidden receiver's demand.
+// Collisions can only affect scheduling. No radiance or handles live here.
+fn rayReceiverKey(p:vec3f,eye:vec3f,face:u32,object:u32)->u32{
+  let scale=bitcast<u32>(max(1e-5,distance(p,eye)))&0x7f800000u;
+  let q=bitcast<vec3u>(vec3i(floor(p*(16./bitcast<f32>(scale)))));
+  return rayTargetHash((face*0x9e3779b9u)^(object*0x85ebca6bu)^scale^
+    (q.x*73856093u)^(q.y*19349663u)^(q.z*83492791u));
+}
+fn rayRequestReceiver(key:u32,stamp:u32){
+  atomicStore(&rayPriorities.receivers[key&${receiverHintWords(c.pixels) - 1}u],(stamp<<12u)|((key>>20u)|1u));
+}
+fn rayReceiverDemand(key:u32,stamp:u32)->f32{
+  let value=atomicLoad(&rayPriorities.receivers[key&${receiverHintWords(c.pixels) - 1}u]);
+  if (value&4095u)!=((key>>20u)|1u){return 0.;}
+  let age=(stamp&0xfffffu)-(value>>12u);
+  return max(0.,1.-f32(age)/32.);
+}
+`
+    : ''
 }
 fn rayTargetUnit(value:u32)->f32{return f32(rayTargetHash(value)>>8u)/16777216.;}
 fn rayConfigureTargetCDF(slot:u32,count:u32,frameSeed:u32){
@@ -155,6 +221,17 @@ fn rayChooseTarget(random:u32,owner:u32)->RayTarget{
   }
   return RayTarget(0xffffffffu,0xffffffffu,owner);
 }
+fn rayChooseBatchTarget(random:u32,owner:u32,count:u32)->RayTarget{
+  // Redirect the planned share and most failed releases. Keep some camera
+  // trials for holes and merges, even when every existing point is protected.
+  let shortfall=atomicLoad(&rayPriorities.control.pressureRemaining);
+  let redirected=min(.875*f32(count),f32(rayPriorities.control.plannedRefinements)+.875*f32(shortfall));
+  if redirected>0.&&owner!=0u&&rayTargetUnit(random^0x51836abdu)*f32(count)<redirected{
+    let point=rayRefinementPick(rayTargetCDFUnit(random,0u));
+    if point!=0xffffffffu{return RayTarget(1u,point,owner);}
+  }
+  return rayChooseTarget(random,owner);
+}
 `;
 }
 
@@ -226,7 +303,15 @@ export function createRayPriorities(
                 let count=rayTreeWord(${tree}u,${3 + level * 2}u);
                 let offset=rayTreeWord(${tree}u,${2 + level * 2}u);
                 let index=id.x+id.y*${gpu.device.limits.maxComputeWorkgroupsPerDimension * 64}u;if index>=count{return;}
-                ${tree === 0 && level === 0 ? `if index==0u{rayPriorities.control.initialDone=u32(atomicLoad(&rayPriorities.control.initialCursor)>=${capacities.pixels}u);}` : ''}
+                ${
+                  tree === 0 && level === 0
+                    ? `if index==0u{
+                  rayPriorities.control.initialDone=u32(atomicLoad(&rayPriorities.control.initialCursor)>=${capacities.pixels}u);
+                  atomicStore(&rayPriorities.control.pressureRemaining,0u);
+                  rayPriorities.control.plannedRefinements=0u;
+                }`
+                    : ''
+                }
                 ${tree === 1 && level === 0 && capacities.pointRefinement ? 'if index==0u{rayPriorities.control.reserved[0]=min(pointPool.capacity,pointPoolHighWater());}' : ''}
                 ${level === 0 ? `let weight=${name}(index);rayPriorities.weights[offset+index]=select(0.,min(weight,1e20),weight>=0.&&weight<=3.402823466e38);` : `let previousCount=rayTreeWord(${tree}u,${1 + level * 2}u);let previousOffset=rayTreeWord(${tree}u,${level * 2}u);var sum=0.;for(var c=0u;c<4u;c++){let i=index*4u+c;if i<previousCount{sum+=rayPriorities.weights[previousOffset+i];}}rayPriorities.weights[offset+index]=sum;`}
               }`,
@@ -264,6 +349,16 @@ export function createRayPriorities(
         );
         pass.end();
       }
+    },
+    // A zero count hides stale RGB and geometry. The first contribution
+    // overwrites the complete geometry before any consumer can read it.
+    clearFresh(encoder: GPUCommandEncoder, tracing: boolean) {
+      const end = tracing ? layout.geometryWord : layout.colorWord;
+      encoder.clearBuffer(
+        buffer,
+        layout.outputWord * 4,
+        (end - layout.outputWord) * 4
+      );
     },
     reset(encoder: GPUCommandEncoder) {
       encoder.clearBuffer(buffer, 0, layout.weightsWord * 4);

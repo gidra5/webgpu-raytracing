@@ -4,6 +4,28 @@ import { directionalSamplesShader } from '../src/shaders/directionalSamples';
 import { completeJobIntegratorWGSL } from '../src/rays/integrator';
 import { SkyboxType, VisibilityMode } from '../src/store';
 
+it('keeps the resampled camera integrator identical when graph jobs are disabled', () => {
+  const shader = (
+    keepInterface: boolean,
+    bounces: number,
+    resampled: boolean
+  ) =>
+    completeJobIntegratorWGSL({
+      bounces,
+      keepInterface,
+      resampled,
+      progressive: false,
+      lightCount: 0,
+      emitterCount: 1,
+      environment: false,
+      skybox: SkyboxType.None,
+      visibilityMode: VisibilityMode.Off,
+    });
+  expect(shader(false, 8, true)).toBe(shader(true, 8, true));
+  expect(shader(false, 8, false)).not.toBe(shader(true, 8, false));
+  expect(shader(false, 2, false)).toBe(shader(true, 2, false));
+});
+
 function fn(source: string, name: string) {
   const start = source.indexOf(`fn ${name}(`);
   let end = source.indexOf('{', start) + 1,
@@ -18,12 +40,11 @@ function fn(source: string, name: string) {
 }
 
 it('reuses Lambertian direct lighting across views and preserves cached emission without double-counting it in the parent path', async () => {
-  const directional = directionalSamplesShader(true);
+  const directional = directionalSamplesShader();
   const commit = fn(
     completeJobIntegratorWGSL({
       bounces: 2,
       progressive: false,
-      physicalDirectional: true,
       lightCount: 0,
       emitterCount: 1,
       environment: false,
@@ -91,10 +112,13 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
         s.directionOutgoing=vec3f(0,0,1);output[3]=vec4f(directionalPresented(s),f32(directionalEligible(s)));
         // The parent already estimated this emitter with NEE. The child's
         // cached observation still needs its own self-emission.
-        rayJob.data.stage.w=2u;rayJob.data.vertices[0].local=vec4f(1,1,1,0);rayJob.data.vertices[0].edge=vec4f(.25,.25,.25,1);
+        rayJob.data.stage.w=2u;rayJob.data.vertices[0].local=vec4f(1,1,1,0);rayJob.data.vertices[0].edge=vec4f(1,1,1,1);
+        rayJob.data.vertices[0].transport=vec4f(.25,.25,.25,0);
         rayJob.data.vertices[1].emission=vec4f(1,1,1,0);rayJob.data.vertices[1].edge=vec4f(0,0,0,-1);rayJob.serial=4u;waveCommit(4u);
         // A delta predecessor includes emission directly; do not add it twice.
         rayJob.data.vertices[0].local=vec4f(0);rayJob.data.vertices[0].edge=vec4f(1,1,1,-1);
+        // The local BSDF gain and the streamed segment gain are separate.
+        rayJob.data.vertices[0].transport=vec4f(1,1,1,0);
         rayJob.data.vertices[1].local=vec4f(1,1,1,0);rayJob.data.vertices[1].emission=vec4f(1,1,1,0);rayJob.data.terminal=vec4f(0);rayJob.serial=5u;waveCommit(5u);
         s.directionPDF=1.;materials[0].metallic=0.;materials[0].transmission=1.;output[6]=vec4f(f32(directionalEligible(s)));
         materials[0].metallic=1.;materials[0].transmission=0.;materials[0].roughness=0.;output[7]=vec4f(f32(directionalEligible(s)));
@@ -127,7 +151,7 @@ it('reuses Lambertian direct lighting across views and preserves cached emission
 });
 
 it('evaluates changed-view optical observations once and rejects unusable samples before shading', async () => {
-  const directional = directionalSamplesShader(true, true);
+  const directional = directionalSamplesShader(true);
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
   const errors: string[] = [];
   gpu.device.addEventListener('uncapturederror', (event) =>

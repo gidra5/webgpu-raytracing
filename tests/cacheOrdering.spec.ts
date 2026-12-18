@@ -14,7 +14,6 @@ import {
   cacheRecordWords,
   defaultSettings,
   SampleRetention,
-  ShadingModel,
 } from '../src/store';
 
 function declaration(source: string, name: string) {
@@ -45,9 +44,8 @@ it.each([
         for (const shared of [false, true]) {
           const settings = structuredClone(defaultSettings);
           settings.gBuffer.policy = policy;
-          settings.shadingModel = physical
-            ? ShadingModel.MetallicRoughness
-            : ShadingModel.Diffuse;
+          // Gaussian records are selected by the adaptive scheduler for either material model.
+          settings.rayBudget.enabled = physical;
           const words = cacheRecordWords(settings),
             fields = sparseRecordFields(words),
             capacity = 3;
@@ -173,6 +171,10 @@ it.each([
             }
             fn cacheBase(cell:u32)->u32{return cell*3u;}
             fn cacheCurrent(source:u32)->HistorySample{return full(source,true);}
+            const viewport=vec2u(2,1);
+            fn directionalSameView(sample:HistorySample)->bool{return sample.objectIdx!=0xffffffffu;}
+            fn directionalEligible(sample:HistorySample)->bool{return sample.objectIdx!=0xffffffffu;}
+            fn cacheQuerySample(source:u32)->HistorySample{return full(source,true);}
             fn cacheCore(sample:HistorySample,cell:u32)->bool{
               return sample.objectIdx!=0xffffffffu&&sample.position.x>=f32(cell)&&sample.position.x<f32(cell)+1.;
             }
@@ -183,15 +185,21 @@ it.each([
               let ab=sampleBefore(x,y);let ba=sampleBefore(y,x);if ab!=ba{return ab;}return a<b;
             }
             fn referenceReplacement(sample:HistorySample,cell:u32,group:u32,n:vec3u)->u32{
+              ${
+                physical && shared
+                  ? `if group==0u&&sample.objectIdx!=0xffffffffu{for(var k=0u;k<n.x;k++){if full(cell*3u+k,true).objectIdx==0xffffffffu{return k;}}}return CACHE_NONE;`
+                  : `
               let first=select(n.x,0u,group==0u);let count=n[group];if count==0u{return CACHE_NONE;}var worst=first;
               for(var k=first+1u;k<first+count;k++){if sampleBefore(full(cell*3u+worst,true),full(cell*3u+k,true)){worst=k;}}
-              return select(CACHE_NONE,worst,sampleBefore(sample,full(cell*3u+worst,true)));
+              return select(CACHE_NONE,worst,sampleBefore(sample,full(cell*3u+worst,true)));`
+              }
             }
             @compute @workgroup_size(1) fn main(){
               var offers=0u;var replacements=0u;var checks=0u;
               let groups=array<vec3u,5>(vec3u(3,0,0),vec3u(0,3,0),vec3u(0,0,3),vec3u(1),vec3u(2,1,0));
               for(var cell=0u;cell<2u;cell++){for(var a=0u;a<10u;a++){
                 for(var b=0u;b<10u;b++){offers+=u32(cacheOfferBefore(a,b,cell)!=referenceOffer(a,b,cell));checks++;}
+                ${physical && shared ? 'if a<6u{for(var b=0u;b<6u;b++){offers+=u32(cacheOfferBefore(0x80000006u+a,0x80000006u+b,cell)!=referenceOffer(a,b,cell));checks++;}}' : ''}
                 for(var mode=0u;mode<5u;mode++){for(var group=0u;group<3u;group++){
                   replacements+=u32(cacheReplacement(full(a,false),cell,group,groups[mode])!=referenceReplacement(full(a,false),cell,group,groups[mode]));checks++;
                 }}
@@ -212,7 +220,7 @@ it.each([
             expect(
               Array.from(new Uint32Array(read.getMappedRange()).slice(0, 3)),
               `physical=${physical}, shared=${shared}`
-            ).toEqual([0, 0, 500]);
+            ).toEqual([0, 0, physical && shared ? 572 : 500]);
           } finally {
             if (read.mapState === 'mapped') read.unmap();
             stored.destroy();

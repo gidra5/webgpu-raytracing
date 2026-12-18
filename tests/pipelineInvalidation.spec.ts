@@ -32,7 +32,7 @@ it('updates numeric lighting without compilation and isolates structural shading
     },
     gi: { enabled: false, bouncesDepth: 1 },
     reprojection: { secondaryPlanes: true, secondaryDepthResolution: 16 },
-    sampling: { visibilityMode: VisibilityMode.RatioRR },
+    sampling: { visibilityMode: VisibilityMode.Off },
   });
   const native = vi.spyOn(GPUDevice.prototype, 'createComputePipelineAsync');
   const raster = vi.spyOn(GPUDevice.prototype, 'createRenderPipeline');
@@ -71,8 +71,6 @@ it('updates numeric lighting without compilation and isolates structural shading
     state.setSettings({
       sampling: {
         visibilityCheckProbability: 0.5,
-        visibilityCellSize: 0.7,
-        visibilityWarmup: 3,
       },
     });
     await frame();
@@ -96,7 +94,7 @@ it('updates numeric lighting without compilation and isolates structural shading
     expect(changed.filter((name) => name.startsWith('rescue'))).toEqual([]);
     native.mockClear();
     raster.mockClear();
-    state.setSettings({ sampling: { visibilityMode: VisibilityMode.RatioRR } });
+    state.setSettings({ sampling: { visibilityMode: VisibilityMode.Off } });
     await frame();
     expect(native).not.toHaveBeenCalled();
     expect(raster).not.toHaveBeenCalled();

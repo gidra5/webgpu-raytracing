@@ -31,14 +31,12 @@ export function holeFillingSteps(options = defaultReconstructionOptions) {
 }
 export function reconstructionOutputIndex(
   filter: Filter,
-  options = defaultReconstructionOptions,
-  diffuse = false
+  options = defaultReconstructionOptions
 ) {
   return (
     (reconstructionSteps(filter, options).length +
       holeFillingSteps(options).length +
-      (options.emaEnabled ? 1 : 0) +
-      (diffuse ? 1 : 0)) %
+      (options.emaEnabled ? 1 : 0)) %
     2
   );
 }

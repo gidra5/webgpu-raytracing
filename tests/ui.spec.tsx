@@ -10,6 +10,7 @@ import { validateSampleHistoryAllocation } from '../src/shaders/sampleHistory';
 import MemoryReport from '../src/MemoryReport';
 import {
   appState,
+  defaultSettings as interactiveSettings,
   ProjectionType,
   ReconstructionFilter,
   EMAMotionMode,
@@ -329,7 +330,7 @@ it('shows allocation shares separately from real device limits without inventing
     host.remove();
   }
 });
-it('groups settings accessibly, validates edits, resets scene defaults, and retains disclosure state', async () => {
+it('groups settings accessibly, validates edits, resets shared defaults, and retains disclosure state', async () => {
   appState.setSettings(structuredClone(defaultSettings));
   const host = document.createElement('div');
   document.body.append(host);
@@ -387,10 +388,11 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.store.meshLightSampling).toBe(
       defaultSettings.meshLightSampling
     );
+    expect(host.querySelector('[aria-label="Shading model"]')).toBeNull();
+    expect(host.textContent).not.toContain('Analytic diffuse + ratio shadows');
     for (const [label, panel] of [
       ['Mesh light sampling', 'Render'],
       ['Sampling pattern', 'Render'],
-      ['Shading model', 'Scene'],
       ['Surface normals', 'Scene'],
     ])
       expect(
@@ -419,16 +421,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     );
     edit('Visibility check probability', '0.5');
     expect(appState.store.sampling.visibilityCheckProbability).toBe(0.5);
-    input('Ratio visibility RR (experimental)').click();
-    expect(appState.store.sampling.visibilityMode).toBe(VisibilityMode.RatioRR);
-    expect(input('Visibility RR (experimental)').checked).toBe(false);
-    edit('Ratio cell size (world units)', '0.2');
-    input('Direct visibility ratio (approximate)').click();
-    expect(appState.store.sampling.visibilityMode).toBe(
-      VisibilityMode.RatioScale
-    );
-    expect(input('Ratio visibility RR (experimental)').checked).toBe(false);
-    input('Direct visibility ratio (approximate)').click();
+    input('Visibility RR (experimental)').click();
     expect(appState.store.sampling.visibilityMode).toBe(VisibilityMode.Off);
     expect(
       host.querySelector('input[aria-label="Visibility check probability"]')
@@ -447,6 +440,12 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       },
     });
     expect(input('Panini distance')).toBeTruthy();
+    expect(input('Check cached sample visibility').matches(':disabled')).toBe(
+      true
+    );
+    appState.setSettings({
+      camera: { projectionType: ProjectionType.Perspective },
+    });
     edit('Aperture radius', '0.1');
     expect(input('Focus distance')).toBeTruthy();
     tab('Render').click();
@@ -689,12 +688,11 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     edit('Gather radius (pixels)', '0.25');
     expect(appState.store.reprojection.searchRadius).toBe(0.25);
     expect(input('Surface matching tolerance')).toBeTruthy();
-    const visibilityRevision = appState.runtime.historyRevision;
-    input('Check cached sample visibility').click();
-    expect(appState.store.reprojection.visibilityCheck).toBe(true);
-    expect(input('Surface matching tolerance')).toBeTruthy();
-    expect(appState.runtime.historyRevision).toBe(visibilityRevision);
-    input('Check cached sample visibility').click();
+    appState.setSettings({ rayBudget: { enabled: true } });
+    expect(
+      host.querySelector('[aria-label="Check cached sample visibility"]')
+    ).toBeNull();
+    expect(host.textContent).toContain('camera-layer ownership');
     expect(host.textContent).not.toContain('Split-float projection');
     const rescueEnabled = input('Secondary rescue planes').checked;
     if (!rescueEnabled) input('Secondary rescue planes').click();
@@ -708,6 +706,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(host.querySelector('#panel-Debug')?.textContent).not.toContain(
       'Depth bins'
     );
+    appState.setSettings({ rayBudget: { enabled: false } });
     for (const name of [
       'Camera-ray depth peels',
       'Base retained samples per cell (N)',
@@ -722,6 +721,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     edit('Linear depth range b (world units)', '6.5');
     expect(appState.store.multiview.reprojectionCapacityScale).toBe(3);
     expect(appState.store.multiview.linearRange).toBe(6.5);
+    appState.setSettings({ rayBudget: { enabled: true } });
     input('Secondary views').click();
     expect(host.textContent).not.toContain('Secondary view layout');
     expect(host.textContent).not.toContain('Depth axis D');
@@ -739,6 +739,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
       )
     ).toBe(false);
     input('Secondary views').click();
+    appState.setSettings({ rayBudget: { enabled: false } });
     const probabilityRevision = appState.runtime.historyRevision;
     expect(input('Pixel rendering probability').closest('details')).toBe(
       disclosure('Performance budget')
@@ -753,7 +754,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
     expect(appState.store.pixelRenderProbability).toBe(0.01);
     disclosure('Reprojection').open = true;
     expect(disclosure('Reprojection').querySelector('fieldset')!.disabled).toBe(
-      false
+      true
     );
     edit('Base retained samples per cell (N)', '12');
     expect(appState.store.gBuffer.samples).toBe(12);
@@ -885,7 +886,7 @@ it('groups settings accessibly, validates edits, resets scene defaults, and reta
   }
 });
 it('exposes directional GI scheduling controls without legacy transport', () => {
-  appState.setSettings(structuredClone(defaultSettings));
+  appState.setSettings(structuredClone(interactiveSettings));
   const host = document.createElement('div');
   document.body.append(host);
   const dispose = render(
@@ -913,20 +914,9 @@ it('exposes directional GI scheduling controls without legacy transport', () => 
       (e) => e.querySelector('summary')?.textContent === 'GI accumulation'
     )!;
     expect(giSection.open).toBe(false);
-    expect(label('Shared indirect lighting')!.closest('details')).toBe(
-      giSection
-    );
-    const independentGI = label('Shared indirect lighting')!.querySelector(
-      'input'
-    )!;
-    appState.setSettings({
-      rayBudget: { enabled: true },
-      reprojection: { enabled: true, secondaryPlanes: true },
-      gi: { enabled: false },
-    });
+    expect(label('Shared indirect lighting')).toBeUndefined();
+    expect(label('Pause GI updates')!.closest('details')).toBe(giSection);
     expect(label('Directional samples')).toBeUndefined();
-    expect(independentGI.disabled).toBe(false);
-    independentGI.click();
     expect(appState.store.gi.enabled).toBe(true);
     expect(label('Indirect coverage')).toBeUndefined();
     expect(label('Layer connection probability')).toBeUndefined();

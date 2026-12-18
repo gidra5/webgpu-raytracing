@@ -1,14 +1,17 @@
 import catalog from '../../assets/catalog.json';
 import type { SceneAsset } from './gltf';
-import {
-  loadReferenceScene,
-  referenceCameras,
-  referencePreset,
-} from './presets';
+import { loadReferenceScene, referenceCameras } from './presets';
+import { opticalStressScene, stressIds } from './opticalStress';
 import { instanceBounds } from './acceleration';
 import { mat4, quat, vec3 } from 'gl-matrix';
-import { defaultSettings, type AppState } from '../store';
+import {
+  defaultSettings,
+  FovOrientation,
+  SkyboxType,
+  type AppState,
+} from '../store';
 export const sceneCatalog = catalog;
+export const builtInScenes = ['reference', ...stressIds];
 export const assetBase =
   import.meta.env.VITE_SCENE_ASSET_BASE ??
   `${import.meta.env.BASE_URL}assets/scenes/`;
@@ -19,7 +22,7 @@ export async function availableScenes(profile: 'full' | 'preview' = 'full') {
       const ids: string[] = await response.json();
       const ready = await Promise.all(
         ids.map(async (id) => {
-          if (id === 'reference') return id;
+          if (builtInScenes.includes(id)) return id;
           try {
             const r = await fetch(
               assetBase +
@@ -35,10 +38,13 @@ export async function availableScenes(profile: 'full' | 'preview' = 'full') {
           }
         })
       );
-      return new Set(ready.filter((id): id is string => !!id));
+      return new Set([
+        ...builtInScenes,
+        ...ready.filter((id): id is string => !!id),
+      ]);
     }
   } catch {}
-  return new Set(['reference']);
+  return new Set(builtInScenes);
 }
 export async function loadCatalogScene(
   id: string,
@@ -53,6 +59,8 @@ export async function loadCatalogScene(
     signal?.throwIfAborted();
     return scene;
   }
+  const stress = stressIds.find((key) => key === id);
+  if (stress) return opticalStressScene(stress);
   const entry = catalog.find((s) => s.id === id);
   if (!entry) throw new Error('Unknown scene: ' + id);
   try {
@@ -170,90 +178,56 @@ export function sceneCamera(scene: SceneAsset, direction = [0.5, 0.25, 2.2]) {
     yfov: Math.PI / 3,
   };
 }
-export function resourcePreferences(settings: AppState['store']) {
+
+// Only scene-authored fields belong here. A scene load must leave all renderer
+// controls intact, including camera effects such as jitter and aperture.
+function sceneSettings(scene: SceneAsset, id: string) {
+  const camera = builtInScenes.includes(id) ? undefined : sceneCamera(scene);
+  const entry = sceneCatalog.find((s) => s.id === id);
+  const defaults = defaultSettings;
   return {
-    gi: { ...settings.gi },
-    sampling: { ...settings.sampling },
-    rayBudget: { ...settings.rayBudget },
-    meshLightSampling: settings.meshLightSampling,
-    multiview: JSON.parse(JSON.stringify(settings.multiview)),
-    resolutionScale: settings.resolutionScale,
+    camera: {
+      fov: camera ? (camera.yfov ?? Math.PI / 3) : defaults.camera.fov,
+      fovOrientation: camera
+        ? FovOrientation.Vertical
+        : defaults.camera.fovOrientation,
+      speed: camera?.movementSpeed ?? defaults.camera.speed,
+      focusDistance: camera?.focusDistance ?? defaults.camera.focusDistance,
+    },
+    skybox: scene.environmentURL ? SkyboxType.Exr : SkyboxType.Plain,
+    environmentIntensity:
+      scene.environmentIntensity ?? defaults.environmentIntensity,
+    exposure: entry?.exposure ?? defaults.exposure,
+    sunDirection: [...(entry?.sunDirection ?? defaults.sunDirection)],
+    sunIntensity: defaults.sunIntensity,
   };
 }
-export function resetScene(
+
+export function settingsForScene(scene: SceneAsset, id: string) {
+  const defaults = structuredClone(defaultSettings);
+  const local = sceneSettings(scene, id);
+  return {
+    ...defaults,
+    ...local,
+    camera: { ...defaults.camera, ...local.camera },
+  };
+}
+
+export function applyScene(state: AppState, scene: SceneAsset, id: string) {
+  state.setSettings(sceneSettings(scene, id));
+  resetSceneCamera(state, scene, id);
+}
+
+export function resetSceneCamera(
   state: AppState,
   scene: SceneAsset,
-  id: string,
-  preserveResources = false
+  id: string
 ) {
-  state.setSettings(
-    settingsForScene(
-      scene,
-      id,
-      preserveResources ? resourcePreferences(state.store) : undefined
-    )
-  );
   const camera = id === 'reference' ? referenceCameras[0] : sceneCamera(scene);
-  state.setCamera(
-    camera.position,
-    'orientation' in camera ? camera.orientation : undefined
-  );
+  state.setCamera(camera.position, camera.orientation);
 }
-export function settingsForScene(
-  scene: SceneAsset,
-  id: string,
-  resources?: ReturnType<typeof resourcePreferences>
-) {
-  const gi = {
-    ...defaultSettings.gi,
-    ...resources?.gi,
-    // Coherence is a scene preference; the other GI controls stay global.
-    coherentSampling:
-      id !== 'reference' &&
-      scene.models.reduce(
-        (count, model) => count + (model.source ?? model).faces.length,
-        0
-      ) > 100000,
-  };
-  if (id === 'reference')
-    return {
-      ...structuredClone(referencePreset.settings),
-      ...resources,
-      rayBudget: {
-        ...defaultSettings.rayBudget,
-        ...resources?.rayBudget,
-        enabled: true,
-      },
-      gBuffer: {
-        ...referencePreset.settings.gBuffer,
-        policy: referencePreset.settings.gBuffer.policy,
-      },
-      gi: { ...gi, enabled: false, bouncesDepth: Math.max(8, gi.bouncesDepth) },
-    };
-  const camera = sceneCamera(scene);
-  const preset = sceneCatalog.find((s) => s.id === id) as
-    | {
-        exposure?: number;
-        sunDirection?: number[];
-      }
-    | undefined;
-  return {
-    ...structuredClone(defaultSettings),
-    camera: {
-      ...defaultSettings.camera,
-      fov: camera.yfov ?? Math.PI / 3,
-      speed: camera.movementSpeed ?? defaultSettings.camera.speed,
-      focusDistance:
-        camera.focusDistance ?? defaultSettings.camera.focusDistance,
-      jitterStrength: 1,
-      fovOrientation: 1,
-    },
-    gBuffer: { ...defaultSettings.gBuffer, layers: 1 },
-    skybox: scene.environmentURL ? 2 : 1,
-    environmentIntensity: scene.environmentIntensity ?? 1,
-    exposure: preset?.exposure ?? 1,
-    sunDirection: preset?.sunDirection ?? defaultSettings.sunDirection,
-    ...resources,
-    gi,
-  };
+
+export function resetScene(state: AppState, scene: SceneAsset, id: string) {
+  state.setSettings(settingsForScene(scene, id));
+  resetSceneCamera(state, scene, id);
 }

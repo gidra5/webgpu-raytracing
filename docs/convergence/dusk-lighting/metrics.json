@@ -1,0 +1,56 @@
+{
+  "samplerComparisons": [],
+  "referenceMethod": "ris",
+  "scene": "emerald-dusk",
+  "profile": "full",
+  "width": 320,
+  "height": 180,
+  "exposure": 256,
+  "environmentIntensity": 1,
+  "shadingModel": 1,
+  "depth": 8,
+  "seeds": [
+    42,
+    31337
+  ],
+  "referenceSPP": 2048,
+  "referenceDisagreement": {
+    "linearRelativeRMSE": 0.006868043395450125,
+    "worstPixel": {
+      "x": 267,
+      "y": 78,
+      "shareOfSquaredError": 0.06409966507959969,
+      "linearRGB": [
+        0.8675638437271118,
+        0.6158386468887329,
+        0.24268242716789246
+      ],
+      "targetRGB": [
+        0.7693352103233337,
+        0.5814009308815002,
+        0.23857760429382324
+      ]
+    },
+    "displayRMSE": 0.08750048734492498,
+    "displayP99": 0.29384800547060125,
+    "relativeMeanLuminanceDifference": -0.000584529923590242,
+    "brightOutliers": 4,
+    "visibleExcess": 871,
+    "displayLuminanceDelta": -0.000046685553070439027,
+    "peakExposedLuminance": 950.6026288818359
+  },
+  "checkpoints": {},
+  "cameraPose": [
+    [
+      -38.47235107421875,
+      1.795238971710205,
+      75.7105712890625
+    ],
+    [
+      0.0022792384736458485,
+      -0.06104833820701873,
+      0.0001393990927381136,
+      0.998132198680132
+    ]
+  ]
+}

@@ -3,7 +3,7 @@ import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
-import { ShadingModel, SkyboxType, SampleRetention } from '../src/store';
+import { SkyboxType, SampleRetention } from '../src/store';
 
 it.each([false, true])(
   'fills primary cells before replacing coarse rescue samples (derivatives: %s)',
@@ -13,7 +13,6 @@ it.each([false, true])(
     document.body.append(canvas);
     const state = createTestState();
     state.setSettings({
-      shadingModel: ShadingModel.MetallicRoughness,
       randomSeed: 42,
       skybox: SkyboxType.None,
       sunIntensity: 0,

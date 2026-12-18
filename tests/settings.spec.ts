@@ -55,7 +55,6 @@ import {
   classifySettings,
   ReconstructionFilter,
   EMAMotionMode,
-  ShadingModel,
   MeshLightSampling,
   VisibilityMode,
   BlitView,
@@ -72,11 +71,10 @@ import {
   SampleRetention,
 } from '../src/store';
 describe('settings changes', () => {
-  it('keeps diffuse pinhole visibility history only on isolated FOV edits', () => {
+  it('invalidates view-dependent history on FOV edits', () => {
     const state = createAppState();
     try {
       state.setSettings({
-        shadingModel: ShadingModel.Diffuse,
         gi: { enabled: false },
         reprojection: { enabled: true, secondaryPlanes: true },
         rayBudget: { enabled: true },
@@ -90,7 +88,7 @@ describe('settings changes', () => {
       state.setSettings({
         camera: { fovOrientation: FovOrientation.Vertical },
       });
-      expect(state.runtime.counter).toBe(8);
+      expect(state.runtime.counter).toBe(0);
       state.setSettings({ camera: { fov: 1.2, near: 0.04 } });
       expect(state.runtime.counter).toBe(0);
     } finally {
@@ -121,7 +119,6 @@ describe('settings changes', () => {
     const state = createAppState();
     try {
       state.setSettings({
-        shadingModel: ShadingModel.MetallicRoughness,
         gi: { enabled: false },
         gBuffer: { policy: SampleRetention.ReplaceOldest },
         reprojection: { pathReprojection: true },
@@ -129,13 +126,13 @@ describe('settings changes', () => {
       });
       expect(state.store.reconstructionOptions.storeJacobian).toBe(false);
       expect(state.store.reconstructionOptions.storeHessian).toBe(false);
-      expect(cacheRecordWords(state.store)).toBe(115);
+      expect(cacheRecordWords(state.store)).toBe(122);
       expect(usesRadianceDerivativeFit(state.store)).toBe(false);
       const revision = state.runtime.historyRevision;
       state.setRuntime('counter', 12);
       state.setSettings({ reconstructionOptions: { storeJacobian: false } });
       state.setSettings({ reconstructionOptions: { storeJacobian: true } });
-      expect(cacheRecordWords(state.store)).toBe(115);
+      expect(cacheRecordWords(state.store)).toBe(122);
       expect(state.runtime.counter).toBe(12);
       expect(state.runtime.historyRevision).toBe(revision);
       expect(defaultSettings.reconstructionOptions.storeJacobian).toBe(false);
@@ -151,9 +148,6 @@ describe('settings changes', () => {
       for (const jacobian of [false, true])
         for (const hessian of [false, true]) {
           const settings = normalizeSettings(defaultSettings, {
-            shadingModel: directional
-              ? ShadingModel.MetallicRoughness
-              : ShadingModel.Diffuse,
             gi: { enabled: !directional },
             gBuffer: { policy: SampleRetention.ReplaceOldest },
             reprojection: { pathReprojection: true },
@@ -164,7 +158,7 @@ describe('settings changes', () => {
               storeHessian: hessian,
             },
           });
-          expect(cacheRecordWords(settings)).toBe(directional ? 115 : 119);
+          expect(cacheRecordWords(settings)).toBe(directional ? 122 : 126);
           expect(usesRadianceJacobian(settings)).toBe(false);
           expect(usesRadianceHessian(settings)).toBe(false);
           expect(usesRadianceDerivativeFit(settings)).toBe(false);
@@ -260,39 +254,68 @@ describe('settings changes', () => {
       expect(supportsSixViewRescue(state.store)).toBe(true);
       expect(viewportSampleCapacity(state.store)).toBe(9);
       expect(usesRadianceGradients(state.store)).toBe(false);
-      expect(cacheRecordWords(state.store)).toBe(119);
+      expect(cacheRecordWords(state.store)).toBe(126);
       state.setSettings({
         reprojection: { secondaryPlanes: false, secondaryViews: false },
         multiview: { reprojectionCapacityScale: 5 },
       });
-      expect(viewportSampleCapacity(state.store)).toBe(10);
-      expect(cacheRecordWords(state.store)).toBe(9);
+      expect(raySchedulerActive(state.store)).toBe(true);
+      expect(viewportSampleCapacity(state.store)).toBe(9);
+      expect(cacheRecordWords(state.store)).toBe(126);
       state.setSettings({
         reprojection: { secondaryPlanes: true, secondaryViews: true },
         camera: { circleOfConfusion: 0.1 },
       });
+      // Adaptive patches carry finite-aperture observations.
+      expect(supportsSixViewRescue(state.store)).toBe(true);
+      expect(viewportSampleCapacity(state.store)).toBe(9);
+      state.setSettings({ rayBudget: { enabled: false } });
       expect(supportsSixViewRescue(state.store)).toBe(false);
-      expect(viewportSampleCapacity(state.store)).toBe(10);
+      expect(viewportSampleCapacity(state.store)).toBe(2);
+      state.setSettings({ rayBudget: { enabled: true } });
       state.setSettings({
         camera: { circleOfConfusion: 0 },
         gi: { enabled: false },
       });
-      expect(cacheRecordWords(state.store)).toBe(115);
+      expect(cacheRecordWords(state.store)).toBe(122);
     } finally {
       state.disposeState();
     }
   });
-  it('resolves analytic diffuse sampling independently of RR and keeps PBR/transport traced', () => {
+  it('ignores the obsolete shading selector in legacy captures', () => {
+    for (const model of [0, 1]) {
+      const patch = {
+        shadingModel: model,
+        gi: { bouncesDepth: 3 },
+        sampling: {
+          visibilityWarmup: 3,
+          visibilityMode: VisibilityMode.RatioScale,
+        },
+        reconstructionOptions: {
+          diffuseLighting: true,
+          indirectRadius: 3,
+          emaEnabled: true,
+        },
+      };
+      const next = normalizeSettings(defaultSettings, patch);
+      expect(next).not.toHaveProperty('shadingModel');
+      expect(next.sampling).toEqual(defaultSettings.sampling);
+      expect(next.reconstructionOptions).toEqual({
+        ...defaultSettings.reconstructionOptions,
+        emaEnabled: true,
+      });
+      expect(next.gi.bouncesDepth).toBe(3);
+      expect(cacheRecordWords(next)).toBe(126);
+    }
+  });
+  it('falls back to traced mesh lighting for legacy analytic and ratio options', () => {
     const state = createAppState();
     try {
       state.setSettings({
         meshLightSampling: MeshLightSampling.AnalyticDiffuse,
         sampling: { visibilityMode: VisibilityMode.Off },
       });
-      expect(visibilityOptions(state.store)).toEqual([
-        1,
-        VisibilityMode.RatioScale,
-      ]);
+      expect(visibilityOptions(state.store)).toEqual([1, VisibilityMode.Off]);
       state.setSettings({
         sampling: {
           visibilityMode: VisibilityMode.AssumeVisible,
@@ -304,7 +327,6 @@ describe('settings changes', () => {
         VisibilityMode.AssumeVisible,
       ]);
       state.setSettings({
-        shadingModel: ShadingModel.MetallicRoughness,
         gi: { enabled: false },
         sampling: { visibilityMode: VisibilityMode.RatioRR },
       });
@@ -323,14 +345,10 @@ describe('settings changes', () => {
         sampling: {
           visibilityMode: VisibilityMode.RatioRR,
           visibilityCheckProbability: 0,
-          visibilityCellSize: 0,
-          visibilityWarmup: 2.5,
         },
       });
       expect(state.runtime.counter).toBe(0);
       expect(state.store.sampling.visibilityCheckProbability).toBe(0.01);
-      expect(state.store.sampling.visibilityCellSize).toBe(0.001);
-      expect(state.store.sampling.visibilityWarmup).toBe(3);
       expect(() =>
         state.setSettings({
           sampling: { visibilityMode: 99 as VisibilityMode },
@@ -339,7 +357,7 @@ describe('settings changes', () => {
       expect(() =>
         state.setSettings({ sampling: { visibilityCheckProbability: NaN } })
       ).toThrow('finite');
-      expect(state.store.sampling.visibilityMode).toBe(VisibilityMode.RatioRR);
+      expect(state.store.sampling.visibilityMode).toBe(VisibilityMode.Off);
     } finally {
       state.disposeState();
     }

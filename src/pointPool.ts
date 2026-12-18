@@ -193,15 +193,18 @@ export function createPointPool(
     splitOptical?: boolean;
   } = {}
 ) {
+  // Preserve the resource owner when a camera edit keeps the same layout.
+  // Solid runs memo cleanup before its body, so returning the old pool from
+  // that body would return an already disposed resource.
+  const recordWords = createMemo(options);
   const configured = createMemo(() => ({
-    words: options(),
+    words: recordWords(),
     generation: paging.generation?.() ?? 0,
     maxBytes: paging.maxBytes?.() ?? Infinity,
     reservePageBinding: paging.reservePageBinding?.() ?? true,
     splitOptical: testSplitOptical ?? paging.splitOptical ?? false,
   }));
-  let previousGeneration = -1;
-  return createMemo((previous: ReturnType<typeof make> | undefined) => {
+  return createMemo(() => {
     const { words, maxBytes, reservePageBinding, splitOptical } = configured();
     const split = !!(
       splitOptical &&
@@ -210,16 +213,6 @@ export function createPointPool(
       words !== undefined &&
       sparseRecordFields(words).optical
     );
-    if (
-      previous?.words === words &&
-      previousGeneration === configured().generation &&
-      previous?.maxBytes === maxBytes &&
-      previous?.reservePageBinding === reservePageBinding &&
-      previous?.splitOptical === split
-    )
-      return previous;
-    previousGeneration = configured().generation;
-    previous?.dispose();
     return words === undefined
       ? undefined
       : make(words, maxBytes, reservePageBinding, split);

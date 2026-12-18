@@ -18,54 +18,59 @@ import {
   normalizeSettings,
   usesSharedGI,
   ProjectionType,
-  ShadingModel,
 } from '../src/store';
 
 it('keeps the GI preference while switching in and out of adaptive camera modes', () => {
-  for (const shadingModel of [
-    ShadingModel.Diffuse,
-    ShadingModel.MetallicRoughness,
+  const active = normalizeSettings(defaultSettings, {
+    gi: { enabled: true },
+    camera: {
+      projectionType: ProjectionType.Perspective,
+      circleOfConfusion: 0,
+    },
+    motionBlur: { enabled: false },
+    rayBudget: { enabled: true },
+    reprojection: {
+      enabled: true,
+      secondaryPlanes: true,
+      secondaryViews: false,
+    },
+  });
+  expect(usesSharedGI(active)).toBe(true);
+  expect(
+    usesSharedGI(
+      normalizeSettings(active, {
+        reprojection: { secondaryViews: true, secondaryPlanes: false },
+      })
+    )
+  ).toBe(true);
+  expect(
+    usesSharedGI(
+      normalizeSettings(active, {
+        camera: { circleOfConfusion: 0.1 },
+        motionBlur: { enabled: true },
+      })
+    )
+  ).toBe(true);
+  expect(
+    usesSharedGI(
+      normalizeSettings(active, {
+        reprojection: { secondaryPlanes: false, secondaryViews: false },
+      })
+    )
+  ).toBe(true);
+  for (const patch of [
+    ...[
+      ProjectionType.Fisheye,
+      ProjectionType.Panini,
+      ProjectionType.Orthographic,
+    ].map((projectionType) => ({ camera: { projectionType } })),
+    { rayBudget: { enabled: false } },
+    { reprojection: { enabled: false } },
   ]) {
-    const active = normalizeSettings(defaultSettings, {
-      shadingModel,
-      gi: { enabled: true },
-      camera: {
-        projectionType: ProjectionType.Perspective,
-        circleOfConfusion: 0,
-      },
-      motionBlur: { enabled: false },
-      rayBudget: { enabled: true },
-      reprojection: {
-        enabled: true,
-        secondaryPlanes: true,
-        secondaryViews: false,
-      },
-    });
-    expect(usesSharedGI(active)).toBe(true);
-    expect(
-      usesSharedGI(
-        normalizeSettings(active, {
-          reprojection: { secondaryViews: true, secondaryPlanes: false },
-        })
-      )
-    ).toBe(true);
-    for (const patch of [
-      ...[
-        ProjectionType.Fisheye,
-        ProjectionType.Panini,
-        ProjectionType.Orthographic,
-      ].map((projectionType) => ({ camera: { projectionType } })),
-      { camera: { circleOfConfusion: 0.1 } },
-      { motionBlur: { enabled: true } },
-      { rayBudget: { enabled: false } },
-      { reprojection: { enabled: false } },
-      { reprojection: { secondaryPlanes: false, secondaryViews: false } },
-    ]) {
-      const fallback = normalizeSettings(active, patch);
-      expect(fallback.gi.enabled).toBe(true);
-      expect(usesSharedGI(fallback)).toBe(false);
-      expect(usesSharedGI(normalizeSettings(fallback, active))).toBe(true);
-    }
+    const fallback = normalizeSettings(active, patch);
+    expect(fallback.gi.enabled).toBe(true);
+    expect(usesSharedGI(fallback)).toBe(false);
+    expect(usesSharedGI(normalizeSettings(fallback, active))).toBe(true);
   }
 });
 
@@ -84,7 +89,7 @@ it('uses one Gaussian layout for directional GI across legacy derivative options
       });
       expect(s.gi.enabled).toBe(true);
       expect(usesSharedGI(s)).toBe(true);
-      expect(cacheRecordWords(s)).toBe(119);
+      expect(cacheRecordWords(s)).toBe(126);
       const f = sparseRecordFields(cacheRecordWords(s));
       expect(f.directional).toBe(true);
       expect(f.dimensions).toBe(10);

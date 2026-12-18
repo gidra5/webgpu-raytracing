@@ -10,6 +10,7 @@ export const testSettings = {
   ...structuredClone(defaultSettings),
   meshLightSampling: MeshLightSampling.Area,
   resolutionScale: 1,
+  residuals: { ...defaultSettings.residuals, imagePercent: 0 },
   reprojection: {
     ...defaultSettings.reprojection,
     secondaryPlanes: false,

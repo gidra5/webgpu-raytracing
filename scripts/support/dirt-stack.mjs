@@ -8,7 +8,7 @@ import {
   settingsForScene,
   sceneCamera,
 } from '../../src/scene/catalog';
-import { createAppState, ShadingModel } from '../../src/store';
+import { createAppState } from '../../src/store';
 import { createStackRaster } from '../../src/geometryRaster';
 import { createGeometryMaps } from '../../src/geometryMaps';
 import { createAdditionalViewMaps } from '../../src/additionalViewMaps';
@@ -119,7 +119,6 @@ export async function run(sceneId, textured, exportMesh) {
         state.setRuntime('view', [width, height]);
         state.setSettings({
           ...settingsForScene(source, sceneId),
-          shadingModel: ShadingModel.Diffuse,
           gi: { enabled: false },
           rayBudget: { enabled: true },
           debugVisibility: false,

@@ -1,5 +1,7 @@
 # Transporting samples and their lighting
 
+> See the [current renderer architecture](architecture.md) for active settings and frame order. This page includes earlier experiments and configuration names.
+
 > Historical experiment. This implementation has been retired. For the current renderer see [Shared GI accumulation](gi-accumulation.md).
 
 Enable **Render → Sample transport (experimental)** after choosing diffuse shading and a pinhole perspective/orthographic camera. Start at half resolution and a small retained capacity. The ordinary path tracer remains the default.

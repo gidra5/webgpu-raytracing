@@ -1,20 +1,6 @@
-import { createMemo, onCleanup } from 'solid-js';
-import type { GPUContext, PipelineBuilder } from './gpu';
-import {
-  VisibilityMode,
-  MeshLightSampling,
-  ShadingModel,
-  type RendererSettings,
-} from './store';
-
+// Experimental ratio-shadow estimator. No production buffers or bindings.
 export const VISIBILITY_CELLS = 32768;
 export const VISIBILITY_BYTES = VISIBILITY_CELLS * 64;
-export const ratioVisibilityActive = (s: RendererSettings) =>
-  s.shadingModel === ShadingModel.Diffuse &&
-  (s.sampling.visibilityMode >= VisibilityMode.RatioRR ||
-    (s.meshLightSampling === MeshLightSampling.AnalyticDiffuse &&
-      s.sampling.visibilityMode === VisibilityMode.Off));
-
 export const visibilityTypes = /* wgsl */ `
   // Live positive energy sums, followed by an immutable frame snapshot.
   struct VisibilityEntry {
@@ -69,75 +55,3 @@ export function visibilityRatioWGSL(
 }
 
 /** World-space predictor only. It never replaces retained radiance or geometry. */
-export function createVisibilityCache(
-  gpu: GPUContext,
-  settings: RendererSettings,
-  runtime = false
-) {
-  const resources = createMemo(() => {
-    if (!ratioVisibilityActive(settings)) return;
-    const buffer = gpu.createStorageBuffer(
-      VISIBILITY_BYTES,
-      'Visibility ratio learning',
-      GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-    );
-    gpu.tagResource(buffer, 'history');
-    onCleanup(() => buffer.destroy());
-    let pipeline: Awaited<ReturnType<GPUContext['computePipelineAsync']>>;
-    const ready = gpu
-      .computePipelineAsync({
-        shader: (x) => `${visibilityTypes}
-      ${x.bindVarBuffer('storage', 'visibilityCache:array<VisibilityEntry>', buffer)}
-      @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u){
-        let i=id.x;if i>=${VISIBILITY_CELLS}u{return;}
-        visibilityCache[i].frozenTag=atomicLoad(&visibilityCache[i].tag);
-        for(var c=0u;c<3u;c++){
-          visibilityCache[i].frozenBlocked[c]=bitcast<f32>(atomicLoad(&visibilityCache[i].blocked[c]));
-          visibilityCache[i].frozenTotal[c]=bitcast<f32>(atomicLoad(&visibilityCache[i].total[c]));
-        }
-        visibilityCache[i].frozenCount=atomicLoad(&visibilityCache[i].count);
-      }`,
-      })
-      .then((value) => {
-        pipeline = value;
-      });
-    // Preparation reports failures when this mode is actually used.
-    void ready.catch(() => {});
-    return {
-      buffer,
-      ready,
-      get pipeline() {
-        return pipeline;
-      },
-      revision: -1,
-      frame: -1,
-    };
-  });
-  return {
-    bindings(x: PipelineBuilder) {
-      const r = resources();
-      if (!r) return '';
-      return `${visibilityTypes}${x.bindVarBuffer('storage', 'visibilityCache:array<VisibilityEntry>', r.buffer)}${visibilityRatioWGSL(runtime ? 'lightingParameters.visibility.y' : settings.sampling.visibilityCellSize, runtime ? 'u32(lightingParameters.visibility.z)' : settings.sampling.visibilityWarmup)}`;
-    },
-    async prepare() {
-      await resources()?.ready;
-    },
-    begin(encoder: GPUCommandEncoder, revision: number, frame: number) {
-      const r = resources();
-      if (!r) return;
-      if (r.revision === revision && r.frame === frame) return;
-      if (r.revision !== revision) {
-        encoder.clearBuffer(r.buffer);
-        r.revision = revision;
-      }
-      r.frame = frame;
-      const pass = encoder.beginComputePass({
-        label: 'Visibility ratio snapshot',
-      });
-      pass.setPipeline(r.pipeline.pipeline);
-      r.pipeline.bindGroups.forEach((group, i) => pass.setBindGroup(i, group));
-      pass.dispatchWorkgroups(VISIBILITY_CELLS / 64);
-      pass.end();
-    },
-  };
-}

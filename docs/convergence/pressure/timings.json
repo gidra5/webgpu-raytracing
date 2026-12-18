@@ -1,0 +1,84 @@
+{
+  "workload-42-128": {
+    "width": 320,
+    "height": 180,
+    "scene": "emerald-dusk",
+    "phases": {
+      "still": {
+        "frames": 125,
+        "gpu": 20.6029,
+        "mean": 30.8488,
+        "worst": 179.175,
+        "over33ms": 36,
+        "p95": 53.4286,
+        "total": 3856.1,
+        "stages": {
+          "updates": 0.006144,
+          "geometry": 0,
+          "migration": 0.523264,
+          "jobs": 0.013312,
+          "patches": 0.86528,
+          "propagation": 0.013312,
+          "presentation": 0.52224,
+          "reconstruction": 0,
+          "image": 5.79482,
+          "quality": 10.4847,
+          "effects": 0.033984
+        },
+        "mib": 7066.06,
+        "resets": 1,
+        "samples": 4096,
+        "jobs": 1106.4,
+        "connections": 8.704,
+        "period": 1,
+        "measuredFrames": 125,
+        "meanProbeCost": 12.1955,
+        "mse": 0.00690428,
+        "control": 0.0261559,
+        "energy": 0.0182492,
+        "probeSE": 0.0017962
+      }
+    }
+  },
+  "nograph-42-128": {
+    "width": 320,
+    "height": 180,
+    "scene": "emerald-dusk",
+    "phases": {
+      "still": {
+        "frames": 125,
+        "gpu": 18.4719,
+        "mean": 42.2769,
+        "worst": 1623.95,
+        "over33ms": 40,
+        "p95": 51.9895,
+        "total": 5284.61,
+        "stages": {
+          "updates": 0.006144,
+          "geometry": 0,
+          "migration": 0.436224,
+          "jobs": 0.013312,
+          "patches": 0.004096,
+          "propagation": 0,
+          "presentation": 0.33792,
+          "reconstruction": 0,
+          "image": 6.77069,
+          "quality": 10.4786,
+          "effects": 0.027936
+        },
+        "mib": 7064.72,
+        "resets": 1,
+        "samples": 4096,
+        "jobs": 1277.95,
+        "connections": 0,
+        "period": 1,
+        "measuredFrames": 125,
+        "meanProbeCost": 11.8317,
+        "mse": 0.00994694,
+        "control": 0.0146538,
+        "energy": 0.0182492,
+        "probeSE": 0.00292461
+      }
+    }
+  }
+}

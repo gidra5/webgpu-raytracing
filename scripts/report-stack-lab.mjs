@@ -1,10 +1,4 @@
-import {
-  copyFile,
-  readdir,
-  readFile,
-  writeFile,
-  mkdir,
-} from 'node:fs/promises';
+import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createGzip } from 'node:zlib';
 import { createWriteStream } from 'node:fs';
@@ -183,7 +177,7 @@ for (const run of (await readdir(root)).sort()) {
             classification: stage(
               /rescue(ClassifyCoverage|CompactCoverage|TraceCoverage)/
             ),
-            trace: stage(/jobRun/),
+            trace: stage(/jobSelect|jobRun/),
             cull: stage(/chunk /i),
             raster: stage(/Geometry fragment/),
             resolve: stage(/Geometry stack|Geometry resolve/),
@@ -443,73 +437,6 @@ await save('paired', audits);
 await save('frames', images);
 gzip.end();
 await output;
-for (const [name, src, tag] of [
-  ['diffuse', 'verify-diffuse', 'lab-r3-thin-wide-short-split-block2'],
-  ['preset', 'replay1', 'lab-wide-short'],
-  [
-    'return',
-    'verify-cohort-ReplaceOldest-32',
-    'lab-r3-thin-wide-short-split-sparse-scale50',
-  ],
-]) {
-  const prefix =
-      name === 'return'
-        ? '512-8-0-preset-ReplaceOldest-'
-        : '512-8-0-' + name + '-preset-',
-    f = name === 'return' ? 39 : name === 'diffuse' ? 15 : 11;
-  for (const id of ['stack', 'repeat', tag]) {
-    for (const suffix of id === 'stack' ? [''] : ['', '-error']) {
-      const path = join(root, src, prefix + id + '-' + f + suffix + '.png');
-      if ((await readdir(root)).includes(src))
-        await copyFile(
-          path,
-          join(
-            out,
-            name + '-' + (id === tag ? 'variant' : id) + suffix + '.png'
-          )
-        );
-    }
-  }
-}
-const visualRows = [];
-for (const scene of ['emerald-day', 'bistro-exterior']) {
-  for (const half of [false, true]) {
-    const src =
-      (scene === 'emerald-day' ? 'verify-exposure-' : 'verify-catalog-') +
-      (half ? 'half-' : '') +
-      scene;
-    if (!images.some((r) => r.run === src && r.variant === 'repeat')) continue;
-    const folder = join(root, src);
-    const tag =
-      'lab-r3-thin-wide-short-split-sparse' + (half ? '-scale50' : '');
-    const row = [scene, half ? '0.5' : '0.75'];
-    for (const [key, label] of [
-      ['stack', 'Stack'],
-      [tag, 'Sparse'],
-      [tag + '-error', 'Sparse error'],
-      ['repeat-error', 'Repeat error'],
-    ]) {
-      const name =
-        scene +
-        '-' +
-        (half ? 50 : 75) +
-        '-' +
-        label.replaceAll(' ', '-') +
-        '.png';
-      await copyFile(
-        join(
-          folder,
-          '512-8-0-preset-preset-' +
-            key.replace(/-error$/, '') +
-            (key.endsWith('-error') ? '-39-error.png' : '-39.png')
-        ),
-        join(out, name)
-      );
-      row.push('![' + label + '](' + name + ')');
-    }
-    visualRows.push(row);
-  }
-}
 const eligible = samples.filter(
   (r) =>
     r.sceneId === 'emerald-day' &&
@@ -692,7 +619,6 @@ for (const r of audits.filter((r) => r.variant === 'repeat')) {
   ]);
 }
 const hdrRows = [];
-const pairedPreviews = [];
 for (const r of audits.filter(
   (a) => a.stackRMSE != null && a.variant.startsWith('lab')
 )) {
@@ -711,27 +637,6 @@ for (const r of audits.filter(
     pct(r.stackRMSE, 4),
     pct(r.peelRMSE, 4),
   ]);
-  if (
-    !r.run.startsWith('verify-hdr-') ||
-    r.shade !== 'preset' ||
-    r.sceneId !== 'emerald-day' ||
-    r.scale !== 0.75 ||
-    !(r.variant === 'lab+double' || r.variant.endsWith('+sparse'))
-  )
-    continue;
-  const names = [];
-  for (const key of [
-    'stack',
-    r.variant,
-    r.variant + '-error',
-    'repeat-error',
-  ]) {
-    const file =
-      'paired-512-8-0-preset-preset-' + key.replaceAll('+', '-') + '.png';
-    await copyFile(join(root, r.run, file), join(out, file));
-    names.push('![' + key + '](' + file + ')');
-  }
-  pairedPreviews.push([r.variant, ...names]);
 }
 const summary = [
   '# Benchmark results\n',
@@ -824,13 +729,6 @@ const summary = [
     )
   ),
   section(
-    'Emerald after one migration with no new samples',
-    table(
-      ['Variant', 'Stack', 'Candidate', 'Absolute error', 'Repeat error'],
-      pairedPreviews
-    )
-  ),
-  section(
     'Paired migration and return trajectories',
     table(
       [
@@ -872,13 +770,6 @@ const summary = [
         'Lost vs Stack',
       ],
       cohortWinners
-    )
-  ),
-  section(
-    'After returning to the original view with the scene preset',
-    table(
-      ['Scene', 'Scale', 'Stack', 'Sparse', 'Absolute error', 'Repeat error'],
-      visualRows
     )
   ),
   section(

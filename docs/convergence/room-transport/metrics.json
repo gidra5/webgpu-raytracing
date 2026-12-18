@@ -1,0 +1,583 @@
+{
+  "samplerComparisons": [],
+  "referenceMethod": "ris",
+  "scene": "reference",
+  "profile": "full",
+  "width": 320,
+  "height": 180,
+  "exposure": 1,
+  "depth": 8,
+  "seeds": [
+    42,
+    31337
+  ],
+  "referenceSPP": 2048,
+  "referenceDisagreement": {
+    "linearRelativeRMSE": 0.047262865940053814,
+    "worstPixel": {
+      "x": 247,
+      "y": 170,
+      "shareOfSquaredError": 0.04874397715593872,
+      "linearRGB": [
+        5.7270097732543945,
+        5.706836700439453,
+        5.70892858505249
+      ],
+      "targetRGB": [
+        1.7530580759048462,
+        1.730602502822876,
+        1.7310658693313599
+      ]
+    },
+    "displayRMSE": 0.012716870217460716,
+    "displayP99": 0.04535574291238381,
+    "relativeMeanLuminanceDifference": 0.0007260835597489331,
+    "brightOutliers": 0,
+    "visibleExcess": 1,
+    "displayLuminanceDelta": 0.00010117741113388209,
+    "peakExposedLuminance": 228.0668341339111
+  },
+  "checkpoints": {
+    "final-42-32": {
+      "linearRelativeRMSE": 2.815731440371425,
+      "worstPixel": {
+        "x": 181,
+        "y": 155,
+        "shareOfSquaredError": 0.9816250469984873,
+        "linearRGB": [
+          1064.4822998046875,
+          1064.2880859375,
+          1064.2825927734375
+        ],
+        "targetRGB": [
+          1.6839425563812256,
+          1.5578298568725586,
+          1.5585837364196777
+        ]
+      },
+      "displayRMSE": 0.14708022342402144,
+      "displayP99": 0.6501773212933029,
+      "relativeMeanLuminanceDifference": 0.018294340307595566,
+      "brightOutliers": 137,
+      "visibleExcess": 519,
+      "displayLuminanceDelta": -0.039274654284219036,
+      "peakExposedLuminance": 1064.3289791992188,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "connections": {
+        "live": 127,
+        "blocked": 0,
+        "partial": 0,
+        "composed": 23,
+        "maxLength": 6,
+        "observed": 127,
+        "deltaReflection": 23,
+        "deltaTransmission": 9,
+        "deltaEither": 30
+      },
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 50350.60000002384
+    },
+    "control-42-36": {
+      "linearRelativeRMSE": 0.470389866580978,
+      "worstPixel": {
+        "x": 139,
+        "y": 141,
+        "shareOfSquaredError": 0.47012387607721,
+        "linearRGB": [
+          124.52743530273438,
+          124.31688690185547,
+          124.31841278076172
+        ],
+        "targetRGB": [
+          1.6520960330963135,
+          1.455435037612915,
+          1.457359790802002
+        ]
+      },
+      "displayRMSE": 0.10986644560057318,
+      "displayP99": 0.49501448411491833,
+      "relativeMeanLuminanceDifference": 0.0029113679549117575,
+      "brightOutliers": 35,
+      "visibleExcess": 280,
+      "displayLuminanceDelta": -0.023730000349686142,
+      "peakExposedLuminance": 256.4052734375,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 0,
+      "pathRetention": "throughput",
+      "residuals": {
+        "graphPercent": 0,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 11636.799999952316
+    },
+    "final-42-68": {
+      "linearRelativeRMSE": 1.342939360332866,
+      "worstPixel": {
+        "x": 181,
+        "y": 155,
+        "shareOfSquaredError": 0.9567026077160421,
+        "linearRGB": [
+          502.0882263183594,
+          501.94873046875,
+          501.9461364746094
+        ],
+        "targetRGB": [
+          1.6839425563812256,
+          1.5578298568725586,
+          1.5585837364196777
+        ]
+      },
+      "displayRMSE": 0.090603620232599,
+      "displayP99": 0.3737596480314837,
+      "relativeMeanLuminanceDifference": 0.0084825350003854,
+      "brightOutliers": 24,
+      "visibleExcess": 177,
+      "displayLuminanceDelta": -0.01808323130724211,
+      "peakExposedLuminance": 501.97819999999996,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "connections": {
+        "live": 262,
+        "blocked": 0,
+        "partial": 0,
+        "composed": 98,
+        "maxLength": 10,
+        "observed": 262,
+        "deltaReflection": 17,
+        "deltaTransmission": 9,
+        "deltaEither": 24
+      },
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 57146.19999998808
+    },
+    "control-42-68": {
+      "linearRelativeRMSE": 0.31291990000521336,
+      "worstPixel": {
+        "x": 139,
+        "y": 141,
+        "shareOfSquaredError": 0.2981851203056829,
+        "linearRGB": [
+          66.72321319580078,
+          66.55915069580078,
+          66.56570434570312
+        ],
+        "targetRGB": [
+          1.6520960330963135,
+          1.455435037612915,
+          1.457359790802002
+        ]
+      },
+      "displayRMSE": 0.0715563631936734,
+      "displayP99": 0.28258121863389274,
+      "relativeMeanLuminanceDifference": 0.0009770802064620623,
+      "brightOutliers": 24,
+      "visibleExcess": 80,
+      "displayLuminanceDelta": -0.012177848212948456,
+      "peakExposedLuminance": 238.18351745605466,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 0,
+      "pathRetention": "throughput",
+      "residuals": {
+        "graphPercent": 0,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 18477.599999964237
+    },
+    "final-42-128": {
+      "linearRelativeRMSE": 0.7436644579096339,
+      "worstPixel": {
+        "x": 181,
+        "y": 155,
+        "shareOfSquaredError": 0.8802160076665365,
+        "linearRGB": [
+          267.4708557128906,
+          267.35076904296875,
+          267.34954833984375
+        ],
+        "targetRGB": [
+          1.6839425563812256,
+          1.5578298568725586,
+          1.5585837364196777
+        ]
+      },
+      "displayRMSE": 0.05786928948851314,
+      "displayP99": 0.22411341590936185,
+      "relativeMeanLuminanceDifference": 0.004459298036768287,
+      "brightOutliers": 30,
+      "visibleExcess": 49,
+      "displayLuminanceDelta": -0.00844607095064162,
+      "peakExposedLuminance": 267.3762113342285,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "connections": {
+        "live": 4096,
+        "blocked": 0,
+        "partial": 16,
+        "composed": 3378,
+        "maxLength": 79,
+        "observed": 4096,
+        "deltaReflection": 17,
+        "deltaTransmission": 8,
+        "deltaEither": 23
+      },
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 67900.10000002384
+    },
+    "control-42-124": {
+      "linearRelativeRMSE": 0.24476843899637735,
+      "worstPixel": {
+        "x": 231,
+        "y": 177,
+        "shareOfSquaredError": 0.15286002953839778,
+        "linearRGB": [
+          38.154136657714844,
+          38.026824951171875,
+          38.026824951171875
+        ],
+        "targetRGB": [
+          1.6716771125793457,
+          1.5834908485412598,
+          1.5844321250915527
+        ]
+      },
+      "displayRMSE": 0.048761428678796424,
+      "displayP99": 0.19284015651484915,
+      "relativeMeanLuminanceDifference": 0.00007070287424307636,
+      "brightOutliers": 27,
+      "visibleExcess": 23,
+      "displayLuminanceDelta": -0.006494198714625307,
+      "peakExposedLuminance": 199.46334838867185,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 0,
+      "pathRetention": "throughput",
+      "residuals": {
+        "graphPercent": 0,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 27715
+    },
+    "final-raw-42-128": {
+      "linearRelativeRMSE": 0.438240631414462,
+      "worstPixel": {
+        "x": 210,
+        "y": 178,
+        "shareOfSquaredError": 0.19516803868673455,
+        "linearRGB": [
+          75.21578979492188,
+          75.21565246582031,
+          75.2156982421875
+        ],
+        "targetRGB": [
+          1.5305434465408325,
+          1.4267175197601318,
+          1.4285204410552979
+        ]
+      },
+      "displayRMSE": 0.07190704482228381,
+      "displayP99": 0.2816009628628517,
+      "relativeMeanLuminanceDifference": 0.007316427121194508,
+      "brightOutliers": 33,
+      "visibleExcess": 126,
+      "displayLuminanceDelta": -0.01215030713457273,
+      "peakExposedLuminance": 274.3428955078125,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "connections": {
+        "live": 4096,
+        "blocked": 0,
+        "partial": 16,
+        "composed": 3378,
+        "maxLength": 79,
+        "observed": 4096,
+        "deltaReflection": 17,
+        "deltaTransmission": 8,
+        "deltaEither": 23
+      },
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": false,
+      "zeroWeight": 0,
+      "ms": 67577.30000001192
+    },
+    "return-42-128": {
+      "linearRelativeRMSE": 0.8643784912003987,
+      "worstPixel": {
+        "x": 130,
+        "y": 153,
+        "shareOfSquaredError": 0.6831351635400862,
+        "linearRGB": [
+          273.8216247558594,
+          273.723876953125,
+          273.721435546875
+        ],
+        "targetRGB": [
+          1.7406071424484253,
+          1.5224733352661133,
+          1.523120403289795
+        ]
+      },
+      "displayRMSE": 0.10830197589498203,
+      "displayP99": 0.4714519893661161,
+      "relativeMeanLuminanceDifference": 0.007219480506523615,
+      "brightOutliers": 38,
+      "visibleExcess": 282,
+      "displayLuminanceDelta": -0.02314016753996828,
+      "peakExposedLuminance": 273.74448186645503,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "connections": {
+        "live": 1134,
+        "blocked": 0,
+        "partial": 5,
+        "composed": 637,
+        "maxLength": 28,
+        "observed": 1134,
+        "deltaReflection": 129,
+        "deltaTransmission": 22,
+        "deltaEither": 137
+      },
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 26778.30000001192
+    },
+    "return-raw-42-128": {
+      "linearRelativeRMSE": 1.3304582617632918,
+      "worstPixel": {
+        "x": 236,
+        "y": 121,
+        "shareOfSquaredError": 0.7586417846657482,
+        "linearRGB": [
+          466.9022521972656,
+          466.9022521972656,
+          466.9022521972656
+        ],
+        "targetRGB": [
+          25.498504638671875,
+          25.409099578857422,
+          25.432268142700195
+        ]
+      },
+      "displayRMSE": 0.11071987470832674,
+      "displayP99": 0.43741039181916486,
+      "relativeMeanLuminanceDifference": 0.019479136499531945,
+      "brightOutliers": 207,
+      "visibleExcess": 391,
+      "displayLuminanceDelta": -0.02662781885220754,
+      "peakExposedLuminance": 466.9022521972656,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "connections": {
+        "live": 1134,
+        "blocked": 0,
+        "partial": 5,
+        "composed": 637,
+        "maxLength": 28,
+        "observed": 1134,
+        "deltaReflection": 129,
+        "deltaTransmission": 22,
+        "deltaEither": 137
+      },
+      "cameraFootprints": true,
+      "pathPercent": 10,
+      "pathRetention": "material-balanced",
+      "residuals": {
+        "graphPercent": 1,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": false,
+      "zeroWeight": 0,
+      "ms": 26419
+    },
+    "control-42-128": {
+      "linearRelativeRMSE": 0.24131378615362364,
+      "worstPixel": {
+        "x": 231,
+        "y": 177,
+        "shareOfSquaredError": 0.14698712842740444,
+        "linearRGB": [
+          36.93510437011719,
+          36.81873321533203,
+          36.81873321533203
+        ],
+        "targetRGB": [
+          1.6716771125793457,
+          1.5834908485412598,
+          1.5844321250915527
+        ]
+      },
+      "displayRMSE": 0.04809630092764648,
+      "displayP99": 0.18884202808152076,
+      "relativeMeanLuminanceDifference": -0.000461558877947669,
+      "brightOutliers": 27,
+      "visibleExcess": 22,
+      "displayLuminanceDelta": -0.00636833089398243,
+      "peakExposedLuminance": 194.75296020507812,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 0,
+      "pathRetention": "throughput",
+      "residuals": {
+        "graphPercent": 0,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": true,
+      "zeroWeight": 0,
+      "ms": 28448.5
+    },
+    "control-raw-42-128": {
+      "linearRelativeRMSE": 0.32577992523357435,
+      "worstPixel": {
+        "x": 251,
+        "y": 174,
+        "shareOfSquaredError": 0.6081594812356311,
+        "linearRGB": [
+          98.13024139404297,
+          98.12967681884766,
+          98.12992095947266
+        ],
+        "targetRGB": [
+          1.3915739059448242,
+          1.3218538761138916,
+          1.3264871835708618
+        ]
+      },
+      "displayRMSE": 0.06477880761296122,
+      "displayP99": 0.25663855576063116,
+      "relativeMeanLuminanceDifference": -0.001396067117849679,
+      "brightOutliers": 18,
+      "visibleExcess": 93,
+      "displayLuminanceDelta": -0.010977411440366557,
+      "peakExposedLuminance": 238.56724548339844,
+      "adaptive": true,
+      "meshLightSampling": 3,
+      "sampling": 3,
+      "jobs": 16384,
+      "cameraFootprints": true,
+      "pathPercent": 0,
+      "pathRetention": "throughput",
+      "residuals": {
+        "graphPercent": 0,
+        "imagePercent": 25,
+        "bounces": 8,
+        "guidePercent": 25,
+        "reuse": true
+      },
+      "corrected": false,
+      "zeroWeight": 0,
+      "ms": 28234.299999952316
+    }
+  },
+  "cameraPose": [
+    [
+      0,
+      0,
+      3
+    ],
+    [
+      0,
+      0,
+      0,
+      1
+    ]
+  ]
+}

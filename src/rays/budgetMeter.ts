@@ -1,3 +1,4 @@
+import { holdoutBytes, summarizeError } from './onlineError';
 import type { GPUContext, PipelineBuilder } from '../gpu';
 import { residualMomentsWGSL } from './residuals';
 import { stages, zeroTimes, type Quality, type Stage } from './budget';
@@ -5,7 +6,8 @@ import { stages, zeroTimes, type Quality, type Stage } from './budget';
 // The first 40 bytes belong to admission. Read both allocator counters, two
 // small reductions and a timestamp for each boundary in the same mapping.
 const qualityOffset = 48,
-  timeOffset = 80;
+  errorOffset = 96,
+  timeOffset = errorOffset + holdoutBytes;
 const stamps = stages.length + 1;
 export const feedbackBytes = timeOffset + stamps * 8;
 export function createBudgetMeter(gpu: GPUContext) {
@@ -22,14 +24,21 @@ export function createBudgetMeter(gpu: GPUContext) {
     : undefined;
   const params = gpu.createUniformBuffer(16, 'Frame budget rates');
   const moments = gpu.createStorageBuffer(
-    32,
+    48,
     'Budget residual estimates',
+    GPUBufferUsage.COPY_SRC
+  );
+  const errors = gpu.createStorageBuffer(
+    holdoutBytes,
+    'Independent image error trials',
     GPUBufferUsage.COPY_SRC
   );
   const bind = (x: PipelineBuilder) =>
     x.bindVarBuffer('uniform', 'budget:vec4f', params);
   return {
     bind,
+    errorBinding: (x: PipelineBuilder) =>
+      bind(x) + x.bindVarBuffer('storage', 'errors:array<vec4f>', errors),
     upload(patches: number, image: number, points: number, frame: number) {
       device.queue.writeBuffer(
         params,
@@ -52,16 +61,22 @@ export function createBudgetMeter(gpu: GPUContext) {
     },
     // Bounded rotating sample of entries. No full-frame scans or diagnostic
     // atomics. Each lane summarizes four records of each active population.
-    pipeline(graph?: GPUBuffer, image?: GPUBuffer) {
+    pipeline(
+      graph: GPUBuffer | undefined,
+      image: GPUBuffer | undefined,
+      history: (x: PipelineBuilder) => string
+    ) {
       return gpu.computePipeline({
         shader: (x) => `
    ${bind(x)}
+   ${history(x)}
    ${residualMomentsWGSL}
    ${graph ? x.bindVarBuffer('read-only-storage', 'graph:array<Residual>', graph) : ''}
    ${image ? x.bindVarBuffer('read-only-storage', 'pixels:array<Residual>', image) : ''}
-   ${x.bindVarBuffer('storage', 'summary:array<vec4f,2>', moments)}
+   ${x.bindVarBuffer('storage', 'summary:array<vec4f,3>', moments)}
    var<workgroup> g:array<vec4f,64>;
    var<workgroup> h:array<vec4f,64>;
+   var<workgroup> lifetime:array<vec4f,64>;
    fn errorMoments(r:Residual,screen:bool)->vec4f{
      if r.count==0u{return vec4f(0);}
      let variance=max(vec3f(0),r.m2/f32(max(1u,r.count-1u)));
@@ -71,21 +86,31 @@ export function createBudgetMeter(gpu: GPUContext) {
      let noise=length(sqrt(variance*select(1.,r.probability,screen)))/scale;
      let bias=length(sqrt(mu2))/scale;
      if !(noise>=0.&&bias>=0.){return vec4f(0);}
-     return vec4f(min(4.,bias),min(4.,noise),1.,0.);
+     // The signed image corrections already carry their selection
+     // probability. Undoing it here would understate sparse-image error.
+     let se=select(1.,length(sqrt(variance/f32(r.count)))/scale,r.probes>=2u);
+     return vec4f(min(4.,bias),min(4.,noise),1.,min(4.,se));
    }
    @compute @workgroup_size(64) fn main(@builtin(local_invocation_index) i:u32){
-     var a=vec4f(0);var b=vec4f(0);
+     var a=vec4f(0);var b=vec4f(0);var life=vec4f(0);
      for(var j=0u;j<4u;j++){
        let seed=residualHash(u32(budget.w)*256u+i+j*64u);
-       ${graph ? 'a+=errorMoments(graph[seed%max(1u,u32(budget.z))],false);' : ''}
+       let id=seed%max(1u,min(pointPoolHighWater(),pointPool.capacity));
+       if id<pointPool.capacity&&pointPoolReferenced(id)&&!pointPoolReconstructed(id){
+          let now=u32(budget.w)+1u;
+          let born=pointPoolRecordWord(id,8u);
+          let age=now-min(now,born);
+          life+=vec4f(f32(min(8u,age))/8.,1.,f32(age),f32(age==0u));
+          ${graph ? 'if graph[id].stamp==residualKey(id){a+=errorMoments(graph[id],false);}' : ''}
+       }
        ${image ? 'b+=errorMoments(pixels[seed%arrayLength(&pixels)],true);' : ''}
      }
-     g[i]=a;h[i]=b;
+     g[i]=a;h[i]=b;lifetime[i]=life;
      for(var stride=32u;stride>0u;stride>>=1u){
        workgroupBarrier();
-       if i<stride{g[i]+=g[i+stride];h[i]+=h[i+stride];}
+       if i<stride{g[i]+=g[i+stride];h[i]+=h[i+stride];lifetime[i]+=lifetime[i+stride];}
      }
-     if i==0u{summary[0]=g[0];summary[1]=h[0];}
+     if i==0u{summary[0]=g[0];summary[1]=h[0];summary[2]=lifetime[0];}
    }`,
       });
     },
@@ -103,8 +128,9 @@ export function createBudgetMeter(gpu: GPUContext) {
         reduction.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
         pass.dispatchWorkgroups(1);
         pass.end();
-        encoder.copyBufferToBuffer(moments, 0, buffer, qualityOffset, 32);
+        encoder.copyBufferToBuffer(moments, 0, buffer, qualityOffset, 48);
       }
+      encoder.copyBufferToBuffer(errors, 0, buffer, errorOffset, holdoutBytes);
       encoder.copyBufferToBuffer(pointPool, 0, buffer, 40, 8);
       this.mark(encoder, 'end');
       if (queries && resolve) {
@@ -114,6 +140,7 @@ export function createBudgetMeter(gpu: GPUContext) {
     },
     dispose() {
       params.destroy();
+      errors.destroy();
       moments.destroy();
       queries?.destroy();
       resolve?.destroy();
@@ -133,18 +160,35 @@ export function decodeBudget(
         (s, i) => (times[s] = Number(data[i + 1] - data[i]) / 1e6)
       );
   }
-  const values = new Float32Array(words.buffer, qualityOffset, 8);
+  const values = new Float32Array(words.buffer, qualityOffset, 12);
   function quality(i: number): Quality {
     const observations = hasQuality ? values[i + 2] : 0;
     return {
       bias: observations ? values[i] / observations : 0,
       noise: observations ? values[i + 1] / observations : 0,
       observations,
+      ...(observations ? { uncertainty: values[i + 3] / observations } : {}),
     };
   }
   return {
     times,
     points: Math.max(0, words[10] - words[11]),
+    error: summarizeError(
+      new Float32Array(
+        words.buffer,
+        words.byteOffset + errorOffset,
+        holdoutBytes / 4
+      )
+    ),
+    history:
+      hasQuality && values[9] > 0
+        ? {
+            reuse: values[8] / values[9],
+            age: values[10] / values[9],
+            newFraction: values[11] / values[9],
+            count: values[9],
+          }
+        : undefined,
     graph: quality(0),
     image: quality(4),
   };

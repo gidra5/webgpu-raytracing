@@ -1,4 +1,5 @@
-import type { RendererSettings } from '../store';
+import { MeshLightSampling, type RendererSettings } from '../store';
+import { animatedReads, animatedSceneWGSL } from './shutterScene';
 import structs from './structs';
 import tonemapping from './tonemapping';
 import rng from './rng';
@@ -32,12 +33,12 @@ export function motionTracingShader(
     aperture: string;
     environment: boolean;
     runtimeParameters?: boolean;
+    patches?: string;
+    interval?: string;
   }
 ) {
   const reference = { ...settings, gi: { ...settings.gi, enabled: false } };
-  return /* wgsl */ `
-    ${structs}
-    ${modules.bindings}
+  const kernel = /* wgsl */ `
       const viewportf=vec2f(viewport);const jitter=vec2f(0);
       var<private> layer:u32;
       struct MotionSampleContext{vertex:u32}
@@ -57,14 +58,30 @@ ${modules.scene}
       ${modules.aperture}
 ${raygen(settings, false, true)}
 ${utils}
-      ${pathtracing(reference, counts.emitters, modules.environment, modules.runtimeParameters)}
+      ${pathtracing(reference, counts.emitters, modules.environment, modules.runtimeParameters, 0, settings.meshLightSampling === MeshLightSampling.Resampled ? { offset: counts.emitterOffset, candidates: 16, indexed: false } : undefined, !!modules.patches)}
+      ${modules.patches ?? ''}
       fn trueMotionSample(pixel:vec2u,depthLayer:u32,randomSeed:u32)->vec3f {
         layer=depthLayer;
         rng_state=randomSeed^((pixel.x+pixel.y*viewport.x)*0x9e3779b9u)^(layer*0x68bc21ebu);
         let ray=cameraRay(vec2f(pixel)+random_2(),motionView);
         var hit:BVHIntersectionResult;
-        return tracePath(&hit,ray);
+        let color=tracePath(&hit,ray);
+        ${modules.patches ? 'recordExposure(pixel,ray,hit,color);' : ''}
+        return color;
       }
 
   `;
+  const interval = modules.interval;
+  return (
+    structs +
+    modules.bindings +
+    (interval
+      ? interval +
+        '\nconst SHUTTER_LIGHT_START=' +
+        counts.materials +
+        'u;\n' +
+        animatedSceneWGSL +
+        animatedReads(kernel)
+      : kernel)
+  );
 }

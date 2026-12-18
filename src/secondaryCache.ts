@@ -1,10 +1,10 @@
+import { MigrationPeriod } from './migrationPeriod';
 import type { PointPool } from './pointPool';
 import {
   rayBatchCapacity,
   raySchedulerActive,
   rayCacheAdmissionFrozen,
 } from './rays/settings';
-import { ratioVisibilityActive } from './visibilityCache';
 import { cacheGIShader } from './shaders/cacheGI';
 import { radianceGradientShader } from './shaders/radianceGradient';
 import { cacheReconstructionShader } from './shaders/cacheReconstruction';
@@ -20,8 +20,7 @@ import {
 } from 'solid-js';
 import type { GPUContext, PipelineBuilder } from './gpu';
 import {
-  ProjectionType,
-  supportsCacheShading,
+  usesLayeredCache,
   usesSharedGI,
   rayLightingDepth,
   cacheRecordWords,
@@ -53,14 +52,11 @@ import {
   validateSparseHistoryAllocation,
 } from './sparseHistory';
 
-export function secondaryCacheActive(s: AppState['store']) {
-  return (
-    (s.reprojection.secondaryPlanes || usesSixViewRescue(s)) &&
-    s.reprojection.enabled &&
-    supportsCacheShading(s) &&
-    s.camera.projectionType === ProjectionType.Perspective &&
-    s.camera.circleOfConfusion === 0
-  );
+export const secondaryCacheActive = usesLayeredCache;
+// The legacy forward layout assumes four auxiliary planes. The descriptor
+// layout also supports a single camera plane with no extra grids.
+function usePlaneDescriptors(s: AppState['store']) {
+  return usesSixViewRescue(s) || !s.reprojection.secondaryPlanes;
 }
 // Development-only legacy gather comparisons keep their original layered output.
 export function singleDisplay(s: AppState['store']) {
@@ -75,6 +71,9 @@ export function singleDisplay(s: AppState['store']) {
   }
   return true;
 }
+function filmWords(s: AppState['store'], pixels: number) {
+  return singleDisplay(s) && s.rayBudget.integrateFilm ? 4 * pixels : 0;
+}
 export function displayLayers(s: AppState['store']) {
   return singleDisplay(s) ? 1 : s.gBuffer.layers;
 }
@@ -87,22 +86,25 @@ export function validateSecondaryAllocation(
 ) {
   if (!secondaryCacheActive(s)) return;
   const bindings =
-    (usesSharedGI(s) ? 13 : 12) +
-    Number(ratioVisibilityActive(s)) +
-    (raySchedulerActive(s) ? 2 : 0);
+    (usesSharedGI(s) ? 13 : 12) + (raySchedulerActive(s) ? 2 : 0);
   if (limits.maxStorageBuffersPerShaderStage < bindings)
     throw Error(
-      `Secondary rescue planes require ${bindings} storage-buffer bindings with these settings.`
+      `The layered cache requires ${bindings} storage-buffer bindings with these settings.`
     );
   const depth = s.reprojection.secondaryDepthResolution,
     layers = s.gBuffer.layers,
     retainedCapacity = viewportSampleCapacity(s);
   if (
-    Math.max(width, height, depth) > limits.maxTextureDimension2D ||
-    layers * 4 > limits.maxTextureArrayLayers
+    Math.max(
+      width,
+      height,
+      s.reprojection.secondaryPlanes || usesSixViewRescue(s) ? depth : 0
+    ) > limits.maxTextureDimension2D ||
+    layers * (s.reprojection.secondaryPlanes ? 4 : 1) >
+      limits.maxTextureArrayLayers
   )
     throw Error('Secondary geometry maps exceed this GPU’s texture limits.');
-  const grids = usesSixViewRescue(s)
+  const grids = usePlaneDescriptors(s)
     ? rescueViewLayout(s, width, height).planes
     : [width, width, height, height].map((w, i) => ({
         width: w,
@@ -150,6 +152,7 @@ export function validateSecondaryAllocation(
     (24 +
       2 * (1 + main.sampleReserve + aux.sampleReserve + fresh) +
       fresh * cacheRecordWords(s) +
+      filmWords(s, pixels) +
       (raySchedulerActive(s) ? pixels * displayLayers(s) : primary) +
       4 * (main.layout.cells + cells) +
       Math.max(
@@ -172,8 +175,26 @@ type Dispatch = (
   entry: string,
   encoder: GPUCommandEncoder,
   groups: number | { buffer: GPUBuffer; offset: number },
-  label?: string
+  label?: string,
+  spread?: number
 ) => void;
+
+const gatherTrial = import.meta.env.DEV
+  ? (import.meta.env.VITE_GATHER_TRIAL ?? 'auto')
+  : 'auto';
+const gatherVariants = ['original', 'checked', 'split', 'split4', 'split16'];
+const spatialVariants = ['original', 'tiled', 'tiledSplit', 'split'];
+function canFilterBuckets(s: AppState['store'], words: number) {
+  const fields = sparseRecordFields(words);
+  return (
+    gatherTrial !== 'original' &&
+    'gaussian' in fields &&
+    fields.gaussian &&
+    fields.gi &&
+    usesSharedGI(s) &&
+    s.camera.circleOfConfusion === 0
+  );
+}
 
 /** Four auxiliary stores supplement ordinary viewport history. Only geometry is
  * rasterized here; lighting still comes exclusively from the existing tracer.
@@ -192,9 +213,13 @@ export function createSecondaryCache(
     cells: number;
     layout: SparseHistoryLayout;
   },
-  pointPool?: () => PointPool | undefined
+  pointPool?: () => PointPool | undefined,
+  largeScene = false
 ) {
   const { device } = gpu;
+  const prepareFilter = (words: number) =>
+    (largeScene || gatherTrial !== 'auto') &&
+    canFilterBuckets(state.store, words);
   createEffect(() => {
     if (!usesSixViewRescue(state.store))
       state.setRuntime('multiview', emptyMultiviewMetrics());
@@ -243,7 +268,7 @@ export function createSecondaryCache(
   const sparse = createSparseHistory(gpu, () =>
     secondaryCacheActive(state.store)
       ? {
-          grids: usesSixViewRescue(state.store)
+          grids: usePlaneDescriptors(state.store)
             ? rescueViewLayout(
                 state.store,
                 state.runtime.view[0],
@@ -276,6 +301,7 @@ export function createSecondaryCache(
   let retainedHistories: GPUBuffer[] | undefined;
   let retainedGrid: number[] = [];
   let previousConfig: Uint32Array | undefined;
+  const migration = new MigrationPeriod();
   let previousFootprint: number | undefined;
   let published: unknown;
   // Reuse completed-result scratch across interactive allowance edits. There
@@ -294,15 +320,13 @@ export function createSecondaryCache(
       device.limits.maxStorageBuffersPerShaderStage <
       (usesSharedGI(state.store) ? 13 : 12)
     )
-      throw Error(
-        'Secondary rescue planes require 12 storage-buffer bindings.'
-      );
+      throw Error('The layered cache requires 12 storage-buffer bindings.');
     const width = state.runtime.view[0],
       height = state.runtime.view[1],
       depth = state.store.reprojection.secondaryDepthResolution;
     const layers = state.store.gBuffer.layers,
       capacity = viewportSampleCapacity(state.store);
-    const nativeLayout = usesSixViewRescue(state.store)
+    const nativeLayout = usePlaneDescriptors(state.store)
       ? rescueViewLayout(state.store, width, height)
       : undefined;
     let a = Math.tan(state.store.camera.fov / 2),
@@ -405,9 +429,11 @@ export function createSecondaryCache(
     const diagnosticCounters = statsWord + 16;
     const diagnosticRecords = diagnosticCounters + 32;
     const diagnosticOccupancy = diagnosticRecords + diagnosticCapacity * 32;
-    const transientWord = diagnostics
+    const filmWord = diagnostics
       ? diagnosticOccupancy + width * height * layers
       : statsWord + 16;
+    const filmSize = filmWords(state.store, width * height);
+    const transientWord = filmWord + filmSize;
     // Plain per-point metadata lives in the runtime-sized point pool. Growing
     // that pool must not change RescueInput's fixed WGSL type.
     const metadataInPool =
@@ -426,6 +452,26 @@ export function createSecondaryCache(
           GPUBufferUsage.COPY_DST |
           GPUBufferUsage.COPY_SRC
       );
+      if (filmSize)
+        gpu.tagResource(input, 'multiview', [
+          {
+            name: 'Admission and presentation',
+            offset: 0,
+            bytes: filmWord * 4,
+          },
+          {
+            name: 'Camera footprint means',
+            offset: filmWord * 4,
+            bytes: filmSize * 4,
+            count: width * height,
+            stride: 16,
+          },
+          {
+            name: 'Transient ownership and offers',
+            offset: transientWord * 4,
+            bytes: (inputWords - transientWord) * 4,
+          },
+        ]);
       const presentationScratch =
         presentation && !fusedPresentation
           ? buffer(
@@ -529,6 +575,8 @@ export function createSecondaryCache(
         freshWord,
         intervalWord,
         intervalBase,
+        filmWord,
+        filmSize,
         transientWord,
         ownerWord,
         inverseWord,
@@ -970,7 +1018,10 @@ export function createSecondaryCache(
         encoder.clearBuffer(r.input, r.inverseWord * 4, r.inverseSlots * 4);
         const size =
           usesSharedGI(state.store) && cacheCellSignaturesEnabled()
-            ? r.countCells
+            ? Math.max(
+                r.countCells,
+                r.parametersData[14] >> 8 ? pointPool!()!.capacity : 0
+              )
             : pointPool!()!.capacity;
         dispatch('rescueProjectCandidates', encoder, Math.ceil(size / 64));
         return;
@@ -1014,6 +1065,11 @@ export function createSecondaryCache(
       );
     },
     snapshot,
+    resetFilm(encoder: GPUCommandEncoder) {
+      const r = resources();
+      if (r?.filmSize)
+        encoder.clearBuffer(r.input, r.filmWord * 4, r.filmSize * 4);
+    },
     presentedPointBinding(x: PipelineBuilder) {
       const r = resources();
       return r?.fusedPresentation
@@ -1088,7 +1144,7 @@ export function createSecondaryCache(
         ${x.bindVarBuffer('storage', 'rescueCurrent:RescuePayload', r.histories[1 - bank()])}
         ${sparseHistoryWGSL('auxSparse', r.sparseLayout, 'rescueCurrent', 'rescuePrevious', true, false, [true, false])}
         struct CacheAnchor{point:vec4u,normal:vec4f}
-        struct RescueInput{metadata:vec4u,inverse:array<atomic<u32>,${r.inverseSlots}>,cellCounts:array<u32,${r.countCells * 2}>,offerCounts:array<atomic<u32>,${r.offerCountCapacity}>,${r.independentOwners ? `roundCounts:array<u32,${r.countCells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * r.recordWords}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,16>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>,` : ''}${plainMetadata ? 'transientControl:array<u32,4>,' : ''}transient:array<atomic<u32>>}
+        struct RescueInput{metadata:vec4u,inverse:array<atomic<u32>,${r.inverseSlots}>,cellCounts:array<u32,${r.countCells * 2}>,offerCounts:array<atomic<u32>,${r.offerCountCapacity}>,${r.independentOwners ? `roundCounts:array<u32,${r.countCells}>,` : ''}${r.intervalWord - r.intervalBase ? `intervalPadding:array<u32,${r.intervalWord - r.intervalBase}>,` : ''}intervals:array<vec2f,${r.countCells}>,fresh:array<u32,${r.freshSlots * r.recordWords}>,${r.statsWord - r.metadataWords ? `tailPadding:array<u32,${r.statsWord - r.metadataWords}>,` : ''}stats:array<atomic<u32>,16>,${r.diagnosticCapacity ? `counters:array<atomic<u32>,32>,records:array<vec4u,${r.diagnosticCapacity * 8}>,occupancy:array<u32,${r.width * r.height * r.layers}>,` : ''}${r.filmSize ? `film:array<f32,${r.filmSize}>,` : ''}${plainMetadata ? 'transientControl:array<u32,4>,' : ''}transient:array<atomic<u32>>}
 
         ${x.bindVarBuffer('storage', 'rescueInput:RescueInput', r.input)}
         ${r.presentationScratch ? x.bindVarBuffer('storage', 'presentationScratch:array<u32>', r.presentationScratch) : ''}
@@ -1125,7 +1181,8 @@ export function createSecondaryCache(
       encoder: GPUCommandEncoder,
       dispatch: Dispatch,
       changed: boolean,
-      bounds?: Float32Array
+      bounds?: Float32Array,
+      period = state.store.reprojection.migrationFrames
     ) {
       const r = resources();
       if (!r) return;
@@ -1163,8 +1220,20 @@ export function createSecondaryCache(
       r.parametersData[13] = bank();
       // Bit 0 rebuilds geometric intervals; bit 1 only invalidates cached
       // classification after point-pool metadata relocation.
+      const cohort = migration.advance(
+        r.fusedPresentation &&
+          raySchedulerActive(state.store) &&
+          !r.independentOwners &&
+          !r.backwardOnly
+          ? period
+          : 1,
+        changed || !!r.parametersData[12],
+        state.runtime.counter <= 1
+      );
       r.parametersData[14] =
-        Number(r.rebuildIntervals || changed) | (r.resetClassification ? 2 : 0);
+        Number(r.rebuildIntervals || changed) |
+        (r.resetClassification ? 2 : 0) |
+        cohort;
       r.rebuildIntervals = false;
       r.resetClassification = false;
       device.queue.writeBuffer(r.parameters, 0, r.parametersData);
@@ -1180,6 +1249,16 @@ export function createSecondaryCache(
         !r.diagnosticCapacity &&
         !r.retentionDiagnostics &&
         !state.store.reprojection.debug;
+      // Only this mode leaves the preceding pixel -> point map intact.
+      // Static copying carries both the reference groups and their GI
+      // signatures forward. A scratch rebuild must first republish them.
+      const canKeepDisplay =
+        r.fusedPresentation &&
+        initializeRetainedOnly &&
+        usesSharedGI(state.store) &&
+        !r.parametersData[12] &&
+        !r.parametersData[14] &&
+        !changed;
       dispatch(
         'rescueInitialize',
         encoder,
@@ -1202,7 +1281,7 @@ export function createSecondaryCache(
       const compactMigration =
         !!pointPool?.() && !r.independentOwners && !r.backwardOnly;
       const placementChanged =
-        (changed || r.parametersData[12]) &&
+        (changed || r.parametersData[12] || cohort) &&
         (!compactMigration || state.runtime.counter > 1);
       const migrationGroups = compactMigration
         ? { buffer: r.input, offset: r.transientWord * 4 }
@@ -1263,6 +1342,7 @@ export function createSecondaryCache(
           'Publish reconstructed cache cells'
         );
       }
+      return canKeepDisplay ? r.input : undefined;
     },
     entryPoints() {
       const r = resources();
@@ -1299,7 +1379,7 @@ export function createSecondaryCache(
         ...(r.diagnosticCapacity
           ? ['rescueDiagnose', 'rescueDiagnoseOccupancy']
           : []),
-        'rescueGatherOffers',
+        ...(!offers && !r.primaryLayout.shared ? ['rescueGatherOffers'] : []),
         ...(r.primaryLayout.shared ? ['rescueGatherFreshOffers'] : []),
         ...(r.fusedPresentation
           ? ['rescueProjectCandidates']
@@ -1313,7 +1393,21 @@ export function createSecondaryCache(
                     : 'rescueClassifyCoverage',
                 ]),
         ...(r.fusedPresentation
-          ? ['rescueGatherPixel']
+          ? [
+              'rescueIndexPixels',
+              'rescueGatherPixel',
+              ...(prepareFilter(r.recordWords)
+                ? [
+                    ...(gatherTrial === 'checked' || gatherTrial === 'sweep'
+                      ? ['rescueGatherChecked']
+                      : []),
+                    'rescueIndexTile',
+                    'rescueFilterPixel',
+                    'rescueGatherVisible',
+                  ]
+                : []),
+              ...(usesSharedGI(state.store) ? ['rescueKeepVisibility'] : []),
+            ]
           : r.presentation
             ? [
                 ...r.presentation.levels.map(
@@ -1360,11 +1454,60 @@ export function createSecondaryCache(
         );
       }
       if (scheduled && r.fusedPresentation) {
-        dispatch(
-          'rescueGatherPixel',
-          encoder,
-          Math.ceil((r.width * r.height) / 64)
-        );
+        const pixels = r.width * r.height;
+        const points = pointPool!()!.capacity;
+        // Match rescueGatherPixel's runtime threshold as the pool grows.
+        const sparse = points <= pixels / 4;
+        const groups = Math.ceil((sparse ? points : pixels) / 64);
+        let variant = 'original';
+        if (
+          prepareFilter(r.recordWords) &&
+          !state.store.reconstructionOptions.stochasticGather
+        ) {
+          if (gatherTrial === 'auto') {
+            // Sparse lists benefit from adjacent visibility rays on large BVHs.
+            if (sparse) variant = 'tiledSplit';
+          } else if (gatherTrial === 'sweep' || gatherTrial === 'spatial') {
+            const trials =
+              gatherTrial === 'sweep' ? gatherVariants : spatialVariants;
+            variant = trials[state.runtime.counter % trials.length];
+          } else variant = gatherTrial;
+        }
+        if (sparse) {
+          // At most one list per point. The spare word after the indices
+          // holds the tile cursor until the gather consumes the list.
+          const tiled = variant === 'tiled' || variant === 'tiledSplit';
+          encoder.clearBuffer(
+            r.input,
+            r.offerCountWord * 4,
+            (points + Number(tiled)) * 4
+          );
+          if (tiled) {
+            dispatch(
+              'rescueIndexTile',
+              encoder,
+              Math.ceil(r.width / 16) * Math.ceil(r.height / 16)
+            );
+            encoder.clearBuffer(r.input, (r.offerCountWord + points) * 4, 4);
+          } else dispatch('rescueIndexPixels', encoder, Math.ceil(pixels / 64));
+        }
+        if (variant.startsWith('split') || variant === 'tiledSplit') {
+          const spread =
+            variant === 'split16' ? 16 : variant === 'split4' ? 4 : 1;
+          dispatch(
+            'rescueFilterPixel',
+            encoder,
+            groups,
+            'rescueFilterPixel x' + spread,
+            spread
+          );
+          dispatch('rescueGatherVisible', encoder, groups);
+        } else
+          dispatch(
+            variant === 'checked' ? 'rescueGatherChecked' : 'rescueGatherPixel',
+            encoder,
+            groups
+          );
       } else if (scheduled && r.presentation) {
         r.presentation.levels.forEach((level, i) =>
           dispatch(
@@ -1403,7 +1546,11 @@ export function createSecondaryCache(
         previousConfig = resources()!.parametersData.slice();
         previousFootprint = state.store.reprojection.cellFootprint;
         const r = resources()!;
-        if (r.nativeLayout && published !== r) {
+        if (
+          r.nativeLayout &&
+          usesSixViewRescue(state.store) &&
+          published !== r
+        ) {
           published = r;
           state.setRuntime('multiview', {
             ...emptyMultiviewMetrics(),

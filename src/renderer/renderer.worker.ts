@@ -5,7 +5,7 @@ import { createAppState } from '../store';
 import { createRenderer } from '../render';
 import {
   loadCatalogScene,
-  resetScene,
+  applyScene,
   sceneCamera,
   settingsForScene,
   sceneCatalog,
@@ -47,9 +47,10 @@ const persistentInput = (input: WorkerFrame): WorkerFrame => ({
 });
 function errorMessage(error: unknown) {
   const lost = renderer?.deviceLostReason;
-  return lost
-    ? `GPU device lost: ${lost.replace(/[.\s]+$/, '')}. Operation failed: ${String(error)}`
-    : String(error);
+  if (!lost) return String(error);
+  if (error instanceof Error && error.message.includes(lost))
+    return error.message;
+  return `GPU device lost: ${lost.replace(/[.\s]+$/, '')}. Reload the renderer to recover.`;
 }
 function scheduleFrame() {
   if (
@@ -209,7 +210,7 @@ async function load(
   abort.signal.throwIfAborted();
   // Prepare the final scene configuration once, before allocating its caches
   // and compiling pipelines. Applying it afterward compiled the old layout first.
-  resetScene(state, input, id, true);
+  applyScene(state, input, id);
   await renderer.loadScene(input, abort.signal);
   abort.signal.throwIfAborted();
   resetCamera = {

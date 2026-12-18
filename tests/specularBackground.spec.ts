@@ -1,12 +1,7 @@
 import { expect, it } from 'vitest';
 import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
-import {
-  cacheRecordWords,
-  SampleRetention,
-  ShadingModel,
-  SkyboxType,
-} from '../src/store';
+import { cacheRecordWords, SampleRetention, SkyboxType } from '../src/store';
 import { sparseRecordFields } from '../src/sparseHistory';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
@@ -17,7 +12,6 @@ it('keeps the sky radiance when a saved glass chain resumes into a miss', async 
   document.body.append(canvas);
   const state = createTestState();
   state.setSettings({
-    shadingModel: ShadingModel.MetallicRoughness,
     skybox: SkyboxType.Plain,
     sunIntensity: 0,
     environmentIntensity: 1,

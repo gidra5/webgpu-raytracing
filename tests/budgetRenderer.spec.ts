@@ -3,7 +3,7 @@ import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { createTestState } from './support/appState';
 import { cube } from './support/secondaryScene';
-import { ShadingModel, ReconstructionFilter } from '../src/store';
+import { ReconstructionFilter } from '../src/store';
 import { stages } from '../src/rays/budget';
 
 it('meters complete adaptive frames, receives residual feedback and restores manual budgets', async () => {
@@ -17,7 +17,6 @@ it('meters complete adaptive frames, receives residual feedback and restores man
     residuals: { graphPercent: 10, imagePercent: 20, bounces: 2 },
     rayBudget: { enabled: true, scaling: 'fixed', fixed: 2048 },
     reconstruction: ReconstructionFilter.None,
-    shadingModel: ShadingModel.MetallicRoughness,
     gBuffer: { layers: 2, samples: 2 },
     reprojection: {
       secondaryViews: true,
@@ -65,8 +64,15 @@ it('meters complete adaptive frames, receives residual feedback and restores man
     expect(r.work.jobs).toBeLessThanOrEqual(2048);
     expect(r.bytes).toBeGreaterThan(0);
     expect(r.points).toBeGreaterThan(0);
+    expect(r.history?.count).toBeGreaterThan(0);
+    expect(r.history!.reuse).toBeGreaterThanOrEqual(0);
+    expect(r.history!.reuse).toBeLessThanOrEqual(1);
     expect(r.image.observations).toBe(256);
     expect(r.graph.observations).toBeGreaterThan(0);
+    expect(r.error?.count).toBe(256);
+    expect(Number.isFinite(r.error?.mse)).toBe(true);
+    expect(r.error!.energy).toBeGreaterThan(0);
+    expect(r.error!.standardError).toBeGreaterThanOrEqual(0);
     expect(r.ms).toBeGreaterThan(0);
     if (device.features.has('timestamp-query')) {
       expect(r.gpu).toBe(true);

@@ -15,6 +15,7 @@ export const clusterStages = [
   'clusterMerge',
   'clusterResetVotes',
   'clusterSeed',
+  'clusterEliminate',
   'clusterReduce',
   'clusterSolve',
   'clusterApply',
@@ -46,12 +47,12 @@ fn clusterLookup(point:u32,insert:bool)->u32{
  for(var j=0u;j<min(capacity,32u);j++){
    let slot=(base+j)%capacity;
    let addr=&clusters[slot].point;
-   var p=atomicLoad(addr);
+   var p=atomicLoad(addr)&0x7fffffffu;
    if p==0u{
      if !insert{return CLUSTER_NONE;}
      let r=atomicCompareExchangeWeak(addr,0u,point+1u);
      if r.exchanged{return slot;}
-     p=r.old_value;
+     p=r.old_value&0x7fffffffu;
      if p==0u{return CLUSTER_NONE;}
    }
    if p==point+1u{return slot;}
@@ -76,18 +77,50 @@ fn clusterEdge(pair:vec2u,handle:u32)->u32{
  }
  return 0u;
 }
+// During pathReceivers the point hash is immutable apart from the dirty
+// bit. Invalidate complete old groups touching either end of a changed seam.
+// Never clear this bit until every member has read its old root in clusterClear.
+fn clusterTouch(pair:vec2u){
+ for(var k=0u;k<2u;k++){
+   let handle=pair[k]&0x7fffffffu;
+   if handle==0u{continue;}
+   let v=clusterLookup(handle-1u,false);
+   if v!=CLUSTER_NONE{atomicOr(&clusters[clusters[v].root].point,0x80000000u);}
+ }
+}
+fn clusterTopology(i:u32)->vec2u{
+ if pathNodes[i].count==0u||(pathNodes[i].status&1u)!=0u{return vec2u(0);}
+ let pair=clusterSeam(i)+vec2u(1);
+ return vec2u(pair.x,pair.y|select(0u,0x80000000u,pathNodes[i].seamStats.w<1.));
+}
 @compute @workgroup_size(64) fn clusterClear(@builtin(global_invocation_id) id:vec3u){
  let i=id.x;if i>=2u*pathStage.params.w{return;}
- atomicStore(&clusters[i].point,0u);atomicStore(&clusters[i].edge,0u);
- atomicStore(&clusters[i].vote,0u);atomicStore(&clusters[i].head,0u);atomicStore(&clusters[i].degree,0u);
- clusters[i].root=i;clusters[i].next=i;clusters[i].size=1u;clusters[i].tree=i|SAMPLE_REF;
- clusters[i].branch=ClusterBranch();
+ atomicStore(&clusters[i].head,0u);atomicStore(&clusters[i].degree,0u);
+ if atomicLoad(&pathScratch.regroup)!=0u{
+   let full=pathStage.params.x!=0u||atomicLoad(&chains[0].folded)>pathStage.params.w/16u;
+   let root=clusters[i].root;
+   let touched=full||(atomicLoad(&clusters[root].point)&0x80000000u)!=0u;
+   if full{atomicStore(&clusters[i].point,0u);}
+   atomicStore(&clusters[i].edge,0u);atomicStore(&clusters[i].vote,0u);
+   if touched{
+     clusters[i].root=i;clusters[i].next=i;clusters[i].size=1u;clusters[i].tree=i|SAMPLE_REF;
+     clusters[i].branch=ClusterBranch();
+   }else if root==i&&clusters[i].size>1u{
+     // Only non-roots hold tree nodes. Mark the old representative
+     // until solve refreshes its ranking fields.
+     clusters[i].branch.first=CLUSTER_NONE;
+   }
+ }
  if i==0u{atomicStore(&pathScratch.liveCount,0u);}
  clusters[i].previous=0u;clusters[i].stamp=0u;
  clusters[i].response=vec3f(0);clusters[i].total=vec3f(0);
 }
 @compute @workgroup_size(64) fn clusterIndex(@builtin(global_invocation_id) id:vec3u){
- let i=id.x;if i>=pathStage.params.w||pathNodes[i].count==0u||(pathNodes[i].status&1u)!=0u{return;}
+ let i=id.x;if i>=pathStage.params.w{return;}
+ if i==0u{atomicStore(&chains[0].folded,0u);}
+ atomicAnd(&clusters[i].point,0x7fffffffu);
+ atomicAnd(&clusters[i+pathStage.params.w].point,0x7fffffffu);
+ if pathNodes[i].count==0u||(pathNodes[i].status&1u)!=0u{return;}
  let pair=clusterSeam(i);
  if clusterLookup(pair.y,true)!=CLUSTER_NONE{_=clusterEdge(pair,i+1u);}
 }
@@ -141,7 +174,9 @@ fn clusterComplete(a:u32,b:u32)->bool{
    let p=clusterPoint(x);var y=b;
    for(var k=0u;k<clusters[b].size;k++){
      let q=clusterPoint(y);
-     if clusterEdge(vec2u(p,q),0u)==0u||clusterEdge(vec2u(q,p),0u)==0u{return false;}
+     let f=clusterEdge(vec2u(p,q),0u);let r=clusterEdge(vec2u(q,p),0u);
+     // The closed-form feedback solve requires equal interior edge weights.
+     if f==0u||r==0u||pathNodes[f-1u].seamStats.w<1.||pathNodes[r-1u].seamStats.w<1.{return false;}
      y=clusters[y].next;
    }
    x=clusters[x].next;
@@ -150,13 +185,36 @@ fn clusterComplete(a:u32,b:u32)->bool{
 }
 @compute @workgroup_size(64) fn clusterVote(@builtin(global_invocation_id) id:vec3u){
  let i=id.x;if i>=pathStage.params.w||pathScratch.slots[i].proposal.count==0u{return;}
- let a=pathScratch.slots[i].proposal.first;let b=pathScratch.slots[i].proposal.last;
- // Only the edge between representatives checks the cross product.
- if a==CLUSTER_NONE||a>=b||clusters[a].root!=a||clusters[b].root!=b{return;}
- if !clusterComplete(a,b){return;}
+// A small non-clique can be solved without assuming missing edges.
+ // Every merge needs at least half of its cross pairs to be reciprocal.
+ let src=pathScratch.slots[i].proposal.first;let dst=pathScratch.slots[i].proposal.last;
+ if src==CLUSTER_NONE{return;}
+ if clusters[clusters[src].root].branch.first==CLUSTER_NONE||clusters[clusters[dst].root].branch.first==CLUSTER_NONE{return;}
+ var a=src;var b=dst;
+ var density=1.;
+ if pathStage.adaptive!=0u{
+   a=clusters[src].root;b=clusters[dst].root;
+   if a>=b||clusters[a].size+clusters[b].size>8u{return;}
+   var x=a;var links=0u;var crossPairs=0u;
+   for(var j=0u;j<clusters[a].size;j++){
+     var y=b;
+     for(var k=0u;k<clusters[b].size;k++){
+       let p=clusterPoint(x);let q=clusterPoint(y);
+       let f=clusterEdge(vec2u(p,q),0u);let r=clusterEdge(vec2u(q,p),0u);
+       if (f>0u&&pathNodes[f-1u].seamStats.w<1.)||(r>0u&&pathNodes[r-1u].seamStats.w<1.){return;}
+       crossPairs++;links+=u32(f!=0u&&r!=0u);
+       y=clusters[y].next;
+     }
+     x=clusters[x].next;
+   }
+   if links*2u<crossPairs{return;}
+   density=f32(links)/f32(crossPairs);
+ }else{
+   if a>=b||clusters[a].root!=a||clusters[b].root!=b||!clusterComplete(a,b){return;}
+ }
  // Prefer strong reciprocal groups before the global capacity ranking.
  // Reserve 17 low bits for the symmetric, unique partner tie-break.
- let metric=u32(clamp((clusterJoint(a,b)+100.)*160.,0.,32767.));
+ let metric=u32(clamp((clusterJoint(a,b)+log(density)+100.)*160.,0.,32767.));
  let priority=(metric<<17u)|((~(a^b))&0x1ffffu);
  atomicMax(&clusters[a].vote,priority);atomicMax(&clusters[b].vote,priority);
 }
@@ -219,27 +277,191 @@ fn clusterTrace(s:HistorySample)->u32{
  if clusters[root].size<2u{return;}
  let point=clusterPoint(i);
  let s=pathRead(point);
- let w=s.patchGain/f32(atomicLoad(&clusters[i].degree));
+ let degree=f32(atomicLoad(&clusters[i].degree));
+ var internalGain=vec3f(0);var internalCount=0.;
  var boundary=vec3f(0);var stamp=pathHash(point^clusterTrace(s));
  var h=atomicLoad(&clusters[i].head);
  while h!=0u{
    let e=h-1u;let originSlot=pathScratch.slots[e].proposal.first;
+   let gain=pathMaterialGain(s,pathNodes[e].seam,s.directionOutgoing);
+   boundary+=pathOtherLight(s,pathNodes[e].seam);
    if originSlot==CLUSTER_NONE||clusters[originSlot].root!=root{
      let src=clusterSeam(e).x;let donor=pathRead(src);
      var value=donor.directionDirect+donor.directionTransport;
      ${residuals ? 'if !beforeEdit()&&!afterEdit()&&!motionStep(){value=residualPoint(src,value);}' : ''}
      if beforeEdit()||afterEdit(){
        if beforeEdit(){pathScratch.slots[e].proposal.seam=donor.contribution;}
-       value=donor.directionDirect+donor.patchGain*pathScratch.slots[e].proposal.seam;
+       value=donor.directionDirect+pathMaterialGain(donor,donor.direction,-pathNodes[e].seam)*pathScratch.slots[e].proposal.seam;
      }
-     boundary+=value;pathScratch.slots[e].proposal.inputMean=value;
-     stamp^=pathHash(src^clusterTrace(donor)^pathHash(point));
+     value+=pathScratch.slots[e].proposal.seamStats.xyz;
+     value*=pathNodes[e].seamStats.w;
+     boundary+=gain*value;pathScratch.slots[e].proposal.inputMean=value;
+     stamp^=pathHash(src^clusterTrace(donor)^pathHash(point)^bitcast<u32>(pathNodes[e].seamStats.w));
+   }else{
+     stamp^=pathHash(pathHash(clusterPoint(originSlot))^point);
+     pathScratch.slots[e].proposal.gain=gain/degree;
+     let adjustment=pathScratch.slots[e].proposal.seamStats.xyz;
+     pathScratch.slots[e].proposal.inputMean=adjustment;
+     boundary+=gain*adjustment;
+     internalGain+=gain;internalCount+=1.;
    }
    h=pathScratch.slots[e].proposal.right;
  }
- clusters[i].source=(s.directionDirect+w*boundary)/(vec3f(1)+w);
+ // The closed form has one coupling per receiver. Average internal
+ // gains only. Boundary terms retain the gain of their actual edge.
+ let w=internalGain/(max(1.,internalCount)*degree);
+ let direct=s.directionDirect+boundary/degree;
+ let head=atomicLoad(&clusters[i].head)-1u;
+ pathScratch.slots[head].proposal.direct=direct;
+ pathScratch.slots[head].proposal.optical=0u;
+ pathScratch.slots[head].proposal.signalValid=0u;
+ if s.directionPDF>=0.{
+   let m=directionalSurface(s);
+   if m.metallic>=1.&&m.roughness>.001{pathScratch.slots[head].proposal.optical=1u;}
+ }
+ clusters[i].source=direct/(vec3f(1)+w);
  clusters[i].coupling=w/(vec3f(1)+w);
  clusters[i].signature=stamp;
+}
+
+// Angular feedback needs a separate outgoing value for each internal edge.
+// Each root owns its incoming adjacency lists. Reuse the retired proposal
+// fields for the response and its derivative with respect to a unit source.
+fn clusterResponse(v:u32,wo:vec3f)->mat2x3f{
+ let s=pathRead(clusterPoint(v));
+ let root=clusters[v].root;
+ var light=vec3f(0);var sensitivity=vec3f(0);
+ var h=atomicLoad(&clusters[v].head);
+ while h!=0u{
+   let e=h-1u;let u=pathScratch.slots[e].proposal.first;
+   let g=pathMaterialGain(s,pathNodes[e].seam,wo);
+   light+=pathOtherLight(s,pathNodes[e].seam);
+   if u!=CLUSTER_NONE&&clusters[u].root==root{
+     light+=g*pathScratch.slots[e].proposal.solvedRadiance;
+     sensitivity+=g*pathScratch.slots[e].proposal.solvedGain;
+   }else{light+=g*pathScratch.slots[e].proposal.inputMean;}
+   h=pathScratch.slots[e].proposal.right;
+ }
+ let d=f32(atomicLoad(&clusters[v].degree));
+ return mat2x3f(s.directionDirect+light/d,vec3f(1)+sensitivity/d);
+}
+fn clusterAngular(root:u32,n:u32){
+ // Start from the isotropic solution. A failure to converge leaves
+ // ordinary path transport in charge of this group.
+ var a=vec3f(0);var b=vec3f(0);var v=root;
+ for(var k=0u;k<n;k++){
+   a+=clusters[v].source;b+=clusters[v].coupling;v=clusters[v].next;
+ }
+ let response=vec3f(1)/max(vec3f(.01),1.-b);
+ for(var k=0u;k<n;k++){
+   var h=atomicLoad(&clusters[v].head);
+   while h!=0u{
+     let e=h-1u;let u=pathScratch.slots[e].proposal.first;
+     if u!=CLUSTER_NONE&&clusters[u].root==root{
+       pathScratch.slots[e].proposal.solvedRadiance=clusters[u].source+clusters[u].coupling*a*response;
+       pathScratch.slots[e].proposal.solvedGain=1.+clusters[u].coupling*f32(n)*response;
+     }
+     h=pathScratch.slots[e].proposal.right;
+   }
+   v=clusters[v].next;
+ }
+ var stable=false;
+ for(var sweep=0u;sweep<24u;sweep++){
+   var change=vec3f(0);
+   for(var k=0u;k<n;k++){
+     var h=atomicLoad(&clusters[v].head);
+     while h!=0u{
+       let e=h-1u;let u=pathScratch.slots[e].proposal.first;
+       if u!=CLUSTER_NONE&&clusters[u].root==root{
+         var value=clusterResponse(u,-pathNodes[e].seam);
+         value[0]+=pathScratch.slots[e].proposal.inputMean;
+         let old=pathScratch.slots[e].proposal.solvedRadiance;
+         let gain=pathScratch.slots[e].proposal.solvedGain;
+         change=max(change,abs(value[0]-old)/(1.+abs(old)));
+         change=max(change,abs(value[1]-gain)/(1.+abs(gain)));
+         pathScratch.slots[e].proposal.solvedRadiance=value[0];
+         pathScratch.slots[e].proposal.solvedGain=value[1];
+       }
+       h=pathScratch.slots[e].proposal.right;
+     }
+     v=clusters[v].next;
+   }
+   if all(change<vec3f(1e-5)){stable=true;break;}
+ }
+ if !stable {clusters[root].coupling=vec3f(2);return;}
+ var sum=vec3f(0);var derivative=vec3f(0);
+ for(var k=0u;k<n;k++){
+   let value=clusterResponse(v,pathRead(clusterPoint(v)).directionOutgoing);
+   clusters[v].source=value[0];clusters[v].coupling=value[1];
+   sum+=value[0];derivative+=value[1];v=clusters[v].next;
+ }
+ if !all(abs(sum)<vec3f(1e18))||!all(derivative>=vec3f(1)){clusters[root].coupling=vec3f(2);return;}
+ for(var k=0u;k<n;k++){
+   let w=(clusters[v].coupling-1.)/derivative;
+   clusters[v].source-=w*sum;clusters[v].coupling=w;
+   pathScratch.slots[atomicLoad(&clusters[v].head)-1u].proposal.optical=1u;
+   v=clusters[v].next;
+ }
+}
+// Eliminate (I - T) for small groups. Each RGB row retains its gain at
+// the actual verified incident direction. Solve a second right hand side
+// for the response to a uniform perturbation of the incoming source.
+// Missing edges have zero coefficients. This never invents visibility.
+@compute @workgroup_size(64) fn clusterEliminate(@builtin(global_invocation_id) id:vec3u){
+ let i=id.x;if i>=2u*pathStage.params.w||clusters[i].root!=i{return;}
+ let n=clusters[i].size;if n<2u{return;}
+ var memberId=i;
+ for(var j=0u;j<n;j++){
+   if pathScratch.slots[atomicLoad(&clusters[memberId].head)-1u].proposal.optical!=0u{
+      clusterAngular(i,n);return;
+   }
+   memberId=clusters[memberId].next;
+ }
+ if n>8u{return;}
+ var index:array<u32,8>;var v=i;
+ for(var k=0u;k<n;k++){index[k]=v;v=clusters[v].next;}
+ var matrix:array<vec3f,64>;var x:array<vec3f,8>;var y:array<vec3f,8>;
+ var simple=true;
+ for(var r=0u;r<n;r++){
+   let member=index[r];let dst=clusterPoint(member);
+   let head=atomicLoad(&clusters[member].head)-1u;
+   x[r]=pathScratch.slots[head].proposal.direct;
+   y[r]=vec3f(1);
+   var first=vec3f(-1);
+   for(var c=0u;c<n;c++){
+     if r==c{matrix[8u*r+c]=vec3f(1);continue;}
+     let h=clusterEdge(vec2u(clusterPoint(index[c]),dst),0u);
+     if h==0u{simple=false;continue;}
+     let w=pathScratch.slots[h-1u].proposal.gain;
+     if first.x<0.{first=w;}
+     if any(first!=w){simple=false;}
+     matrix[8u*r+c]=-w;
+   }
+ }
+ if simple{return;}
+ // For a finite nonnegative transport inverse, all pivots are positive.
+ // Signal a singular block to clusterSolve for ordinary chain fallback.
+ for(var k=0u;k<n;k++){
+   let pivot=matrix[8u*k+k];
+   if !all(pivot>vec3f(1e-5)){clusters[i].coupling=vec3f(2);return;}
+   let inv=vec3f(1)/pivot;
+   x[k]*=inv;y[k]*=inv;
+   for(var c=k+1u;c<n;c++){matrix[8u*k+c]*=inv;}
+   for(var r=0u;r<n;r++){
+     if r==k{continue;}
+     let a=matrix[8u*r+k];x[r]-=a*x[k];y[r]-=a*y[k];
+     for(var c=k+1u;c<n;c++){matrix[8u*r+c]-=a*matrix[8u*k+c];}
+   }
+ }
+ var light=vec3f(0);var sensitivity=vec3f(0);
+ for(var j=0u;j<n;j++){light+=x[j];sensitivity+=y[j];}
+ if !all(abs(light)<vec3f(1e18))||!all(sensitivity>=vec3f(1)){clusters[i].coupling=vec3f(2);return;}
+ // Preserve x and dx/dD=y in the existing affine root interface.
+ for(var j=0u;j<n;j++){
+   let w=(y[j]-vec3f(1))/sensitivity;
+   clusters[index[j]].source=x[j]-w*light;
+   clusters[index[j]].coupling=w;
+ }
 }
 // Each child contributes its own affine response just once. Non-root
 // slots hold the coefficients for the parent. Only the final root closes
@@ -293,13 +515,16 @@ fn clusterTrace(s:HistorySample)->u32{
  if !all(abs(radiance)<vec3f(1e18)){return;}
  // Match the member anchors independently of hash placement, branch
  // grouping and changes to the radiance observation counters.
- var v=i;var anchor=i;var identity=0u;
+ var v=i;var anchor=i;var identity=0u;var quality=0.;
+ let reuse=atomicLoad(&pathScratch.regroup)==0u||clusters[i].branch.first==CLUSTER_NONE;
  for(var j=0u;j<clusters[i].size;j++){
    let head=atomicLoad(&clusters[v].head);
+   if reuse{quality+=clusters[v].quality;}
    identity^=pathHash(clusterPoint(v)^pathScratch.slots[head-1u].proposal.left);
    if clusterPoint(v)<clusterPoint(anchor){anchor=v;}
    v=clusters[v].next;
  }
+ if reuse{clusters[i].quality=quality/f32(clusters[i].size);}
  let handle=clusters[anchor].previous;
  var previous=0u;var age=1u;
  clusters[i].trend=array<f32,16>();
@@ -309,7 +534,8 @@ fn clusterTrace(s:HistorySample)->u32{
    if old.identity==identity&&old.size==clusters[i].size{
      clusters[i].trend=old.trend;
      if motionStep(){
-       let prediction=temporalStep(old.response,old.total,response,radiance,old.trend,pathStage.dt);
+       let velocity=clusterVelocity(i,clusters[i].size,radiance,response);
+       let prediction=temporalRates(old.response,old.total,response,radiance,old.trend,pathStage.dt,velocity.gain,velocity.light,velocity.valid);
        clusters[i].trend=prediction.trend;
        clusters[i].response=prediction.gain;
        // Combine the predicted total and the feedback response to the new source.
@@ -413,30 +639,54 @@ fn clusterExit(i:u32)->vec3f{
  }
  return clusters[i].source+clusters[i].coupling*residentClusters[slot].total;
 }
+fn clusterDirectionalExit(i:u32,wo:vec3f)->vec3f{
+ let head=atomicLoad(&clusters[i].head)-1u;
+ if pathScratch.slots[head].proposal.optical==0u{return clusterExit(i);}
+ let anchor=clusters[i].source+clusters[i].coupling*clusters[clusters[i].root].total;
+ return max(vec3f(0),clusterResponse(i,wo)[0]+clusterExit(i)-anchor);
+}
 @compute @workgroup_size(64) fn clusterApply(@builtin(global_invocation_id) id:vec3u){
- let i=id.x;if i>=2u*pathStage.params.w||!clusterActive(i){return;}
+ let i=id.x;if i>=2u*pathStage.params.w{return;}
+ if i<pathStage.params.w{
+   let pair=clusterTopology(i);
+   atomicStore(&clusters[i].vote,pair.x);
+   atomicStore(&clusters[i+pathStage.params.w].vote,pair.y);
+ }
+ if !clusterActive(i){return;}
  let root=clusters[i].root;
  if !motionStep()&&!beforeEdit()&&!afterEdit()&&clusters[root].previous==clusters[root].stamp{return;}
  let point=clusterPoint(i);
  let old=pathRead(point);var updated=old;
  let head=atomicLoad(&clusters[i].head);
- var h=head;var sum=vec3f(0);
+ var h=head;var sum=vec3f(0);var product=vec3f(0);var delta=DeliveredLight();
  while h!=0u{
    let e=h-1u;let originSlot=pathScratch.slots[e].proposal.first;
    var input=pathScratch.slots[e].proposal.inputMean;
-   if originSlot!=CLUSTER_NONE&&clusters[originSlot].root==root{input=clusterExit(originSlot);}
-   sum+=input;
-   if !beforeEdit()&&!afterEdit()&&!motionStep(){updated=pathObserved(updated,input,pathNodes[e].seam);}
+   if originSlot!=CLUSTER_NONE&&clusters[originSlot].root==root{
+      input=clusterExit(originSlot);
+      if pathScratch.slots[head-1u].proposal.optical!=0u{
+         let anchor=clusters[originSlot].source+clusters[originSlot].coupling*clusters[root].total;
+         input=max(vec3f(0),input+pathScratch.slots[e].proposal.solvedRadiance-anchor);
+      }else{
+         input+=pathScratch.slots[e].proposal.inputMean;
+      }
+   }
+   let gain=pathMaterialGain(old,pathNodes[e].seam,old.directionOutgoing);
+   sum+=input;product+=gain*input;
+   if beforeEdit(){pathScratch.slots[e].proposal.lastProduct=input;}
+   if afterEdit(){
+     let diff=input-pathScratch.slots[e].proposal.lastProduct;
+     delta.incident+=diff;delta.product+=gain*diff;
+   }
+   if !beforeEdit()&&!afterEdit()&&!motionStep(){updated=pathObserved(updated,input,pathNodes[e].seam,e);}
    h=pathScratch.slots[e].proposal.right;
  }
- if !beforeEdit(){
-   let correction=pathSignal(point,sum/f32(atomicLoad(&clusters[i].degree)));
-   if motionStep(){updated=shiftIncident(old,correction);}
- }
- if beforeEdit(){pathScratch.slots[head-1u].proposal.gain=sum;return;}
+ if beforeEdit(){return;}
+ let degree=f32(atomicLoad(&clusters[i].degree));
+ let correction=pathSignal(point,sum/degree,product/degree);
+ if motionStep(){updated=shiftIncident(old,correction);}
  if afterEdit(){
-   let delta=(sum-pathScratch.slots[head-1u].proposal.gain)/f32(atomicLoad(&clusters[i].degree));
-   updated=shiftIncident(old,delta);
+   updated=shiftIncident(old,DeliveredLight(delta.incident/degree,delta.product/degree));
  }
  pointPoolWrite(point,auxSparseEncode(updated));
 }

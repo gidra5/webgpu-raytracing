@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createGPU } from '../src/gpu';
-import { defaultSettings, ShadingModel } from '../src/store';
+import { defaultSettings } from '../src/store';
 import {
   sparseHistoryLayout,
   sparseRecordFields,
@@ -34,7 +34,6 @@ it.each([91, 92])(
     );
     const settings = structuredClone(defaultSettings);
     settings.gi.enabled = false;
-    settings.shadingModel = ShadingModel.MetallicRoughness;
     settings.gBuffer.layers = 1;
     const shader = secondaryCacheShader(
       settings,

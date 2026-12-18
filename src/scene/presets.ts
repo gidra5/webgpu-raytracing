@@ -1,16 +1,12 @@
 import { loadModels } from './reference';
+import referenceViews from './referenceViews.json';
+import { opticalStressScene, stressIds } from './opticalStress';
 import { createReflectiveRoom, reflectiveRoomObjects } from './reflectiveRoom';
 import {
   createTorusProp,
   torusPropObjects,
   torusPropCamera,
 } from './torusProp';
-import {
-  defaultSettings,
-  ShadingModel,
-  SampleRetention,
-  type AppState,
-} from '../store';
 
 export const referenceObjects = [
   'Light',
@@ -30,33 +26,24 @@ export const referenceCameras: {
   position: number[];
   orientation?: number[];
 }[] = [
-  { name: 'Overview', position: [0, 0, 3] },
+  referenceViews.overview,
   { name: 'Original close view', position: [0, 0, 0] },
   {
     name: 'Left view',
     position: [-0.7, 0, 1],
     orientation: [0, -0.12, 0, 0.99277],
   },
-  { name: 'Reflective room', position: [8.408539, 0, -0.9] },
+  referenceViews.reflective,
   torusPropCamera,
+  referenceViews['mirror-room'],
+  ...stressIds.map((id) => referenceViews[id]),
 ];
+
 export const referencePreset = {
   id: 'reference',
   name: 'Glass and metal reference',
   objects: referenceObjects,
   camera: referenceCameras[0],
-  settings: {
-    ...structuredClone(defaultSettings),
-    shadingModel: ShadingModel.MetallicRoughness,
-    rayBudget: { ...defaultSettings.rayBudget, enabled: true },
-    gi: { ...defaultSettings.gi, enabled: false, bouncesDepth: 8 },
-    pathCache: { ...defaultSettings.pathCache, percent: 5 },
-    gBuffer: {
-      ...defaultSettings.gBuffer,
-      layers: 1,
-      policy: SampleRetention.ReplaceOldest,
-    },
-  },
   ceilingEmission: 3,
 };
 export async function loadReferenceScene() {
@@ -93,6 +80,16 @@ export async function loadReferenceScene() {
     light.color.fill(0);
     light.emission.fill(referencePreset.ceilingEmission);
   }
+  const models = referenceObjects.map((name) => {
+    const model = scene.models.find((m) => m.name === name);
+    if (!model) throw new Error('Missing reference object: ' + name);
+    return model;
+  });
+  for (const id of stressIds) {
+    const test = opticalStressScene(id, scene.materials.length);
+    scene.materials.push(...test.materials);
+    models.push(...test.models);
+  }
   return {
     ...scene,
     name: 'Reference room',
@@ -102,14 +99,6 @@ export async function loadReferenceScene() {
         0, 0, 0, 1,
       ],
     })),
-    models: referenceObjects.map((name) => {
-      const model = scene.models.find((m) => m.name === name);
-      if (!model) throw new Error('Missing reference object: ' + name);
-      return model;
-    }),
+    models,
   };
-}
-export function resetReference(state: AppState) {
-  state.setSettings(structuredClone(referencePreset.settings));
-  state.setCamera(referencePreset.camera.position);
 }

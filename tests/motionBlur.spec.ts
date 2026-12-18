@@ -120,9 +120,9 @@ it('gathers HDR along motion, rejects depth edges, isolates layers and releases 
     };
   });
   gpu.device.pushErrorScope('validation');
-  const frame = async () => {
+  const frame = async (scale=1) => {
     const encoder = gpu.device.createCommandEncoder();
-    blur.encode(encoder);
+    blur.encode(encoder,scale);
     gpu.device.queue.submit([encoder.finish()]);
     return readTexture(gpu, blur.output()!);
   };
@@ -141,6 +141,9 @@ it('gathers HDR along motion, rejects depth edges, isolates layers and releases 
     expect(at(moving, 5, 1)).toBe(0);
     expect(at(moving, 6, 1)).toBeGreaterThan(0);
     expect([...moving].every(Number.isFinite)).toBe(true);
+    // A stationary frame must not use vectors from the preceding move.
+    expect(await frame(0)).toEqual(first);
+    expect(await frame()).toEqual(moving);
     setSettings('motionBlur', 'depthThreshold', 1);
     expect(at(await frame(), 5, 1)).toBeGreaterThan(0);
     setSettings('motionBlur', 'maxRadius', 1);

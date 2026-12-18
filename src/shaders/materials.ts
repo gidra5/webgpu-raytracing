@@ -77,6 +77,11 @@ const materialBody = (
   }
   struct Surface {base:vec3f,emission:vec3f,normal:vec3f,metallic:f32,roughness:f32,transmission:f32,eta:f32}
   fn surfaceAt(hit:BVHIntersectionResult,ray:Ray)->Surface {
+    let face=faces[hit.faceIdx];
+    let mr=materialTexture(materials[face.materialIdx],2u,faceTexture(face,hit.barycentric.yz));
+    return surfaceWithMR(hit,ray,mr);
+  }
+  fn surfaceWithMR(hit:BVHIntersectionResult,ray:Ray,mr:vec4f)->Surface {
     let face=faces[hit.faceIdx];let m=materials[face.materialIdx];let uv=faceTexture(face,hit.barycentric.yz);
     let model=models[hit.objectIdx];
     let normalMatrix=transpose(mat3x3f(model.inverseWorld[0].xyz,model.inverseWorld[1].xyz,model.inverseWorld[2].xyz));
@@ -95,7 +100,6 @@ const materialBody = (
         if dot(mapped,mapped)>1e-20 {n=normalize(mapped); }
       }
     }
-    let mr=materialTexture(m,2u,uv);
     let entering=dot(worldNormalForGeometry(Geometry(ray.pos+ray.dir*hit.barycentric.x,1.,hit.faceIdx,hit.objectIdx)),ray.dir)<0.;
     let ior=max(1.0001,m.ior);
     let roughness=select(clamp(m.roughness*mr.g,.045,1.),0.,m.metallic*mr.b>=1.&&m.roughness*mr.g<=.001);

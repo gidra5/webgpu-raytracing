@@ -8,7 +8,7 @@ import {
 import { specularQueryWGSL } from '../src/rays/connections';
 import { sampleHistoryTypes } from '../src/shaders/sampleHistory';
 import { sparseHistoryLayout, sparseSampleCodec } from '../src/sparseHistory';
-import { defaultSettings, SampleRetention, ShadingModel } from '../src/store';
+import { defaultSettings, SampleRetention } from '../src/store';
 
 function declaration(source: string, name: string) {
   const start = source.indexOf(`fn ${name}(`);
@@ -25,7 +25,6 @@ function declaration(source: string, name: string) {
 
 it('finds staged specular updates by canonical owner without changing spatial-oracle matches or fresh creators', async () => {
   const settings = structuredClone(defaultSettings);
-  settings.shadingModel = ShadingModel.MetallicRoughness;
   settings.gBuffer = {
     layers: 2,
     samples: 1,

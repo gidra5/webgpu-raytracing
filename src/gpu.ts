@@ -725,8 +725,18 @@ export async function createGPU(context: GPUCanvasContext) {
   >();
   const computeVariants = new LRUCache<GPUComputePipeline>(96);
   const renderVariants = new LRUCache<GPURenderPipeline>(24);
-  const linkedModules = new LRUCache<ReturnType<typeof linkComputeModule>>(64);
+  // A resize rebinds both banks. The full transport profile already prepares
+  // 96 asynchronous entries plus synchronous helpers. Allow source variants
+  // that link to the same native pipeline to survive the entire sweep.
+  const linkedModules = new LRUCache<ReturnType<typeof linkComputeModule>>(
+    import.meta.env.DEV && import.meta.env.VITE_LINK_CACHE_CONTROL === '1'
+      ? computeVariants.capacity
+      : 160
+  );
   const pendingCompute = new Map<string, Promise<GPUComputePipeline>>();
+  // A key-only shadow compares the same requests across budget and growth
+  // decisions without running the expensive linker twice.
+  const linkControl = profiling.enabled ? new LRUCache<boolean>(96) : undefined;
   const renderPipeline = (
     x: RenderPipelineDescriptor,
     prev?: GPURenderPipeline
@@ -816,11 +826,20 @@ export async function createGPU(context: GPUCanvasContext) {
       createPipelineBuilder(GPUShaderStage.COMPUTE as unknown as GPUShaderStage)
     );
     const moduleKey = (x.entryPoint ?? 'main') + '\0' + source;
+    if (linkControl) {
+      profiling.count('shader.requests', 1);
+      if (!linkControl.get(moduleKey)) {
+        profiling.count('shader.missesAt96', 1);
+        linkControl.set(moduleKey, true);
+      }
+    }
     const module =
       linkedModules.get(moduleKey) ??
       linkedModules.set(
         moduleKey,
-        linkComputeModule(source, x.entryPoint ?? 'main')
+        profiling.sync('shader.link', () =>
+          linkComputeModule(source, x.entryPoint ?? 'main')
+        )
       );
     const code = module.code;
     if (/\bpointPool\s*:\s*PointPool\b/.test(code)) {
@@ -1041,6 +1060,7 @@ export async function createGPU(context: GPUCanvasContext) {
       computeVariants.clear();
       renderVariants.clear();
       linkedModules.clear();
+      linkControl?.clear();
       pendingCompute.clear();
       for (const resource of resources) resource.destroy();
       resources.clear();

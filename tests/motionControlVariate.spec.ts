@@ -173,7 +173,7 @@ it('preserves the sampled true integral when proxy radius, taps and depth reject
             `fn motionVector(p:vec2i,layer:u32,valid:bool)->vec4f{return vec4f(8,0,select(2.0,3.0,p.x>2),1);}`,
         },
         () => `fn trueMotionSample(pixel:vec2u,layer:u32,seed:u32)->vec3f {
-      let u=motionTrace.time;return vec3f(u*u,select(0.0,1.0,u>0.37),u);
+      let u=shutterTime;return vec3f(u*u+motionView[3].x,select(0.0,1.0,u>0.37),u);
     }`
       ),
     };
@@ -213,6 +213,46 @@ it('preserves the sampled true integral when proxy radius, taps and depth reject
       for (let x = 0; x < width; x++)
         for (let c = 0; c < 3; c++)
           expect(output[x * 4 + c]).toBeCloseTo(expected[c], 5);
+    }
+    const pose = (x: number) => ({
+      position: [x, 0, 0],
+      orientation: [0, 0, 0, 1],
+    });
+    const draw = (
+      cohort: number,
+      time: number,
+      camera?: {
+        from: ReturnType<typeof pose>;
+        to: ReturnType<typeof pose>;
+        span: number;
+      }
+    ) => {
+      const encoder = gpu.device.createCommandEncoder();
+      blur.encodeTrace(encoder, time, mat4.create(), 7, {
+        stream: 82,
+        cohort,
+        strata: 2,
+        camera,
+      });
+      gpu.device.queue.submit([encoder.finish()]);
+    };
+    draw(1, 0.5, { from: pose(0), to: pose(1), span: 1 });
+    const pixels = await readTexture(gpu, blur.sampleTexture()!);
+    const timesSeen = new Set<number>();
+    for (let i = 0; i < pixels.length; i += 4) {
+      const t = pixels[i + 3];
+      timesSeen.add(t);
+      expect(t).toBeGreaterThanOrEqual(0.5);
+      expect(t).toBeLessThan(1);
+      expect(pixels[i]).toBeCloseTo(t * t + 0.5 + t, 5);
+    }
+    expect(timesSeen.size).toBe(width);
+    for (let i = 0; i < 4; i++) draw(i, (i + 0.5) / 4);
+    const animated = await readTexture(gpu, blur.sampleTexture()!);
+    for (let i = 0; i < animated.length; i += 4) {
+      const t = animated[i + 3];
+      expect([0.125, 0.375, 0.625, 0.875]).toContain(t);
+      expect(animated[i]).toBeCloseTo(t * t, 5);
     }
     expect((await gpu.device.popErrorScope())?.message).toBeUndefined();
   } finally {

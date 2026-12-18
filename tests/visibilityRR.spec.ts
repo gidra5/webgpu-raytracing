@@ -8,7 +8,6 @@ import {
   SkyboxType,
   VisibilityMode,
 } from '../src/store';
-import { VISIBILITY_BYTES } from '../src/visibilityCache';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
 
@@ -92,8 +91,6 @@ it('keeps fully blocked lighting black with Keep first at full probability and d
     sampling: {
       visibilityMode: VisibilityMode.RatioRR,
       visibilityCheckProbability: 1,
-      visibilityCellSize: 0.01,
-      visibilityWarmup: 4,
     },
   });
   const renderer = await createRenderer(canvas, state),
@@ -121,7 +118,7 @@ it('keeps fully blocked lighting black with Keep first at full probability and d
   }
 }, 120000);
 
-it('preserves signed RR observations, learns RGB ratios, resets lighting and frees optional resources', async () => {
+it('preserves signed RR observations, falls back to traced lighting for retired visibility modes', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:8px;height:8px';
   document.body.append(canvas);
@@ -143,7 +140,6 @@ it('preserves signed RR observations, learns RGB ratios, resets lighting and fre
     sampling: {
       visibilityMode: VisibilityMode.AssumeVisible,
       visibilityCheckProbability: 0.25,
-      visibilityWarmup: 2,
     },
   });
   const renderer = await createRenderer(canvas, state),
@@ -170,7 +166,11 @@ it('preserves signed RR observations, learns RGB ratios, resets lighting and fre
     expect(Math.abs(sum / 128)).toBeLessThan(6 * Math.sqrt(square / 128 / 128));
     const saved = await renderer.inspectSamples(4, 4);
     expect(saved.samples).toHaveLength(1);
-    for (const mode of [VisibilityMode.RatioRR, VisibilityMode.RatioScale]) {
+    for (const mode of [
+      VisibilityMode.RatioRR,
+      VisibilityMode.AdaptiveRatioRR,
+      VisibilityMode.RatioScale,
+    ]) {
       state.setSettings({ sampling: { visibilityMode: mode } });
       for (let i = 0; i < 8; i++) {
         const color = await capture();
@@ -182,7 +182,7 @@ it('preserves signed RR observations, learns RGB ratios, resets lighting and fre
         state.runtime.memory?.resources.find(
           (r) => r.label === 'Visibility ratio learning'
         )?.bytes
-      ).toBe(VISIBILITY_BYTES);
+      ).toBeUndefined();
     }
     await renderer.loadScene(fixture(true));
     let blue = 0;
@@ -195,18 +195,7 @@ it('preserves signed RR observations, learns RGB ratios, resets lighting and fre
       }
     }
     expect(blue).toBeGreaterThan(0);
-    let expectedBlue = 0;
-    for (let y = 0; y < 128; y++)
-      for (let x = 0; x < 128; x++) {
-        const dx = -2.25 + ((x + 0.5) * 0.5) / 128 - 0.25,
-          dy = -0.25 + ((y + 0.5) * 0.5) / 128 - 0.25;
-        expectedBlue +=
-          ((6 / Math.PI / (1 + dx * dx + dy * dy) ** 2) * 0.25) / 128 ** 2;
-      }
-    expect(Math.abs(blue / 32 - expectedBlue)).toBeLessThan(
-      expectedBlue * 0.005
-    );
-    // Real primary/rescue bindings must also fit with the optional predictor.
+    // The fallback also works with secondary planes.
     state.setSettings({
       sampling: { visibilityMode: VisibilityMode.RatioRR },
       reprojection: { secondaryPlanes: true, secondaryDepthResolution: 32 },
@@ -227,7 +216,7 @@ it('preserves signed RR observations, learns RGB ratios, resets lighting and fre
   }
 }, 180000);
 
-it('renders clean analytic diffuse triangle lighting with paired ratio shadows and independent RR correction', async () => {
+it('uses traced area lighting for saved analytic-diffuse settings', async () => {
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'width:8px;height:8px';
   document.body.append(canvas);
@@ -246,7 +235,7 @@ it('renders clean analytic diffuse triangle lighting with paired ratio shadows a
       policy: SampleRetention.ReplaceOldest,
     },
     gi: { enabled: false, bouncesDepth: 1 },
-    sampling: { visibilityMode: VisibilityMode.Off, visibilityWarmup: 2 },
+    sampling: { visibilityMode: VisibilityMode.Off },
   });
   state.setCamera([0, 0, -1.5]);
   const scene = fixture();
@@ -270,48 +259,13 @@ it('renders clean analytic diffuse triangle lighting with paired ratio shadows a
   };
   try {
     await renderer.loadScene(scene);
-    let expected = 0;
-    const N = 256;
-    for (let y = 0; y < N; y++)
-      for (let x = 0; x < N; x++) {
-        const dx = -4 + ((x + 0.5) * 8) / N - 0.0625,
-          dy = -4 + ((y + 0.5) * 8) / N - 0.0625;
-        expected +=
-          ((6 / Math.PI / (1 + dx * dx + dy * dy) ** 2) * 64) / N ** 2;
-      }
-    const first = await capture();
-    expect(Math.abs(first - expected)).toBeLessThan(0.002);
-    for (let i = 0; i < 8; i++) expect(await capture()).toBe(first);
-    // RR on an analytic baseline must also stay noise-free when visibility is 1.
-    state.setSettings({
-      sampling: { visibilityMode: VisibilityMode.AssumeVisible },
-    });
-    for (let i = 0; i < 8; i++) expect(await capture()).toBe(first);
-    state.setSettings({ sampling: { visibilityMode: VisibilityMode.RatioRR } });
-    // Cold predictors seed physical traced observations rather than signed U-F
-    // residuals. Once warm, a fully visible ratio is exactly 1 and noise-free.
-    for (let i = 0; i < 2; i++) expect(await capture()).toBeGreaterThan(0);
-    for (let i = 0; i < 8; i++) expect(await capture()).toBe(first);
-    // A receiver normal whose horizon cuts the light exercises polygon clipping.
-    scene.models[0].normals = [vec3.fromValues(1, 0, 0)];
+    const legacy = await capture();
+    expect(legacy).toBeGreaterThan(0);
+    expect(Number.isFinite(legacy)).toBe(true);
+    // Same seed and geometry must produce the ordinary area-sampling result.
+    state.setSettings({ meshLightSampling: MeshLightSampling.Area });
     await renderer.loadScene(scene);
-    expected = 0;
-    for (let y = 0; y < N; y++)
-      for (let x = 0; x < N; x++) {
-        const dx = -4 + ((x + 0.5) * 8) / N - 0.0625,
-          dy = -4 + ((y + 0.5) * 8) / N - 0.0625;
-        expected +=
-          ((((6 / Math.PI) * Math.max(0, dx)) / (1 + dx * dx + dy * dy) ** 2) *
-            64) /
-          N ** 2;
-      }
-    // Changing the normals resets learning. This horizon rejects some light
-    // draws, so allow enough positive-energy checks to warm its new ratio.
-    for (let i = 0; i < 32; i++)
-      expect(Number.isFinite(await capture())).toBe(true);
-    const grazing = await capture();
-    expect(Math.abs(grazing - expected)).toBeLessThan(0.002);
-    for (let i = 0; i < 4; i++) expect(await capture()).toBe(grazing);
+    expect(await capture()).toBeCloseTo(legacy, 5);
   } finally {
     await renderer.dispose();
     state.disposeState();

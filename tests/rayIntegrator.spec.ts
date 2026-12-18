@@ -95,7 +95,7 @@ it.each([
     const layout = rayObservationLayout(bounces, progressive);
     const common = /* wgsl */ `
     ${structs}${rng}
-    struct Surface{base:vec3f,emission:vec3f,normal:vec3f,metallic:f32,roughness:f32}
+    struct Surface{base:vec3f,emission:vec3f,normal:vec3f,metallic:f32,roughness:f32,transmission:f32}
     struct BSDFSample{direction:vec3f,weight:vec3f,pdf:f32,delta:bool}
     struct BVHIntersectionResult{hit:bool,barycentric:vec3f,faceIdx:u32,objectIdx:u32}
     struct Interval{min:f32,max:f32}
@@ -103,7 +103,8 @@ it.each([
     var<private> counter:u32;var<private> layer:u32;var<private> surfaceLod:f32;
     var<private> materials:array<Material,3>;var<private> faces:array<Face,2>;var<private> models:array<Model,1>;var<private> bvhFaces:array<u32,4>;
     var<private> auditing:bool;var<private> observation:u32;var<private> referenceMode:bool;
-    ${jobSamplingModule(SamplingMethod.WhiteNoise)}
+    // White noise needs no Sobol table. Keep fixture-private storage below Tint’s 32 KiB limit.
+    ${jobSamplingModule(SamplingMethod.WhiteNoise).replace('sobol:array<vec4u,2048>', 'sobol:array<vec4u,1>')}
     fn initFixture(frame:u32){
       viewport=vec2u(8u+frame%3u,8u);sampling.sequence=vec4u(712u,frame,frame*3u,${SamplingMethod.WhiteNoise}u);
       materials[2].roughness=2.;materials[2].color=vec3f(1,2,3);materials[2].textureTransforms[0]=vec4f(-.5,0,-.5,0);
@@ -117,9 +118,9 @@ it.each([
       if auditing{atomicAdd(&audit[observation],1u);}
       var hit:BVHIntersectionResult;var best=interval.max;
       ${bounces === 1 ? 'if observation==2u&&ray.pos.z< -1.{return hit;}' : ''}
-      // For the reference path, replace the first retained endpoint by an
-      // equal-radiance environment exit. Other observations trace fresh suffixes.
-      ${progressive ? 'if referenceMode&&ray.dir.x>.5&&ray.pos.x<.005{return hit;}' : ''}
+      // Shade the cached endpoint normally, then represent its indirect
+      // contribution by a unit-weight exit into the known environment.
+      ${progressive ? 'if referenceMode&&observation==0u&&sampleContext.vertex==2u{return hit;}' : ''}
       if abs(ray.dir.z)>1e-7{let t=(-2.-ray.pos.z)/ray.dir.z;if t>max(interval.min,.00001)&&t<best{best=t;hit=BVHIntersectionResult(true,vec3f(t,.25,.25),0u,0u);}}
       if abs(ray.dir.x)>1e-7{let t=(2.-ray.pos.x)/ray.dir.x;if t>max(interval.min,.00001)&&t<best{hit=BVHIntersectionResult(true,vec3f(t,.25,.25),1u,0u);}}
       return hit;
@@ -130,12 +131,13 @@ it.each([
     fn rayGeometryIntersectBVH(ray:Ray,interval:Interval)->BVHIntersectionResult{return scene(ray,interval);}
     fn textureLOD(hit:BVHIntersectionResult,ray:Ray)->f32{return .25;}
     fn surfaceAt(hit:BVHIntersectionResult,ray:Ray)->Surface {
-      return Surface(select(vec3f(.8,.6,.4),vec3f(.5,.7,.9),hit.faceIdx==1u),vec3f(.1,.2,.3),faces[hit.faceIdx].plane,-1.,.5);
+      return Surface(select(vec3f(.8,.6,.4),vec3f(.5,.7,.9),hit.faceIdx==1u),vec3f(.1,.2,.3),faces[hit.faceIdx].plane,-1.,.5,0.);
     }
     fn offsetRay(point:vec3f,normal:vec3f)->vec3f{return point+normal*.0001;}
     fn brdf(surface:Surface,view:vec3f,direction:vec3f)->vec3f{return surface.base*INV_PI;}
     fn bsdfPDF(surface:Surface,view:vec3f,direction:vec3f)->f32{return 1.;}
     fn sampleBSDF(surface:Surface,view:vec3f)->BSDFSample {
+      ${progressive ? 'if referenceMode&&observation==0u&&sampleContext.vertex==1u{return BSDFSample(vec3f(-1,0,0),vec3f(1),1.,false);}' : ''}
       let uv=sample2D(16u);
       let direction=normalize(select(vec3f(-1,0,-1),vec3f(1,0,1),surface.normal.z>.5));
       return BSDFSample(direction,surface.base*(.5+.5*uv.x),1.,false);
@@ -193,6 +195,16 @@ it.each([
         rayJob.data.ray=Ray(vec3f(f32(serial)*.01,0,0),vec3f(0,0,-1));
         ${bounces === 1 ? `if serial==4u{let position=vec3f(.04,0,-2);let ray=Ray(position+vec3f(0,0,1),vec3f(0,0,-1));let hit=BVHIntersectionResult(true,vec3f(1,.25,.25),0u,0u);rayJob.data.ray=ray;rayJob.data.surface=surfaceAt(hit,ray);rayJob.data.point=vec4f(offsetRay(position,vec3f(0,0,1)),0);rayJob.data.geometric=vec4f(0,0,1,.25);rayJob.data.vertices[0].point=vec4f(position,.25);rayJob.data.vertices[0].identity=vec4u(0,0,1,0);rayJob.data.stage.x=1u;}` : ''}
         output[serial*4u]=vec4f(f32(waveParameters.frame),0,0,0);return true;
+      }
+      struct FixtureFrame{counter:u32}
+      var<private> frame:FixtureFrame;
+      var<private> viewMatrix:mat4x4f;
+      const cameraRayZ=1.;
+      fn cameraFilmCoordinates(p:vec2f)->vec2f{return p;}
+      fn rayReceiverKey(p:vec3f,eye:vec3f,face:u32,object:u32)->u32{return object;}
+      fn rayRequestReceiver(key:u32,stamp:u32){}
+      fn rayReceiver(hit:BVHIntersectionResult,ray:Ray,s:Surface,width:f32,check:bool)->vec4f{
+        let value=rayCachedRadiance(hit,ray);return vec4f(value.radiance,f32(value.found));
       }
       fn rayCachedRadiance(hit:BVHIntersectionResult,ray:Ray)->RayCachedRadiance{return RayCachedRadiance(ray.dir.x>.5&&ray.pos.x<.005,vec3f(.3,.6,.9));}
       fn rayPublishObservation(slot:u32){let job=rayJob.data;output[rayJob.serial*4u+1u]=vec4f(job.terminal.xyz,f32(job.stage.w));if job.stage.w>1u{output[rayJob.serial*4u+3u]=job.vertices[1].local;}}
@@ -266,7 +278,7 @@ it.each([
         shader: (x) => `
         ${common}${bindings(x)}${pathtracing(settings, 0)}
         @compute @workgroup_size(8) fn main(@builtin(global_invocation_id) id:vec3u){
-          let serial=id.x;initFixture(u32(output[serial*4u].x));referenceMode=true;beginSampling(vec2u(serial,2u),0u,2u,serial);rng_state=42u^serial;
+          let serial=id.x;observation=serial;initFixture(u32(output[serial*4u].x));referenceMode=true;beginSampling(vec2u(serial,2u),0u,2u,serial);rng_state=42u^serial;
           var hit:BVHIntersectionResult;let ray=Ray(vec3f(f32(serial)*.01,0,0),vec3f(0,0,-1));
           output[serial*4u+2u]=vec4f(tracePath(&hit,ray),0);
         }`,

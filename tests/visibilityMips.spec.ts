@@ -8,7 +8,6 @@ import {
   createAppState,
   ProjectionType,
   SampleRetention,
-  ShadingModel,
   SkyboxType,
 } from '../src/store';
 
@@ -38,7 +37,6 @@ it.each([false, true])(
     state.setSettings({
       resolutionScale: 1,
       debugVisibilityLocal: false,
-      shadingModel: ShadingModel.Diffuse,
       skybox: SkyboxType.None,
       sunIntensity: 0,
       camera: { projectionType: ProjectionType.Perspective },

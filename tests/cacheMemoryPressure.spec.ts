@@ -5,7 +5,6 @@ import {
   cacheRecordWords,
   NormalsType,
   SampleRetention,
-  ShadingModel,
   SkyboxType,
 } from '../src/store';
 import { createTestState } from './support/appState';
@@ -21,7 +20,6 @@ it.each([false, true])(
     document.body.append(canvas);
     const state = createTestState();
     state.setSettings({
-      shadingModel: gi ? ShadingModel.Diffuse : ShadingModel.MetallicRoughness,
       normalsType: NormalsType.Flat,
       skybox: SkyboxType.None,
       sunIntensity: 0,

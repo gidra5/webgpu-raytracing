@@ -32,7 +32,7 @@ The triangle warp now reflects both coordinates when their sum exceeds one. The 
 
 ## Coherent GI
 
-The existing coherent-GI setting and scene defaults remain. Coherent GI intentionally shares a uniform base among an 8×8 tile, with small residual offsets. On that route, uniform input is transformed before cosine mapping; a native cosine direction is never compressed or wrapped as if it were uniform UV.
+The coherent-GI setting carries across scene changes. Coherent GI intentionally shares a uniform base among an 8×8 tile, with small residual offsets. On that route, uniform input is transformed before cosine mapping; a native cosine direction is never compressed or wrapped as if it were uniform UV.
 
 The benchmark-only `sampling.giBlueNoiseBase` option changes the shared tile base to a prepared uniform pair. This tests whether blue-noise bases and coherent traversal complement one another. It does not restore per-pixel spatial blue noise to rays deliberately shared within a tile. Defaults should change only after representative image-quality and timing measurements.
 

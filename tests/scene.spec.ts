@@ -3,8 +3,19 @@ import { describe, it, expect } from 'vitest';
 import { Document, WebIO } from '@gltf-transform/core';
 import { encodeAcceleration } from '../src/scene/accelerationCache';
 import { hierarchyDepth, MESH_BVH_BUILDER } from '../src/bv';
-import { defaultSettings, SamplingMethod, ShadingModel } from '../src/store';
-import { resourcePreferences, settingsForScene } from '../src/scene/catalog';
+import {
+  createAppState,
+  defaultSettings,
+  SamplingMethod,
+  FovOrientation,
+  SkyboxType,
+} from '../src/store';
+import {
+  applyScene,
+  resetScene,
+  sceneCatalog,
+  settingsForScene,
+} from '../src/scene/catalog';
 import { mat4, vec3 } from 'gl-matrix';
 import { sceneFromDocument, loadGLTF } from '../src/scene/gltf';
 import {
@@ -14,45 +25,113 @@ import {
   refitInstances,
 } from '../src/scene/acceleration';
 
-it('selects scene coherence defaults and uses PBR for the glass reference scene', () => {
-  const scene = sceneFromDocument(document().doc);
-  const resources = resourcePreferences({
-    ...structuredClone(defaultSettings),
-    sampling: {
-      ...defaultSettings.sampling,
-      method: SamplingMethod.STBN,
-      giBlueNoiseBase: false,
-    },
-    gi: {
-      ...defaultSettings.gi,
-      enabled: true,
-      bouncesDepth: 3,
-      coherentSampling: false,
-    },
+it('uses the store defaults for Reference room startup and reset', () => {
+  const state = createAppState();
+  const room = sceneFromDocument(document().doc);
+  try {
+    applyScene(state, room, 'reference');
+    expect(state.store).toEqual(defaultSettings);
+    expect(settingsForScene(room, 'reference')).toEqual(defaultSettings);
+    state.setSettings({
+      gi: { bouncesDepth: 7, coherentSampling: false },
+      gBuffer: { layers: 6 },
+      pathCache: { percent: 4 },
+    });
+    resetScene(state, room, 'reference');
+    expect(state.store).toEqual(defaultSettings);
+  } finally {
+    state.disposeState();
+  }
+});
+
+it('keeps renderer controls across scene changes and restores authored lighting and framing', () => {
+  const state = createAppState();
+  const room = sceneFromDocument(document().doc);
+  const dusk = sceneCatalog.find((s) => s.id === 'emerald-dusk')!;
+  expect(dusk).toMatchObject({
+    environmentIntensity: 1,
+    emissiveMultiplier: 5,
+    environment: 'night_sky.hdr',
   });
+  const city = {
+    ...room,
+    environmentURL: dusk.environment,
+    environmentIntensity: dusk.environmentIntensity,
+    cameras: [
+      {
+        name: 'Test',
+        position: [2, 3, 4],
+        orientation: [0, 0, 0, 1],
+        yfov: 1,
+        movementSpeed: 7,
+        focusDistance: 11,
+      },
+    ],
+  };
+  try {
+    resetScene(state, room, 'reference');
+    state.setSettings({
+      sampling: { method: SamplingMethod.STBN },
+      gi: { bouncesDepth: 3, coherentSampling: false },
+      gBuffer: { layers: 4, samples: 2 },
+      performanceBudget: { targetFPS: 45 },
+      rayBudget: { enabled: false, fixed: 1024 },
+      reprojection: { secondaryViews: false },
+      pathCache: { percent: 3 },
+      residuals: { imagePercent: 11 },
+      resolutionScale: 0.75,
+      bloom: { enabled: true },
+      camera: { jitterStrength: 0.5, sensitivity: 0.002 },
+    });
+    const before = JSON.parse(JSON.stringify(state.store));
+    applyScene(state, city, dusk.id);
+    expect(state.store).toEqual({
+      ...before,
+      skybox: SkyboxType.Exr,
+      environmentIntensity: 1,
+      exposure: 256,
+      camera: {
+        ...before.camera,
+        fov: 1,
+        fovOrientation: FovOrientation.Vertical,
+        speed: 7,
+        focusDistance: 11,
+      },
+    });
+    expect(Array.from(state.runtime.position)).toEqual([2, 3, 4]);
+    applyScene(state, { ...city, environmentIntensity: 10000 }, 'emerald-day');
+    expect(state.store).toMatchObject({
+      exposure: 0.0001,
+      environmentIntensity: 10000,
+    });
+    applyScene(state, room, 'reference');
+    expect(state.store).toEqual(before);
+    expect(Array.from(state.runtime.position)).toEqual([0, 0, 3]);
+    resetScene(state, city, dusk.id);
+    expect(state.store).toEqual(settingsForScene(city, dusk.id));
+    expect(state.store).toMatchObject({
+      exposure: 256,
+      gi: defaultSettings.gi,
+      gBuffer: defaultSettings.gBuffer,
+      pathCache: defaultSettings.pathCache,
+    });
+  } finally {
+    state.disposeState();
+  }
+});
+
+it('offers the same renderer defaults for every scene regardless of triangle count', () => {
+  const scene = sceneFromDocument(document().doc);
   const large = {
     ...scene,
     models: Array.from({ length: 100001 }, () => scene.models[0]),
     cameras: [{ name: 'Test', position: [0, 0, 3], orientation: [0, 0, 0, 1] }],
   };
-  const selected = settingsForScene(large, 'sponza', resources);
-  expect(selected.sampling.method).toBe(SamplingMethod.STBN);
-  expect(selected.gi).toMatchObject({
-    enabled: true,
-    bouncesDepth: 3,
-    coherentSampling: true,
+  const reference = settingsForScene(scene, 'reference');
+  expect(settingsForScene(large, 'bistro-interior')).toEqual({
+    ...reference,
+    camera: expect.any(Object),
   });
-  const reference = settingsForScene(scene, 'reference', {
-    ...resources,
-    gi: { ...resources.gi, coherentSampling: true },
-  });
-  expect(reference.gi).toMatchObject({
-    enabled: false,
-    bouncesDepth: 8,
-    coherentSampling: false,
-  });
-  expect(reference.shadingModel).toBe(ShadingModel.MetallicRoughness);
-  expect(reference).not.toHaveProperty('directionalSamples');
 });
 
 function document() {

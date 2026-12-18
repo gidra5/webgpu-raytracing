@@ -75,8 +75,8 @@ fn segmentBox(h:u32)->Obstacle{
  if !pathAlive(pair.x)||!pathAlive(pair.y){return;}
  let p=pathRead(pair.x);let q=pathRead(pair.y);
  if p.objectIdx==0xffffffffu||q.objectIdx==0xffffffffu{return;}
- let a=offsetRay(p.position,directionalNormal(p));
- let b=offsetRay(q.position,directionalNormal(q)*select(1.,-1.,abs(q.directionPDF)==2.));
+ let a=offsetRay(shiftedOrigin(p,pathNodes[i].donorUV),directionalNormal(p));
+ let b=offsetRay(q.position,pathReceiverNormal(q,pathNodes[i].seam));
  inverseTree.segments[i]=Segment(a,0u,b,1u);
  let center=.5*(a+b);segmentInclude(0u,center,center);
  // A moving endpoint changes the entire segment, even for a static blocker.
@@ -87,16 +87,18 @@ fn segmentBox(h:u32)->Obstacle{
  let s=inverseTree.segments[i];if s.valid==0u{return;}
  let scene=segmentBox(0u);
  let unit=(.5*(s.a+s.b)-scene.lo)/max(scene.hi-scene.lo,vec3f(1e-10));
+ let pad=vec3f(.005*distance(s.a,s.b));
  let xyz=vec3u(clamp(unit,vec3f(0),vec3f(.999999))*${2 ** depth}.);
  var h=0u;
  for(var k=${depth}u;k>0u;k--){
    let bit=(xyz>>vec3u(k-1u))&vec3u(1);
    h=8u*h+1u+bit.x+2u*bit.y+4u*bit.z;
-   if h>=${(frontier - 1) / 7}u{segmentInclude(h,s.a,s.b);}
+   if h>=${(frontier - 1) / 7}u{segmentInclude(h,min(s.a,s.b)-pad,max(s.a,s.b)+pad);}
  }
  inverseTree.segments[i].next=atomicExchange(&inverseTree.nodes[h].head,i+1u);
 }
-fn crossesObstacle(s:Segment,box:Obstacle)->bool{
+fn crossesObstacle(s:Segment,obstacle:Obstacle)->bool{
+ var box=obstacle;let radius=vec3f(.005*distance(s.a,s.b));box.lo-=radius;box.hi+=radius;
  var lo=0.;var hi=1.;
  for(var c=0u;c<3u;c++){
    let d=s.b[c]-s.a[c];

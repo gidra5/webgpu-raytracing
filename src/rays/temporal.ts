@@ -4,6 +4,11 @@
 export const temporalWGSL = /* wgsl */ `
 struct Forecast { gain:vec3f, light:vec3f, trend:array<f32,16> }
 fn temporalStep(oldG:vec3f,oldL:vec3f,newG:vec3f,newL:vec3f,prior:array<f32,16>,dt:f32)->Forecast{
+ return temporalRates(oldG,oldL,newG,newL,prior,dt,vec3f(0),vec3f(0),false);
+}
+// A derivative predicts only a local change. Prefer the observed change
+// across discontinuities, visibility switches and poorly conditioned solves.
+fn temporalRates(oldG:vec3f,oldL:vec3f,newG:vec3f,newL:vec3f,prior:array<f32,16>,dt:f32,rateG:vec3f,rateL:vec3f,driven:bool)->Forecast{
  var result=Forecast(newG,newL,array<f32,16>());
  if !(dt>=1e-5&&dt<=.25){return result;}
  let n=prior[15];
@@ -15,7 +20,9 @@ fn temporalStep(oldG:vec3f,oldL:vec3f,newG:vec3f,newL:vec3f,prior:array<f32,16>,
    // Predict before incorporating the measured slope. Condition radiance
    // on the observed throughput innovation, with a regularized denominator.
    let predG=oldG[c]+dt*g;let predL=oldL[c]+dt*l;
-   let dg=(newG[c]-oldG[c])/dt;let dl=(newL[c]-oldL[c])/dt;
+   let x=(newG[c]-oldG[c])/dt;let y=(newL[c]-oldL[c])/dt;
+   let dg=select(x,rateG[c],driven&&abs(rateG[c]-x)*dt<.1*max(.001,abs(newG[c])));
+   let dl=select(y,rateL[c],driven&&abs(rateL[c]-y)*dt<.1*max(.001,abs(newL[c])));
    let eg=dg-g;let el=dl-l;
    let denom=vg+.01*g*g+1e-6;
    let regression=crossGL/denom;

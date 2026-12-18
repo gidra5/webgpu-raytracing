@@ -1,6 +1,6 @@
 import { createGPU } from '../../src/gpu';
 import { createSceneUploader } from '../../src/scene/upload';
-import { loadReferenceScene, referencePreset } from '../../src/scene/presets';
+import { loadReferenceScene } from '../../src/scene/presets';
 import {
   loadCatalogScene,
   sceneCamera,
@@ -75,10 +75,7 @@ export async function benchmarkRasterBatches(
     await gpu.device.queue.onSubmittedWorkDone();
     const sceneUploadWallMs = performance.now() - uploadStart,
       sceneGpuBytes = gpu.memoryBytes;
-    const settings =
-      sceneId === 'reference'
-        ? structuredClone(referencePreset.settings)
-        : settingsForScene(source, sceneId);
+    const settings = settingsForScene(source, sceneId);
     const camera =
       sceneId === 'reference'
         ? { position: [8.408539, 0, -0.9], orientation: undefined }

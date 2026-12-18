@@ -34,7 +34,6 @@ export function createBloom(
         sensitivity: undefined,
       },
       radiance: {
-        shadingModel: settings.shadingModel,
         skybox: settings.skybox,
         environmentIntensity: settings.environmentIntensity,
         sunIntensity: settings.sunIntensity,

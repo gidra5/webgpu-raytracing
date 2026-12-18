@@ -181,14 +181,16 @@ it('reserves fewer path slots under pressure and holds the new tier until recove
 it('only stalls point growth under sustained maintenance pressure', () => {
   const c = new FrameBudget();
   c.configure(d, 50, 128 * MiB, 1024, 4096);
-  const observe = (i: number, migration: number) =>
+  const observe = (i: number, migration: number, copied = false) =>
     c.observe(
       c.epoch,
       i,
-      c.plan(),
-      { ...zeroTimes(), migration, jobs: 3 },
+      copied
+        ? { ...c.plan(), jobs: 0, connections: 0, reusedPresentation: true }
+        : c.plan(),
+      { ...zeroTimes(), migration, jobs: copied ? 0 : 3 },
       1,
-      true,
+      !copied,
       0,
       clean,
       clean
@@ -197,7 +199,9 @@ it('only stalls point growth under sustained maintenance pressure', () => {
   expect(c.growthPaused).toBe(false);
   for (let i = 2; i < 16; i++) observe(i, 17);
   expect(c.growthPaused).toBe(true);
-  for (let i = 16; i <= 30; i++) observe(i, 1);
+  for (let i = 16; i <= 30; i++) observe(i, 1, true);
+  expect(c.growthPaused).toBe(true);
+  for (let i = 31; i <= 45; i++) observe(i, 1);
   expect(c.growthPaused).toBe(false);
 });
 
@@ -225,3 +229,148 @@ it('amortizes expensive small dispatches without starving the graph or disabling
   expect(jobs.filter((x) => x > 0).length).toBeGreaterThanOrEqual(3);
   expect(jobs.every((x) => x === 0 || x === 4096)).toBe(true);
 });
+
+it('spends more per unit time on the less converged estimate for equal trial variance', () => {
+  const a = { ...clean, noise: 1, uncertainty: 0.6 };
+  const b = { ...a, uncertainty: 0.01 };
+  const x = qualityWeights(a, b, 1),
+    y = qualityWeights(b, a, 1);
+  expect(x.patches).toBeGreaterThan(y.patches);
+  expect(x.image).toBeLessThan(y.image);
+  expect(qualityWeights({ ...b, observations: 1 }, clean, 1).patches).toBe(
+    qualityWeights({ ...clean, noise: 1 }, clean, 1).patches
+  );
+});
+
+it('amortizes expensive camera moves and drains promptly under memory pressure', () => {
+  const c = new FrameBudget();
+  c.configure(d, 50, 128 * MiB, 1024, 4096);
+  const tick = (i: number, moving: boolean, bytes = 32 * MiB) =>
+    c.observe(
+      c.epoch,
+      i,
+      c.plan(),
+      { ...zeroTimes(), migration: 12, jobs: 12 },
+      1,
+      moving,
+      bytes,
+      clean,
+      clean
+    );
+  for (let i = 1; i < 7; i++) tick(i, false);
+  expect(c.plan().migrationPeriod).toBe(1);
+  for (let i = 7; i < 15; i++) tick(i, true);
+  expect(c.plan().migrationPeriod).toBe(4);
+  tick(15, true, 128 * MiB);
+  expect(c.plan().migrationPeriod).toBe(1);
+});
+
+it('keeps cheap quality probes live and spaces expensive ones in adjacent pairs', () => {
+  function schedule(cost: number) {
+    const c = new FrameBudget();
+    c.configure(d, 50, 128 * MiB, 1024, 4096);
+    const draws = [];
+    for (let i = 1; i <= 36; i++) {
+      const plan = c.plan(),
+        measure = plan.measure !== false;
+      draws.push(measure);
+      c.observe(
+        c.epoch,
+        i,
+        plan,
+        { ...zeroTimes(), jobs: 10, quality: measure ? cost : 0 },
+        0,
+        false,
+        0,
+        clean,
+        clean,
+        measure
+          ? {
+              mse: 1,
+              standardError: 0,
+              control: 2,
+              variance: 1,
+              energy: 2,
+              count: 256,
+            }
+          : undefined
+      );
+    }
+    return draws.slice(12);
+  }
+  expect(schedule(0.1).every(Boolean)).toBe(true);
+  const draws = schedule(12);
+  expect(draws.map((x, i) => (x ? i : -1)).filter((x) => x >= 0)).toEqual([
+    0, 1, 12, 13,
+  ]);
+});
+
+it('ignores an isolated stall and restores small batches after sustained recovery', () => {
+  const c = new FrameBudget();
+  c.configure(d, 30, 128 * MiB, 2560 * 1440, 102400);
+  let frame = 0;
+  function active(jobMs: number) {
+    for (let i = 0; i < 8; i++) {
+      const w = c.plan();
+      c.observe(
+        c.epoch,
+        ++frame,
+        w,
+        {
+          ...zeroTimes(),
+          migration: 32,
+          jobs: w.jobs ? jobMs : 0,
+        },
+        1,
+        true,
+        0,
+        clean,
+        clean
+      );
+      if (w.jobs) return w.jobs;
+    }
+    throw Error('No active batch within eight frames');
+  }
+  for (let i = 0; i < 12; i++) active(28);
+  expect(active(100)).toBe(1024);
+  expect(active(23)).toBe(1024);
+  expect(active(42)).toBe(1024);
+  expect(active(42)).toBe(1024);
+  for (let i = 0; i < 4; i++) expect(active(23)).toBe(512);
+  expect(active(23)).toBe(1024);
+});
+
+it.each([
+  { jobMs: 28, expected: 1024 },
+  { jobMs: 42, expected: 256 },
+])(
+  'bounds correction weights and amortizes $jobMs ms job batches',
+  ({ jobMs, expected }) => {
+    const c = new FrameBudget();
+    c.configure(d, 30, 128 * MiB, 57600, 4096);
+    const counts: number[] = [];
+    for (let i = 1; i <= 70; i++) {
+      const w = c.plan();
+      c.observe(
+        c.epoch,
+        i,
+        w,
+        {
+          ...zeroTimes(),
+          migration: i === 5 ? 1100 : 15,
+          jobs: w.jobs ? jobMs : 0,
+          image: w.image * 200,
+        },
+        1,
+        true,
+        0,
+        clean,
+        clean
+      );
+      expect(w.image).toBeGreaterThanOrEqual(1 / 32);
+      if (i >= 30 && w.jobs) counts.push(w.jobs);
+    }
+    expect(counts.length).toBeGreaterThan(1);
+    expect(counts.at(-1)).toBe(expected);
+  }
+);

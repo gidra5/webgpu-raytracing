@@ -1,3 +1,4 @@
+import { ReturnMeter, type Trial, type ErrorEstimate } from './onlineError';
 // Inputs to the controller are completed frames. Keep the decision with its
 // feedback slot so a late readback never trains against a newer allocation.
 export const stages = [
@@ -8,8 +9,10 @@ export const stages = [
   'patches',
   'propagation',
   'presentation',
+  'composition',
   'reconstruction',
   'image',
+  'quality',
   'effects',
 ] as const;
 export type Stage = (typeof stages)[number];
@@ -22,11 +25,19 @@ export type Rates = {
   image: number;
   propagation: number;
 };
-export type Work = Rates & { connections: number };
+export type Work = Rates & {
+  connections: number;
+  migrationPeriod?: number;
+  trial?: Trial;
+  measure?: boolean;
+  reusedPresentation?: boolean;
+};
 export interface Quality {
   bias: number;
   noise: number;
   observations: number;
+  // Average relative standard error of the accumulated control correction.
+  uncertainty?: number;
 }
 export interface BudgetReport {
   frame: number;
@@ -43,6 +54,10 @@ export interface BudgetReport {
   work: Work;
   graph: Quality;
   image: Quality;
+  error?: ErrorEstimate;
+  lastProbe?: { frame: number; value: ErrorEstimate };
+  history?: { reuse: number; age: number; newFraction: number; count: number };
+  returns?: Partial<Record<keyof Rates, ReturnType<ReturnMeter['result']>>>;
   limited: boolean;
   resets: number;
 }
@@ -106,10 +121,16 @@ export function qualityWeights(
   // small mean favors direct image samples. Short reuse lifetimes discount
   // the future value of connections and graph probes.
   const durable = 0.4 + 0.6 * life;
+  // For equal one-trial variance, additional rays are most useful in the
+  // less converged population. Keep a floor for rare paths and moving views.
+  const urgency = (q: Quality) =>
+    q.observations < 8 || q.uncertainty === undefined
+      ? 1
+      : 0.5 + (1.5 * q.uncertainty) / (0.1 + q.uncertainty);
   return {
     jobs: 1 + durable * (image.bias + 0.5 * graph.bias),
-    patches: durable * (0.6 + graph.bias + graph.noise * 0.5),
-    image: 0.8 + image.noise + image.bias * (1 - life),
+    patches: durable * (0.6 + graph.bias + graph.noise * 0.5) * urgency(graph),
+    image: (0.8 + image.noise + image.bias * (1 - life)) * urgency(image),
     propagation: durable * (0.5 + graph.bias * 0.6),
   };
 }
@@ -124,12 +145,31 @@ export class FrameBudget {
   private key = '';
   private fraction: Rates = { jobs: 1, patches: 1, image: 1, propagation: 1 };
   private costs: Rates = { jobs: 0, patches: 0, image: 0, propagation: 0 };
+  private meters = [
+    new Map<keyof Rates, ReturnMeter>(),
+    new Map<keyof Rates, ReturnMeter>(),
+  ];
+  private lastMode = -1;
+  private previousError: number | undefined;
+  private explore = false;
+  private probeCost = 0;
+  private probePeriod = 2;
+  private probePhase = 0;
+  private ticks = 0;
+  private random = 0x37caa137;
   private duty = 0;
   private accumulatedJobs = 0;
   private batchFloor = 0;
+  private imageFloor = 0;
+  private batchSize = 4096;
+  private slowBatches = 0;
+  private fastBatches = 0;
   private life = 1;
   private fixed = [-1, -1];
   private maintenance = 0;
+  private period = 1;
+  private slowMoves = 0;
+  private fastMoves = 0;
   private held = false;
   get growthPaused() {
     return this.held;
@@ -155,12 +195,25 @@ export class FrameBudget {
     this.target = 1000 / fps;
     this.memory = memory;
     this.demand = d;
+    this.meters.forEach((m) => m.clear());
+    this.lastMode = -1;
+    this.previousError = undefined;
+    this.explore = false;
+    this.probeCost = this.probePhase = this.ticks = 0;
+    this.probePeriod = 2;
     this.fixed = [-1, -1];
     this.maintenance = 0;
+    this.period = 1;
+    this.slowMoves = this.fastMoves = 0;
     this.held = false;
     this.duty = 0;
     this.accumulatedJobs = 0;
     this.batchFloor = 0;
+    this.batchSize = 4096;
+    this.slowBatches = this.fastBatches = 0;
+    // Keep rare reciprocal weights bounded after a transient stall. Never
+    // reserve more than 2048 image paths or the requested maximum.
+    this.imageFloor = Math.min(d.image, 1 / 32, 2048 / Math.max(1, pixels));
     this.life = 1;
     this.costs = { jobs: 0, patches: 0, image: 0, propagation: 0 };
     // Keep a cold start on an unfamiliar device bounded even at 100% probes.
@@ -188,13 +241,50 @@ export class FrameBudget {
     const connections = due
       ? Math.min(d.paths, Math.floor((jobs * d.connectionPercent) / 100))
       : 0;
-    return {
+    const work: Work = {
       jobs,
       connections,
+      migrationPeriod: this.period,
       propagation: this.fraction.propagation,
       patches: d.patches * this.fraction.patches,
       image: d.image * this.fraction.image,
     };
+    // Pair adjacent measurements for the randomized contrasts. Decimate
+    // only when reference paths themselves would dominate the budget.
+    if (this.ticks++ >= 12) {
+      work.measure = this.probePhase < 2;
+      this.probePhase = (this.probePhase + 1) % this.probePeriod;
+    }
+    if (this.explore && work.measure !== false) {
+      // Randomize before submission. For a graph experiment hold tracing
+      // constant, and for a trace experiment hold the graph share in jobs.
+      let r = this.random;
+      r ^= r << 13;
+      r ^= r >>> 17;
+      r ^= r << 5;
+      this.random = r >>> 0;
+      const task = tasks[(r >>> 16) & 3];
+      const reduced = (r & 1) !== 0;
+      const available =
+        task === 'propagation'
+          ? connections > 0
+          : task === 'jobs'
+            ? jobs - connections > 4
+            : work[task] > 0;
+      if (available) {
+        work.trial = { task, reduced };
+        if (reduced) {
+          if (task === 'propagation') {
+            work.jobs -= connections;
+            work.connections = 0;
+          } else if (task === 'jobs')
+            work.jobs -= Math.floor((jobs - connections) / 4);
+          else work[task] *= 0.75;
+        }
+      }
+    }
+    work.image = Math.max(work.image, this.imageFloor);
+    return work;
   }
   observe(
     epoch: number,
@@ -205,7 +295,9 @@ export class FrameBudget {
     moving: boolean,
     bytes: number,
     graph: Quality,
-    image: Quality
+    image: Quality,
+    error?: ErrorEstimate,
+    reuse?: number
   ) {
     if (epoch !== this.version || frame <= this.serial) return;
     this.serial = frame;
@@ -213,18 +305,83 @@ export class FrameBudget {
     const gpu = ms > 0;
     const elapsed = gpu ? ms : Math.max(0.01, wallMs);
     const m = Number(moving);
+    const meters = this.meters[m];
+    if (error && gpu) {
+      const ms = Math.min(times.quality, this.target);
+      this.probeCost = this.probeCost ? 0.8 * this.probeCost + 0.2 * ms : ms;
+      // Limit the average probe budget to roughly 8%, with at least one
+      // pair every twelve frames. The first twelve frames run at full rate.
+      if (this.probePhase <= 2 || this.ticks <= 12)
+        this.probePeriod = clamp(
+          Math.ceil((2 * this.probeCost) / (0.08 * this.target)),
+          2,
+          12
+        );
+    }
+    this.explore = !!error && gpu && elapsed > this.target * 0.85;
+    if (
+      error &&
+      gpu &&
+      this.lastMode === m &&
+      this.previousError !== undefined &&
+      work.trial
+    ) {
+      const { task, reduced } = work.trial;
+      if (!meters.has(task)) meters.set(task, new ReturnMeter());
+      meters
+        .get(task)!
+        .observe(reduced, error.mse - this.previousError, times[task]);
+    }
+    this.previousError = error?.mse;
+    this.lastMode = m;
     const variable = tasks.reduce((a, s) => a + times[s], 0);
-    const fixed = Math.max(0, ms - variable);
+    // Timestamps include transient stalls. Report their full duration but
+    // bound the leverage of a single outlier on future allocations.
+    const fixed = Math.min(
+      2 * this.target,
+      Math.max(
+        0,
+        ms - variable - times.quality + (2 * this.probeCost) / this.probePeriod
+      )
+    );
     this.fixed[m] =
       this.fixed[m] < 0 ? fixed : this.fixed[m] * 0.7 + fixed * 0.3;
-    this.life = 0.9 * this.life + 0.1 * (moving ? 0.25 : 1);
+    this.life = 0.9 * this.life + 0.1 * (reuse ?? (moving ? 0.25 : 1));
     const pressure = clamp((bytes / this.memory - 0.9) * 10, 0, 1);
     const target = this.target * 0.94;
     if (gpu) {
-      this.maintenance =
-        0.8 * this.maintenance + 0.2 * (times.migration + times.presentation);
-      if (this.maintenance > 0.6 * target) this.held = true;
-      else if (this.maintenance < 0.4 * target) this.held = false;
+      // Do not charge the drain to stationary performance. Require several
+      // moving measurements at the current period before changing it again.
+      if (pressure >= 0.8) {
+        this.period = 1;
+        this.slowMoves = this.fastMoves = 0;
+      } else if (moving && work.migrationPeriod === this.period) {
+        this.slowMoves =
+          elapsed > this.target && times.migration > 0.25 * target
+            ? this.slowMoves + 1
+            : 0;
+        this.fastMoves =
+          elapsed < target * 0.85 || times.migration < 0.09 * target
+            ? this.fastMoves + 1
+            : 0;
+        if (this.slowMoves >= 4 || this.fastMoves >= 8) {
+          this.period = clamp(
+            this.period * (this.slowMoves >= 4 ? 2 : 0.5),
+            1,
+            4
+          );
+          this.slowMoves = this.fastMoves = 0;
+        }
+      }
+      // A copied image buys tracing time but says nothing about the cost
+      // of visiting the pool on the next full gather or camera move.
+      if (!work.reusedPresentation) {
+        this.maintenance =
+          0.8 * this.maintenance +
+          0.2 * (times.migration + times.presentation + times.composition);
+        if (this.maintenance > 0.6 * target) this.held = true;
+        else if (this.maintenance < 0.4 * target) this.held = false;
+      }
     }
     if (!gpu) {
       const ratio = clamp(target / elapsed, 0.5, 1.2);
@@ -232,13 +389,43 @@ export class FrameBudget {
         this.fraction[k] = clamp(this.fraction[k] * Math.sqrt(ratio), 0.001, 1);
     } else {
       const d = this.demand;
+      // Count active observations only. A single slow priority reduction
+      // otherwise halves the trace batch long after the stall has passed.
+      if (work.jobs > 0) {
+        this.slowBatches =
+          work.jobs <= this.batchSize && times.jobs > target
+            ? this.slowBatches + 1
+            : 0;
+        this.fastBatches =
+          work.jobs === this.batchSize && times.jobs < 0.8 * target
+            ? this.fastBatches + 1
+            : 0;
+      }
       if (
         work.jobs > 0 &&
         work.jobs <= 4096 &&
         times.jobs > target * 0.2 &&
         elapsed > target
       ) {
-        this.batchFloor = Math.min(d.jobs, 4096);
+        // Small batches still pay for the full priority, admission and trace
+        // setup. Thin them in time before shrinking below 1,024 jobs, unless
+        // the jobs stage alone exceeds the entire frame budget.
+        const shrink =
+          this.batchSize <= 1024
+            ? this.slowBatches >= 2
+            : times.jobs > 0.8 * target;
+        const grow =
+          this.batchSize < 1024
+            ? this.fastBatches >= 4
+            : times.jobs < 0.35 * target;
+        if (shrink && work.jobs <= this.batchSize) {
+          this.batchSize = Math.max(256, this.batchSize / 2);
+          this.slowBatches = this.fastBatches = 0;
+        } else if (grow && work.jobs === this.batchSize) {
+          this.batchSize = Math.min(4096, this.batchSize * 2);
+          this.slowBatches = this.fastBatches = 0;
+        }
+        this.batchFloor = Math.min(d.jobs, this.batchSize);
       } else if (work.jobs > 0 && times.jobs < target * 0.08)
         this.batchFloor = 0;
       const actual = {
@@ -248,6 +435,14 @@ export class FrameBudget {
         propagation: Number(work.connections > 0),
       };
       const weight = qualityWeights(graph, image, this.life);
+      // Keep the prior allocation for noisy or unmeasurable contrasts.
+      // Damp instead of starving a task whose immediate return is negative.
+      for (const task of tasks) {
+        const effect = meters.get(task)?.result();
+        if (effect && Math.abs(effect.perMs) > 2 * effect.error)
+          weight[task] *=
+            1 + 0.4 * Math.tanh(effect.perMs / (effect.error + 1e-9));
+      }
       weight.jobs *= 1 - 0.45 * pressure;
       weight.image *= 1 + 0.4 * pressure;
       const active = tasks.filter((k) =>
@@ -257,7 +452,10 @@ export class FrameBudget {
       );
       for (const k of active) {
         if (actual[k] <= 0) continue;
-        const cost = Math.max(0.01, times[k]) / actual[k];
+        const rawCost = Math.max(0.01, times[k]) / actual[k];
+        const cost = this.costs[k]
+          ? Math.min(rawCost, 4 * this.costs[k])
+          : rawCost;
         this.costs[k] =
           this.costs[k] === 0 ? cost : this.costs[k] * 0.72 + cost * 0.28;
       }
@@ -292,18 +490,26 @@ export class FrameBudget {
           current + (wanted - current) * (wanted < current ? 0.65 : 0.25);
         this.fraction[k] = clamp(
           next,
-          Math.min(0.001, current),
+          k === 'image' && d.image
+            ? this.imageFloor / d.image
+            : Math.min(0.001, current),
           Math.min(1, current * 1.35 + 0.0001)
         );
       }
     }
     return {
+      returns: Object.fromEntries(
+        [...meters].map(([k, meter]) => [k, meter.result()])
+      ),
       ms: elapsed,
       gpu,
       fixed: this.fixed[m],
       limited:
         this.fixed[m] >= target ||
         bytes > this.memory ||
+        (this.imageFloor > 0 &&
+          work.image <= this.imageFloor &&
+          elapsed > this.target) ||
         (this.batchFloor > 0 &&
           this.fraction.jobs <= 0.001 &&
           elapsed > this.target),

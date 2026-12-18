@@ -63,31 +63,45 @@ fn chainReverse(pair:vec2u)->u32{
  return 0u;`
  }
 }
-fn chainTerm(child:u32)->ChainItem{
+fn chainTerm(child:u32,previous:u32,next:u32)->ChainItem{
  if (child&CHAIN_POINT)==0u{
    let end=chains[child].length-1u;
-   return chains[child].terms[end];
+   var result=chains[child].terms[end];
+   if next!=0xffffffffu{
+      result.direct+=pathScratch.slots[next].proposal.seamStats.xyz;
+   }
+   return result;
  }
  let p=child^CHAIN_POINT;
  ${
    clustering
      ? `
  let v=clusterLookup(p,false);
- if clusterActive(v){return ChainItem(vec3f(0),child,clusterExit(v),0u);}
+ if clusterActive(v){
+   if next!=0xffffffffu{return ChainItem(vec3f(0),child,clusterDirectionalExit(v,-pathNodes[next].seam)+pathScratch.slots[next].proposal.seamStats.xyz,0u);}
+   return ChainItem(vec3f(0),child,clusterExit(v),0u);
+ }
  `
      : ''
  }
  let s=pathRead(p);
+ var wi=s.direction;var wo=s.directionOutgoing;
+ if previous!=0xffffffffu{wi=pathNodes[previous].seam;}
+ if next!=0xffffffffu{wo=-pathNodes[next].seam;}
+ if previous==0xffffffffu&&splitGlass(s){return ChainItem(vec3f(0),child,s.directionDirect+s.directionTransport,0u);}
+ let gain=pathMaterialGain(s,wi,wo);
+ var direct=s.directionDirect+pathOtherLight(s,wi);
+ if next!=0xffffffffu{direct+=pathScratch.slots[next].proposal.seamStats.xyz;}
  ${
    residuals
      ? `
  if !beforeEdit()&&!afterEdit()&&!motionStep(){
    let center=s.directionDirect+s.directionTransport;
-   return ChainItem(s.patchGain,child,s.directionDirect+residualPoint(p,center)-center,0u);
+   return ChainItem(gain,child,direct+residualPoint(p,center)-center,0u);
  }`
      : ''
  }
- return ChainItem(s.patchGain,child,s.directionDirect,0u);
+ return ChainItem(gain,child,direct,0u);
 }
 fn chainStamp(child:u32)->u32{
  if (child&CHAIN_POINT)==0u{return pathScratch.slots[child].proposal.rightStamp;}
@@ -122,10 +136,12 @@ fn chainStamp(child:u32)->u32{
    atomicStore(&chains[c].folded,1u);
  }
  chains[i].length=count;
- var terms:array<ChainItem,8>;var upper:array<vec3f,8>;
+ var terms:array<ChainItem,8>;var upper:array<vec3f,8>;var returnGain:array<vec3f,8>;
  var reverse=0u;var stamp=0u;
  for(var j=0u;j<count;j++){
-   let c=child[j];let t=chainTerm(c);
+   let c=child[j];
+   var next=0xffffffffu;if j+1u<count{next=seam[j+1u];}
+   let t=chainTerm(c,select(0xffffffffu,seam[j],j>0u),next);
    terms[j]=ChainItem(t.gain,c,t.direct,seam[j]);
    let token=chainStamp(c);if token!=0u{stamp=pathHash(stamp^token^j)|1u;}
    if j>0u{
@@ -134,7 +150,16 @@ fn chainStamp(child:u32)->u32{
      // A nested path may already have its own feedback loop. Only skip a
      // new back-link when one of its endpoints uses a solved cluster exit.
      ${clustering ? 'if clusterActive(clusterLookup(pair.x,false))||clusterActive(clusterLookup(pair.y,false)){continue;}' : ''}
-     if chainReverse(pair)!=0u{reverse|=1u<<(j-1u);}
+     let backEdge=chainReverse(pair);
+     if backEdge!=0u&&pathNodes[backEdge-1u].seamStats.w==1.&&pathNodes[seam[j]].seamStats.w==1.{
+       let k=j-1u;
+       reverse|=1u<<k;
+       returnGain[k]=terms[k].gain;
+       if (child[k]&CHAIN_POINT)!=0u{
+         let s=pathRead(child[k]^CHAIN_POINT);
+         returnGain[k]=pathMaterialGain(s,pathNodes[backEdge-1u].seam,-pathNodes[seam[j]].seam);
+       }
+     }
    }
  }
  // Solve Y_j = D_j + G_j * mean(Y_{j-1}, optional Y_{j+1}).
@@ -145,12 +170,11 @@ fn chainStamp(child:u32)->u32{
    for(var j=0u;j<count;j++){
      let feedback=(reverse&(1u<<j))!=0u;
      let w=terms[j].gain*select(1.,.5,feedback);
-     let cut=j>0u&&(pathNodes[seam[j]].status&1u)!=0u;
-     let forward=select(w,vec3f(0),cut);
+     let forward=w*select(1.,pathNodes[seam[j]].seamStats.w,j>0u);
      let denom=vec3f(1)-forward*back;
      if !all(denom>vec3f(.0001)){ok=false;break;}
      bias=(terms[j].direct+forward*bias)/denom;slope=forward*slope/denom;
-     back=select(vec3f(0),w/denom,feedback);upper[j]=back;
+     back=select(vec3f(0),.5*returnGain[j]/denom,feedback);upper[j]=back;
      chains[i].terms[j]=ChainItem(slope,child[j],bias,seam[j]|select(0u,CHAIN_POINT,feedback));
    }
    if ok{
@@ -180,7 +204,8 @@ fn chainStamp(child:u32)->u32{
  let incident=pathRead(n.first).contribution;
  let radiance=solved.direct+solved.gain*incident;
  if motionStep()&&n.solved!=0u{
-   let estimate=temporalStep(n.solvedGain,n.solvedRadiance,solved.gain,radiance,n.trend,pathStage.dt);
+   let velocity=chainVelocity(terms,returnGain,count,reverse,incident);
+   let estimate=temporalRates(n.solvedGain,n.solvedRadiance,solved.gain,radiance,n.trend,pathStage.dt,velocity.gain,velocity.light,velocity.valid);
    pathNodes[i].trend=estimate.trend;
    chains[i].terms[end].gain=estimate.gain;
    chains[i].terms[end].direct=estimate.light-estimate.gain*incident;

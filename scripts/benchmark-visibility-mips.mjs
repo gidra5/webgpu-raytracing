@@ -76,7 +76,7 @@ try {
       }) => {
         const root = '/webgpu-raytracing/';
         const { createRenderer } = await import(root + 'src/render.ts'),
-          { createAppState, ShadingModel, FovOrientation } = await import(
+          { createAppState, FovOrientation } = await import(
             root + 'src/store.ts'
           ),
           { loadCatalogScene, resetScene } = await import(
@@ -102,7 +102,6 @@ try {
         st.setSettings({
           resolutionScale: 1,
           randomSeed: 42,
-          shadingModel: ShadingModel.Diffuse,
           gi: { enabled: false, bouncesDepth: 2 },
           rayBudget: { enabled: true, scaling: 'fixed', fixed: 128 },
           gBuffer: { layers },

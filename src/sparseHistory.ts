@@ -96,7 +96,8 @@ export function sparseHistoryLayout(
   const directory = extended ? 16 + grids.length * 4 : 16,
     masks = directory + cells - dense;
   const lookup = masks + tiles * 2;
-  const payload = lookup + cells - dense;
+  // A runtime-sized storage array requires at least one word after the header.
+  const payload = lookup + cells - dense + Number(cells === 0);
   return {
     planes,
     cells,
@@ -607,7 +608,16 @@ export function sparseHistoryWGSL(
     return result;
   });
   const uniform = layout.planes.every((p) => (p.layerScale ?? 1) === 1);
-  const geometry = `
+  // In a primary-only cache both auxiliary banks retain just their binding
+  // headers. No auxiliary plane or layer can be addressed.
+  const geometry = !layout.planes.length
+    ? `
+  fn ${name}LayerSize(plane:u32,layer:u32)->vec2u{return vec2u(0);}
+  fn ${name}LayerFirst(plane:u32,layer:u32)->u32{return 0xffffffffu;}
+  fn ${name}LayerCell(plane:u32,xy:vec2u,layer:u32)->u32{return 0xffffffffu;}
+  fn ${name}CellInfo(cell:u32)->vec4u{return vec4u(0xffffffffu);}
+  `
+    : `
   const ${name}Layers=array<vec4u,${firstLevel}>(${layout.planes.flatMap((p) => p.levels.map((l) => `vec4u(${l.width}u,${l.height}u,${l.first}u,${l.tile}u)`)).join(',')});
   const ${name}PlaneLayers=array<vec2u,${layout.planes.length}>(${layout.planes.map((p, i) => `vec2u(${levelStarts[i]}u,${p.layers}u)`).join(',')});
   const ${name}PlaneCells=array<vec4u,${layout.planes.length}>(${layout.planes.map((p) => `vec4u(${p.first}u,${p.dense}u,${p.width * p.height}u,0u)`).join(',')});
@@ -929,8 +939,8 @@ export function createSparseHistory(
           SPARSE_HISTORY_MAGIC,
           config.capacity,
           config.grids.length,
-          config.grids[0].layers,
-          config.grids[0].height,
+          config.grids[0]?.layers ?? 0,
+          config.grids[0]?.height ?? 0,
         ],
         2
       );

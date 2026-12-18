@@ -1,5 +1,7 @@
+import { kernelProbe } from './patchKernel';
+import { guideShader } from './guiding';
 import { patchLayout } from '../gaussian';
-import type { RendererSettings } from '../store';
+import { MeshLightSampling, type RendererSettings } from '../store';
 
 // A parallel record, never part of the patch fit or the admission weight.
 // RGB means are signed and untonemapped. m2 / (count - 1) is the sample variance.
@@ -18,7 +20,8 @@ export function readResidual(data: ArrayBuffer, index: number) {
     baseline: rgb(8),
     corrected: rgb(8).map((x, k) => x + v[k]),
     latest: rgb(12),
-    probability: v[15],
+    kernel: v[15] < 0,
+    probability: Math.abs(v[15]),
   };
 }
 export const residualMomentsWGSL = /*wgsl*/ `
@@ -57,7 +60,7 @@ fn residualRate(r:Residual,base:vec3f,rate:f32,importance:f32)->f32{
 }
 `;
 
-export function residualPointKey(words: number) {
+export function residualIdentity(words: number) {
   const f = patchLayout(words);
   return /*wgsl*/ `
 fn residualKey(p:u32)->u32{
@@ -70,12 +73,24 @@ fn residualKey(p:u32)->u32{
  }
  return max(1u,h);
 }
+`;
+}
+export function residualPointKey(words: number) {
+  return (
+    residualIdentity(words) +
+    /*wgsl*/ `
 fn residualPoint(p:u32,base:vec3f)->vec3f{
  let r=graphResidual[p];
  if r.count==0u||r.stamp!=residualKey(p){return base;}
- return residualCalibrate(r,base);
+ // Freeze the control before this frame's probe. In particular, a cluster
+ // member's own probe cannot affect the baseline of its inverse-rate term.
+ let current=u32(r.probability!=0.);
+ let oldN=f32(r.count-current);
+ let sum=(r.baseline+r.mean)*f32(r.count)-f32(current)*r.latest;
+ return (4.*base+sum)/(4.+oldN);
 }
-`;
+`
+  );
 }
 
 // A fitted patch can have a nonzero conditional slope contribution even
@@ -89,9 +104,24 @@ fn residualPatch(p:u32,s:HistorySample,value:vec3f)->vec3f{
 }
 `;
 
-export function residualTracer(s: RendererSettings, words: number) {
-  const d = patchLayout(words).direction;
+// Draw the residual of one secondary tail. Given frozen estimate B,
+// survival p and the continuation X, the returned pair (offset,scale)
+// represents B + I/p * (X-B). The caller multiplies both by throughput.
+export const residualTailWGSL = /*wgsl*/ `
+fn residualTail(control:vec4f,draw:f32)->vec4f{
+ let p=ceil(control.w*16777216.)/16777216.;
+ if draw>=p{return vec4f(control.rgb,0);}
+ return vec4f(control.rgb*(1.-1./p),1./p);
+}
+`;
+export function residualTracer(
+  s: RendererSettings,
+  words: number,
+  table = false,
+  independent = false
+) {
   return /*wgsl*/ `
+${residualTailWGSL}
 struct ReferenceSampleContext{vertex:u32}
 var<private> sampleContext:ReferenceSampleContext;
 fn independent1D(d:u32)->f32{return random_1();}
@@ -103,48 +133,33 @@ var<private> guideMix:f32;
 fn residualRGB(p:u32,k:u32)->vec3f{
  return bitcast<vec3f>(vec3u(pointPoolRecordWord(p,k),pointPoolRecordWord(p,k+1u),pointPoolRecordWord(p,k+2u)));
 }
-// Keep the native sampler for delta lobes. The guide is a continuous density,
-// never a discrete atom at the patch's stored incident direction.
-fn residualSetGuide(hit:BVHIntersectionResult,s:Surface){
- let p=guidePoint;
- if p>=pointPool.capacity||pointPoolRecordWord(p,3u)!=hit.faceIdx||
-    (pointPoolRecordWord(p,7u)&0x7fffffffu)!=hit.objectIdx{return;}
- if s.metallic>=0.&&(s.transmission>0.||(s.metallic>=1.&&s.roughness<=.001)){return;}
- // The weighted incident chart includes verified incoming connections and
- // cluster deliveries. At zero mass use the original scattering direction.
- var axis=residualRGB(p,${d}u);
- if bitcast<f32>(pointPoolRecordWord(p,${d + 15}u))>0.{
-   let chart=residualRGB(p,${d + 22}u).xy;
-   var n=vec3f(chart,1.-abs(chart.x)-abs(chart.y));
-   let t=max(-n.z,0.);n.x+=select(t,-t,n.x>=0.);n.y+=select(t,-t,n.y>=0.);
-   axis=normalize(n);
- }
- if dot(axis,s.normal)>.01&&abs(dot(axis,axis)-1.)<.01{
-    guideAxis=normalize(axis);guideMix=f32(${s.residuals.guidePercent / 100});
- }
-}
+${guideShader(words, independent ? 0 : s.residuals.guidePercent, table, table && !independent && s.pathCache.percent > 0)}
 fn residualPDF(s:Surface,v:vec3f,l:vec3f,bounce:u32)->f32{
  let pdf=bsdfPDF(s,v,l);
- if bounce!=0u||guideMix==0.{return pdf;}
- return mix(pdf,max(0.,dot(l,guideAxis))*INV_PI,guideMix);
+ if guideMix==0.{return pdf;}
+ return mix(pdf,guidePDF(l),guideMix);
 }
 fn residualSample(s:Surface,v:vec3f,bounce:u32)->BSDFSample{
- if bounce!=0u||guideMix==0.{return sampleBSDF(s,v);}
+ if guideMix==0.{return sampleBSDF(s,v);}
  var l:vec3f;
- if random_1()<guideMix{l=sample_cosine_weighted_hemisphere(random_2(),1,guideAxis);}
+ if random_1()<guideMix{l=drawGuide();}
  else{let b=sampleBSDF(s,v);if !(b.pdf>0.){return b;}l=b.direction;}
- let pdf=residualPDF(s,v,l,0u);
+ let pdf=residualPDF(s,v,l,bounce);
  let cosine=max(0.,dot(s.normal,l));
  if !(pdf>0.&&cosine>0.){return BSDFSample(l,vec3f(0),0.,false);}
  return BSDFSample(l,brdf(s,v,l)*cosine/pdf,pdf,false);
 }
+${residualDrawWGSL}
+`;
+}
+
+export const residualDrawWGSL = /* wgsl */ `
 fn residualDraw(i:u32,p:f32,stream:u32)->bool{
  let id=residualHash(i^stream)^seed;
  rng_state=residualHash(id^0xde48a5d1u);
  return f32(residualHash(id^0x8a34e1b7u)>>8u)<p*16777216.;
 }
 `;
-}
 
 export function patchResidualShader(
   words: number,
@@ -153,6 +168,7 @@ export function patchResidualShader(
 ) {
   const d = patchLayout(words).direction;
   return /*wgsl*/ `
+${kernelProbe(words)}
 @compute @workgroup_size(64)
 fn probePatches(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups:vec3u){
  let p=id.x+id.y*groups.x*64u;
@@ -176,45 +192,139 @@ fn probePatches(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups)
  let q=(models[object].inverseWorld*vec4f(position,1.)).xyz-f.p0;
  if !(dot(n,n)>1e-30&&dot(wo,wo)>.5){return;}
  let uv=vec2f(dot(cross(q,f.e2),n),dot(cross(f.e1,q),n))/dot(n,n);
- residualAnchor=BVHIntersectionResult(true,vec3f(0,uv),faceIdx,object);
+ let shift=sampleKernel(p,uv,r.count);
+ let delta=(models[object].world*vec4f(f.e1*shift.uv.x+f.e2*shift.uv.y,0)).xyz;
+ residualAnchor=BVHIntersectionResult(true,vec3f(0,uv+shift.uv),faceIdx,object);
  guidePoint=p;
  var hit:BVHIntersectionResult;
- let value=tracePath(&hit,Ray(position,-normalize(wo)));
+ let value=tracePath(&hit,Ray(position+delta,-normalize(wo)))-shift.control;
+ let rate=select(probability,.5*probability,r.count>0u);
  r=residualUpdate(r,stamp,base,value-base,1u);
- r.latest=value;r.probability=probability;graphResidual[p]=r;
+ // A negative tag is a kernel trial. Only anchor trials feed exact
+ // point predictions in parent solves, using their joint inclusion rate.
+ r.latest=value;r.probability=select(rate,-rate,shift.kernel);graphResidual[p]=r;
 }
 `;
 }
+
+// A sparse probe still launches a lane for every pixel. Bound both the grid
+// and the expected reference segments per submission, in whole workgroups.
+export function imageProbeRows(
+  width: number,
+  height: number,
+  percent: number,
+  depth: number,
+  warm = false
+) {
+  // Warm automatic budgets can select fewer than 1 pixel in 400. Combine
+  // at most four grids when that sparse, still bounding expected segments.
+  const grid = warm && percent <= 0.25 ? 4194304 : 1048576;
+  const pixels = Math.min(grid, 262144 / (percent * 0.01 * depth));
+  const groups = Math.floor(pixels / (Math.ceil(width / 8) * 64));
+  return Math.min(height, Math.max(1, groups) * 8);
+}
+
+export const probeGroupSize = 128;
+export const probeQueueWGSL = /* wgsl */ `
+struct ProbeQueue {
+ groups:atomic<u32>, y:u32, z:u32, count:atomic<u32>, pixels:array<u32>,
+}
+`;
 
 export function imageResidualShader(
   s: RendererSettings,
   normalized: boolean,
   pointOffset?: number,
-  guided = false
+  guided = false,
+  reuse = false,
+  sliced = false,
+  mode: 'direct' | 'select' | 'trace' = 'direct',
+  spread = '1u'
 ) {
+  const history = reuse && pointOffset !== undefined;
+  const trace = mode === 'trace';
+  const select = mode === 'select';
   return /*wgsl*/ `
-@compute @workgroup_size(8,8)
-fn probeImage(@builtin(global_invocation_id) id:vec3u){
+${
+  s.meshLightSampling === MeshLightSampling.Resampled
+    ? `
+// Nested 2x2, 4x4, 8x8 and 16x16 film strata. Randomize the digital
+// shift independently of the probe gate and ray RNG. Advance on skipped
+// frames too so selection cannot stall on the same subpixel.
+fn residualFilm(pixel:u32,index:u32)->vec2f{
+ let shift=residualHash(filmSequence.x^residualHash(pixel)^residualHash(index>>8u)^0x914c25cbu);
+ var cell=vec2u(0);
+ for(var i=0u;i<4u;i++){
+    cell=2u*cell+((vec2u(index^shift)>>vec2u(2u*i,2u*i+1u))&vec2u(1));
+ }
+ return (vec2f(cell)+random_2())/16.;
+}`
+    : ''
+}
+${
+  trace
+    ? `@compute @workgroup_size(32)
+fn traceImage(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32,@builtin(num_workgroups) dims:vec3u){
+ // X counts blocks of 128. Split each block into four warps and
+ // optionally spread divergent paths across more independent groups.
+ let width=32u/dims.z;
+ let slot=group.x*${probeGroupSize}u+group.y*32u+group.z*width+lane;
+ if lane>=width||slot>=atomicLoad(&probeQueue.count){return;}
+ let i=probeQueue.pixels[slot];
+ let id=vec3u(i%viewport.x,i/viewport.x,0u);`
+    : `@compute @workgroup_size(8,8)
+fn ${select ? 'selectImage' : 'probeImage'}(@builtin(global_invocation_id) localId:vec3u){
+ let id=localId${sliced ? '+vec3u(0u,probeFirstRow,0u)' : ''};
  if any(id.xy>=viewport){return;}
- let i=id.x+viewport.x*id.y;
+ let i=id.x+viewport.x*id.y;`
+}
  let raw=textureLoad(controlImage,id.xy,0);
- let base=raw.rgb${normalized ? '' : '/max(1.,raw.w)'};
+ let control=raw.rgb${normalized ? '' : '/max(1.,raw.w)'};
+ let anchorPoint=${pointOffset === undefined ? '0xffffffffu' : 'presentedCacheWords[' + pointOffset + 'u+i]'};
  let r=pixelResidual[i];
- let other=textureLoad(controlImage,min(viewport-vec2u(1),id.xy+vec2u(1)),0);
+ ${
+   history
+     ? `let prior=gatherReuse(i,anchorPoint);
+ // Prediction is fixed before selecting the current trial. Even a wrong
+ // prior cancels in expectation. Limit its variance on a disocclusion.
+ let bound=abs(control)+.05;
+ let offset=clamp(prior.correction,-bound,bound)*prior.confidence;
+ let base=control+offset;`
+     : 'let base=control;'
+ }
+ ${
+   trace
+     ? `// Restore the same per-pixel ray RNG independently of queue order.
+ let p=r.probability;
+ _=residualDraw(i,p,0xc691a21fu);
+ let chosen=true;`
+     : `let other=textureLoad(controlImage,min(viewport-vec2u(1),id.xy+vec2u(1)),0);
  let contrast=length(other.rgb${normalized ? '' : '/max(1.,other.w)'}-base)/max(.01,length(base));
  let p=residualRate(r,base,${guided ? 'budget.y' : 'f32(' + s.residuals.imagePercent / 100 + ')'},select(contrast,1.,raw.w${normalized ? '<' : '<='}0.));
- let chosen=residualDraw(i,p,0xc691a21fu);
+ let chosen=residualDraw(i,p,0xc691a21fu);`
+ }
  var delta=vec3f(0);
  if chosen{
-   guidePoint=${pointOffset === undefined ? '0xffffffffu' : 'presentedCacheWords[' + pointOffset + 'u+i]'};
-   let ray=cameraRay(cameraSampleFilm(id.xy,random_2(),f32(${s.camera.jitterStrength})),viewMatrix);
+   ${
+     select
+       ? `// The list fits the entire strip even if every pixel is chosen.
+   let slot=atomicAdd(&probeQueue.count,1u);
+   if slot==0u{probeQueue.y=4u;probeQueue.z=${spread};}
+   if slot%${probeGroupSize}u==0u{atomicAdd(&probeQueue.groups,1u);}
+   probeQueue.pixels[slot]=i;
+   pixelResidual[i].probability=p;
+   return;`
+       : `guidePoint=${history ? 'select(anchorPoint,prior.guide,prior.mass>0.)' : 'anchorPoint'};
+   let ray=cameraRay(cameraSampleFilm(id.xy,${s.meshLightSampling === MeshLightSampling.Resampled ? 'residualFilm(i,r.count)' : 'random_2()'},f32(${s.camera.jitterStrength})),viewMatrix);
    var hit:BVHIntersectionResult;
-   delta=(tracePath(&hit,ray)-base)/p;
+   delta=(tracePath(&hit,ray)-base)/p;`
+   }
  }
  // Every frame participates, including skipped probes. Never divide by
  // selected samples or clamp negative corrections in linear HDR.
  var next=residualUpdate(r,1u,base,delta,u32(chosen));
  next.latest=delta;next.probability=p;pixelResidual[i]=next;
+ ${history ? `saveReuse(i,anchorPoint,prior,next.mean+next.baseline-control,f32(next.probes)/(4.+f32(next.probes)));` : ''}
  textureStore(correctedImage,id.xy,0,vec4f(next.baseline+next.mean,1));
 }
 `;

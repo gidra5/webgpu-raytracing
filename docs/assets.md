@@ -65,7 +65,7 @@ At runtime, material images retain prepared source detail within the device's di
 
 ## Native block textures
 
-Windows preparation also writes `scene.gpu.glb` and checksummed DDS payloads under `textures/`. Add compression to existing prepared scenes without rebuilding geometry with `npm run assets:compress -- bistro-exterior emerald-day`.
+Windows preparation also writes `scene.gpu.glb` and checksummed DDS payloads under `textures/`. Add compression to existing prepared scenes without rebuilding geometry with `npm run assets:compress -- bistro-exterior emerald-day emerald-dusk`. Day and dusk have separate manifests. Preparing one leaves the other unchanged. On a compatible device the loading status shows **Uploading BC7 texture** when using the compressed arrays.
 
 BC-capable devices request `texture-compression-bc` and load the compact GLB before image decoding. Material arrays upload BC7 blocks and complete mip chains directly, with only their actual images. Tiny constants stay uncompressed. Unsupported devices and older assets use the original GLB/image path; host both variants for this fallback.
 

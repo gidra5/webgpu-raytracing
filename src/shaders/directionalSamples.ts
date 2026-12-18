@@ -1,4 +1,3 @@
-import { replaceShaderFunction } from './directionalDerivatives';
 /** A hemisphere stereographic chart has two coordinates and no azimuth seam.
  * The basis follows the oriented geometric triangle, independently of camera. */
 export function cacheExactShader(directional: boolean, physical = false) {
@@ -10,11 +9,13 @@ export function cacheExactShader(directional: boolean, physical = false) {
   }`;
   return `fn cacheExact(a:HistorySample,b:HistorySample)->bool{return a.objectIdx==b.objectIdx&&a.faceIdx==b.faceIdx&&a.frontFace==b.frontFace&&all(a.position==b.position)${directional ? '&&all(a.direction==b.direction)' : ''}${physical ? '&&all(a.directionOutgoing==b.directionOutgoing)' : ''};}`;
 }
-export const directionalSurfaceWGSL = /*wgsl*/ `
-  fn directionalPack(n:vec3f)->vec2f{
+export const packDirectionWGSL = /*wgsl*/ `  fn directionalPack(n:vec3f)->vec2f{
     let p=n.xy/max(abs(n.x)+abs(n.y)+abs(n.z),1e-30);
     return select(p,(1.-abs(p.yx))*select(vec2f(-1),vec2f(1),p>=vec2f(0)),n.z<0.);
   }
+`;
+export const directionalSurfaceWGSL = /*wgsl*/ `
+  ${packDirectionWGSL}
   fn directionalUnpack(p:vec2f)->vec3f{
     var n=vec3f(p,1.-abs(p.x)-abs(p.y));
     let t=max(-n.z,0.);n.x+=select(t,-t,n.x>=0.);n.y+=select(t,-t,n.y>=0.);return normalize(n);
@@ -38,35 +39,18 @@ export const directionalSurfaceWGSL = /*wgsl*/ `
     let normal=directionalNormal(sample);let eyeRay=Ray(viewMatrix[3].xyz,normalize(sample.position-viewMatrix[3].xyz));
     let hit=BVHIntersectionResult(true,vec3f(distance(sample.position,viewMatrix[3].xyz),uv),sample.faceIdx,sample.objectIdx);
     surfaceLod=textureLOD(hit,eyeRay);
-    var surface=surfaceAt(hit,Ray(sample.position+normal,-normal));
-    surface.metallic=-1.;return surface;
+    return surfaceAt(hit,Ray(sample.position+normal,-normal));
   }
 `;
-export const directionalSamplesWGSL =
-  directionalSurfaceWGSL +
-  /*wgsl*/ `
-  fn directionalPresented(sample:HistorySample)->vec3f{
-    if !(sample.directionPDF>0.){return vec3f(0);}
-    let surface=directionalSurface(sample);let outgoing=normalize(viewMatrix[3].xyz-sample.position);
-    let cosine=max(0.,dot(surface.normal,sample.direction));
-    return sample.directionDirect+brdf(surface,outgoing,sample.direction)*sample.contribution*(cosine/sample.directionPDF);
-  }
-`;
-
 /** A negative proposal PDF marks a discrete mirror/transmission event. Its
  * cached transport packet is usable only for the outgoing direction sampled.
  * Continuous proposals retain their original PDF when reweighted for a new view. */
-export function directionalSamplesShader(physical: boolean, optical = false) {
-  if (!physical) return directionalSamplesWGSL;
-  let source = directionalSamplesWGSL
-    .replace(
+export function directionalSamplesShader(optical = false) {
+  return (
+    directionalSurfaceWGSL.replace(
       'surfaceAt(hit,Ray(sample.position+normal,-normal))',
       'surfaceAt(hit,eyeRay)'
-    )
-    .replace('surface.metallic=-1.;', '');
-  source = replaceShaderFunction(
-    source,
-    'directionalPresented',
+    ) +
     `fn directionalObservation(sample:HistorySample)->DirectionalObservation{
     let eligibility=directionalEligibility(sample);if eligibility==0u{return DirectionalObservation(vec3f(0),vec3f(0),false,false);}
     let outgoing=normalize(viewMatrix[3].xyz-sample.position);
@@ -77,11 +61,7 @@ export function directionalSamplesShader(physical: boolean, optical = false) {
     // use the stored direct observation only for its original outgoing ray.
     let value=surface.emission+brdf(surface,outgoing,sample.direction)*sample.contribution*max(0.,dot(surface.normal,sample.direction))/sample.directionPDF;
     return DirectionalObservation(value,sample.directionDirect-surface.emission,surface.metallic<0.||directionalSameView(sample),true);
-  }`
-  );
-  return (
-    source +
-    `
+  }
   struct DirectionalObservation{value:vec3f,direct:vec3f,hasDirect:bool,valid:bool}
   fn directionalPresented(sample:HistorySample)->vec3f{let value=directionalObservation(sample);return value.value+select(vec3f(0),value.direct,value.hasDirect);}
   fn directionalSameView(sample:HistorySample)->bool{

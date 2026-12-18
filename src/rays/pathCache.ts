@@ -7,6 +7,7 @@ import {
   inverseStages,
   packObstacles,
 } from './inverseBVH';
+import { PATH_GAUSSIAN_BYTES } from './pathGaussian';
 import { CHAIN_BYTES } from './pathChains';
 import {
   RESIDENT_CLUSTER_BYTES,
@@ -14,8 +15,8 @@ import {
   CLUSTER_ROUNDS,
   clusterStages,
 } from './pathClusters';
-export const PATH_BYTES = 208;
-const SCRATCH_BYTES = 304;
+export const PATH_BYTES = 272 + PATH_GAUSSIAN_BYTES;
+const SCRATCH_BYTES = PATH_BYTES + 96;
 
 // Variable allocations only. Uniforms and allocator headers are already
 // included in the renderer's tracked usage once the cache exists.
@@ -29,8 +30,17 @@ export function pathStorageBytes(capacity: number, clusterLimit: number) {
         SCRATCH_BYTES +
         CHAIN_BYTES +
         (roots ? 2 * CLUSTER_BYTES : 0)) +
-    roots * RESIDENT_CLUSTER_BYTES
+    roots * RESIDENT_CLUSTER_BYTES +
+    (roots ? 12 : 0)
   );
+}
+
+export type GraphStage = { label: string; buffer: GPUCommandBuffer };
+
+// Keep the surrounding sampling work separate. Cold pipelines and graph
+// replay need stricter isolation than a steady single solve.
+export function graphFence(index: number, count: number, isolate: boolean) {
+  return isolate || index % 3 === 0 || index === count - 1;
 }
 
 // Both trees and proposals are GPU resident. Each pass sees the entire
@@ -42,7 +52,10 @@ export function createPathJobs(
   words: number,
   clustering = true,
   clusterCapacity = 1024,
-  residuals = false
+  residuals = false,
+  tracedBatch?: () =>
+    | { capacity: number; vertices: number; balanced: boolean }
+    | undefined
 ) {
   if (!Number.isInteger(capacity) || capacity < 1 || capacity > 65536)
     throw Error('Invalid path cache capacity');
@@ -61,7 +74,7 @@ export function createPathJobs(
   const scratch = gpu.createStorageBuffer(
     16 + capacity * SCRATCH_BYTES,
     'Path connection scratch',
-    GPUBufferUsage.COPY_DST
+    GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
   );
   const chains = gpu.createStorageBuffer(
     capacity * CHAIN_BYTES,
@@ -69,11 +82,16 @@ export function createPathJobs(
     GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
   );
   gpu.tagResource(chains, 'history');
+  let regroup: GPUBuffer | undefined;
+  let adaptive = false;
+  let clusterArity = 0,
+    groupAge = 0;
   let clusters: GPUBuffer | undefined, residentClusters: GPUBuffer | undefined;
   // Disjoint solved roots need at least two reciprocal links each.
   const rootLimit = Math.floor(capacity / 2);
   const extraRows =
     3 * PATH_HEIGHT +
+    2 +
     CLUSTER_ROUNDS +
     6 +
     16 +
@@ -98,20 +116,24 @@ export function createPathJobs(
   const source = (x: PipelineBuilder) => `
     ${shader(x)}
     ${x.bindGroup()}
-    struct PathStage{params:vec4u,dt:f32,moved:u32}
+    struct PathStage{params:vec4u,dt:f32,moved:u32,adaptive:u32}
     ${x.bindVarBuffer('uniform', 'pathStage:PathStage', params, { size: 32, dynamic: true })}
     ${x.bindVarBuffer('storage', 'pathNodes:array<PathNode>', records)}
     ${x.bindVarBuffer('storage', 'pathScratch:PathScratch', scratch)}
     ${x.bindVarBuffer('storage', 'chains:array<PathChain>', chains)}
     ${clusters ? x.bindVarBuffer('storage', 'clusters:array<PathCluster>', clusters) : ''}
     ${residentClusters ? x.bindVarBuffer('storage', 'residentClusters:array<ResidentCluster>', residentClusters) : ''}
-    ${pathShader(words, !!clusters, residuals)}
+    ${pathShader(words, !!clusters, residuals, tracedBatch?.())}
   `;
   const inverseSource = (x: PipelineBuilder) =>
     source(x) +
     x.bindVarBuffer('storage', 'inverseTree:SegmentBVH', inverse) +
     inverseShader(capacity);
   type Pipeline = Awaited<ReturnType<GPUContext['computePipelineAsync']>>;
+  // A migrated graph may already contain every level. After a reset, each
+  // proposal batch can add at most one level, since all proposals read the
+  // graph before admission. Edits and motion only refresh existing paths.
+  let heightBound = PATH_HEIGHT;
   let consecutiveEdit = false;
   let editArity = 0;
   let pipelines = new Map<string, Pipeline>();
@@ -139,6 +161,15 @@ export function createPathJobs(
         gpu.device.queue.submit([copy.finish()]);
         residentClusters.destroy();
       } else {
+        regroup = gpu.tagResource(
+          gpu.device.createBuffer({
+            label: 'Cluster regroup dispatch',
+            size: 12,
+            usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+          }),
+          'history'
+        );
+        clusterArity = 0;
         clusters = gpu.createStorageBuffer(
           2 * capacity * CLUSTER_BYTES,
           'Path cluster workspace',
@@ -151,6 +182,8 @@ export function createPathJobs(
     } else {
       clusters?.destroy();
       residentClusters?.destroy();
+      regroup?.destroy();
+      regroup = undefined;
       clusters = residentClusters = undefined;
       pipelines.clear();
     }
@@ -171,6 +204,13 @@ export function createPathJobs(
       return !!clusters;
     },
     setClusterCapacity,
+    setAdaptiveClusters(value: boolean) {
+      if (value !== adaptive) {
+        adaptive = value;
+        clusterArity = 0;
+        consecutiveEdit = false;
+      }
+    },
     residuals,
     capacity,
     words,
@@ -223,11 +263,16 @@ export function createPathJobs(
       reset: boolean,
       maxClusterSize = 4,
       maxConnectionSize = 4,
-      applyLighting?: () => void,
+      applyLighting?: (encoder: GPUCommandEncoder) => void,
       sampled = false,
-      animation?: { dt: number; moved: boolean; bounds?: Float32Array }
+      animation?: { dt: number; moved: boolean; bounds?: Float32Array },
+      stages?: GraphStage[]
     ) {
+      // Direct callers can seed records externally between encodes.
+      if (!stages) heightBound = PATH_HEIGHT;
+      else if (reset) heightBound = 0;
       if (reset) {
+        clusterArity = 0;
         encoder.clearBuffer(records);
         encoder.clearBuffer(chains);
         if (clusters) encoder.clearBuffer(clusters);
@@ -238,7 +283,7 @@ export function createPathJobs(
       const arity = maxClusterSize * 16 + maxConnectionSize;
       if (reset || jobs || sampled || animation || arity !== editArity)
         consecutiveEdit = false;
-      if (!jobs && !applyLighting && !animation) return;
+      if (!jobs && !applyLighting && !animation) return encoder;
       const boxes = animation?.moved
         ? packObstacles(animation.bounds)
         : undefined;
@@ -251,6 +296,15 @@ export function createPathJobs(
       if (!consecutiveEdit) encoder.clearBuffer(scratch);
       if (!reset && !consecutiveEdit) encoder.clearBuffer(chains);
       let row = 0;
+      let stage = 'graph input';
+      // The dynamic uniform upload must precede every part of this solve.
+      // Keep levels of a single kernel together and isolate expensive phases.
+      const split = (label: string) => {
+        if (!stages) return;
+        stages.push({ label: stage, buffer: encoder.finish() });
+        encoder = gpu.device.createCommandEncoder();
+        stage = label;
+      };
       const dispatch = (
         entry: string,
         level = 0,
@@ -267,6 +321,7 @@ export function createPathJobs(
             capacity,
             0,
             animation?.moved ? (boxes ? 1 : 2) : 0,
+            Number(adaptive),
           ],
           at
         );
@@ -280,22 +335,41 @@ export function createPathJobs(
             i === p.bindGroups.length - 1 ? [row * stride] : []
           )
         );
-        pass.dispatchWorkgroups(Math.ceil(size / 64));
+        if (
+          regroup &&
+          (entry === 'clusterIndex' ||
+            entry === 'clusterVote' ||
+            entry === 'clusterResetVotes' ||
+            entry === 'clusterMerge')
+        )
+          pass.dispatchWorkgroupsIndirect(regroup, 0);
+        else pass.dispatchWorkgroups(Math.ceil(size / 64));
         pass.end();
         row++;
       };
       const apply = () => {
+        split('pathApply');
         dispatch('pathApply');
         if (clusters) dispatch('clusterApply', 0, 0, 2 * capacity);
       };
+      const refreshPaths = () => {
+        if (!heightBound) return;
+        split('pathRefresh');
+        for (let h = 1; h <= heightBound; h++) dispatch('pathRefresh', h);
+      };
       const solvePaths = () => {
-        for (let h = 1; h <= PATH_HEIGHT; h++)
+        if (!heightBound) return;
+        split('chainBuild');
+        for (let h = 1; h <= heightBound; h++)
           dispatch('chainBuild', h, maxConnectionSize);
-        for (let h = PATH_HEIGHT; h >= 1; h--) dispatch('pathDown', h);
+        split('pathDown');
+        for (let h = heightBound; h >= 1; h--) dispatch('pathDown', h);
         apply();
       };
       const solveClusters = () => {
+        split('clusterSeed');
         dispatch('clusterSeed', 0, 0, 2 * capacity);
+        dispatch('clusterEliminate', 0, 0, 2 * capacity);
         for (let level = 1; level <= CLUSTER_ROUNDS; level++)
           dispatch('clusterReduce', level, 0, 2 * capacity);
         dispatch('clusterSolve', 0, 0, 2 * capacity);
@@ -317,8 +391,9 @@ export function createPathJobs(
             (layout.frontier * boxes.length) / 8
           );
         }
-        for (let h = 1; h <= PATH_HEIGHT; h++) dispatch('pathRefresh', h);
+        refreshPaths();
         if (!applyLighting && !animation) {
+          split('pathPropose');
           dispatch('pathPropose', maxConnectionSize, 0, jobs);
           // Merge-sort roots weakest first, candidates strongest first. Each rank
           // then makes an independent admission decision, including on partial runs.
@@ -328,12 +403,20 @@ export function createPathJobs(
             bank ^= 1;
           }
           dispatch('pathAdmit', 0, bank);
+          heightBound = Math.min(PATH_HEIGHT, heightBound + 1);
         }
-        dispatch('pathReceivers');
+        // Reconsider grouping periodically for changed material scores.
+        // Admission and invalidation still trigger immediate GPU rebuilds.
+        const refresh = clusterArity !== maxClusterSize || groupAge >= 7;
+        split('pathReceivers');
+        dispatch('pathReceivers', Number(refresh));
         if (clusters) {
+          clusterArity = maxClusterSize;
+          groupAge = refresh ? 0 : groupAge + 1;
+          encoder.copyBufferToBuffer(scratch, 4, regroup!, 0, 12);
           const vertices = (entry: string) =>
             dispatch(entry, 0, 0, 2 * capacity);
-          vertices('clusterClear');
+          dispatch('clusterClear', Number(refresh), 0, 2 * capacity);
           dispatch('clusterIndex');
           dispatch('clusterLink');
           vertices('clusterQuality');
@@ -362,11 +445,12 @@ export function createPathJobs(
       if (applyLighting) {
         // Replay exactly the same seams, tree and selected writers. No new
         // proposals, observations, or visibility tests for the graph.
-        applyLighting();
+        split('lighting edit');
+        applyLighting(encoder);
         phase = 0xffffffff;
         consecutiveEdit = true;
         editArity = arity;
-        for (let h = 1; h <= PATH_HEIGHT; h++) dispatch('pathRefresh', h);
+        refreshPaths();
         if (clusters) {
           dispatch('clusterQuality', 0, 0, 2 * capacity);
           solveClusters();
@@ -374,14 +458,16 @@ export function createPathJobs(
         solvePaths();
       }
       gpu.device.queue.writeBuffer(params, 0, rows, 0, (row * stride) / 4);
+      return encoder;
     },
-    dispose() {
+    dispose(keepRecords = false) {
       variants.clear();
       pipelines.clear();
       clusters?.destroy();
       residentClusters?.destroy();
+      regroup?.destroy();
       chains.destroy();
-      records.destroy();
+      if (!keepRecords) records.destroy();
       inverse.destroy();
       scratch.destroy();
       params.destroy();

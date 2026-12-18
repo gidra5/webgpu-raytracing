@@ -2,6 +2,49 @@ import type { GPUContext, PipelineBuilder } from '../../src/gpu';
 import type { PointPool } from '../../src/pointPool';
 import { sparseRecordFields } from '../../src/sparseHistory';
 
+// Snapshot outside timed phases. Count retained evidence, since several
+// patches can receive fractional responsibility for one path observation.
+export async function measurePatchUsage(pool: PointPool) {
+  const stride = pool.words;
+  const fields = sparseRecordFields(stride);
+  if (!('evidence' in fields) || !fields.evidence) return;
+  const header = new Uint32Array(await pool.readBytes(0, 16));
+  const count = Math.min(header[0], pool.capacity);
+  const marks = count
+    ? new Uint32Array(
+        await pool.readBytes(16 + pool.capacity * stride * 4, count * 4)
+      )
+    : new Uint32Array();
+  let live = 0,
+    predicted = 0,
+    refined = 0,
+    evidence = 0,
+    updates = 0;
+  for (let base = 0; base < count; base += 32768) {
+    const data = await pool.readRecords(base, Math.min(32768, count - base));
+    const u = new Uint32Array(data),
+      f = new Float32Array(data);
+    for (let at = 0; at < u.length; at += stride) {
+      const mark = marks[base + at / stride];
+      if (!(mark & 1)) continue;
+      live++;
+      if (mark & 2) predicted++;
+      const n = u[at + fields.direction + 7];
+      if (n > 1) refined++;
+      updates += n;
+      evidence += f[at + fields.evidence];
+    }
+  }
+  return {
+    live,
+    predicted,
+    refined,
+    updates,
+    evidence,
+    capacity: pool.capacity,
+  };
+}
+
 /** An explicit post-capture benchmark census; ordinary rendering has no counters. */
 export async function measureOpticalUsage(gpu: GPUContext, pool?: PointPool) {
   if (!pool)

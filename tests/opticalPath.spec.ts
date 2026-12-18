@@ -12,14 +12,13 @@ import {
   sparseRecordFields,
   sparseSampleCodec,
 } from '../src/sparseHistory';
-import { cacheRecordWords, ShadingModel } from '../src/store';
+import { cacheRecordWords } from '../src/store';
 import { createTestState } from './support/appState';
 
 it('allocates optical coefficients only for enabled PBR path reprojection', () => {
   const state = createTestState();
   try {
     state.setSettings({
-      shadingModel: ShadingModel.MetallicRoughness,
       rayBudget: { enabled: true },
       reprojection: { secondaryPlanes: true, pathReprojection: false },
     });

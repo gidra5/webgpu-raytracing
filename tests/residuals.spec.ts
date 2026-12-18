@@ -3,7 +3,7 @@ import { readResidual, RESIDUAL_BYTES } from '../src/rays/residuals';
 import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import {
-  ShadingModel,
+  MeshLightSampling,
   ReconstructionFilter,
   NormalsType,
   SampleRetention,
@@ -13,23 +13,25 @@ import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
 import { PATH_BYTES } from '../src/rays/pathCache';
 
-it.each([ShadingModel.MetallicRoughness, ShadingModel.Diffuse])(
-  'corrects graph and image with independent references (%i)',
-  async (shadingModel) => {
+it.each([false, true])(
+  'corrects graph and image with independent references (sparse %s)',
+  async (sparse) => {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'width:8px;height:8px';
     document.body.append(canvas);
     const state = createTestState();
-    const sparse = shadingModel === ShadingModel.Diffuse;
     state.setSettings({
+      meshLightSampling: sparse
+        ? MeshLightSampling.Resampled
+        : MeshLightSampling.Area,
       pathCache: { percent: 50, capacity: 251 },
       residuals: {
         graphPercent: 100,
+        reuse: true,
         imagePercent: sparse ? 25 : 100,
         bounces: 2,
       },
       reconstruction: ReconstructionFilter.GradientDomain,
-      shadingModel,
       skybox: SkyboxType.None,
       normalsType: NormalsType.Flat,
       randomSeed: 42,
@@ -56,7 +58,7 @@ it.each([ShadingModel.MetallicRoughness, ShadingModel.Diffuse])(
       },
 
       gi: {
-        enabled: shadingModel === ShadingModel.Diffuse,
+        enabled: sparse,
         bouncesDepth: 2,
       },
       reconstructionOptions: { storeJacobian: false, storeHessian: false },
@@ -132,6 +134,10 @@ it.each([ShadingModel.MetallicRoughness, ShadingModel.Diffuse])(
         expect(pixel.corrected.every(Number.isFinite)).toBe(true);
         expect(pixel.corrected[0]).toBeGreaterThanOrEqual(0.199);
       }
+      const proposals = new Float32Array(
+        await renderer.readBuffer('Residual proposal reservoirs')
+      );
+      expect(proposals.some((v, k) => k % 7 === 3 && v > 1)).toBe(true);
       const graph = await renderer.readBuffer('Graph residual statistics');
       const cap = new Uint32Array(
         await renderer.readBuffer('Stable cache point pool', 0, 16)

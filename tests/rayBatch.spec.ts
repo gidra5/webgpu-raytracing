@@ -3,11 +3,10 @@ import {
   resolveRayBatchCapacity,
   rayBatchCapacity,
 } from '../src/rays/settings';
-import { defaultSettings, ShadingModel } from '../src/store';
+import { defaultSettings } from '../src/store';
 
 it('uses the same staging capacity for old optical presets and Gaussian patches', () => {
   const settings = structuredClone(defaultSettings);
-  settings.shadingModel = ShadingModel.MetallicRoughness;
   const pixels = 2560 * 1440;
   const capacity = rayBatchCapacity(pixels, settings);
   settings.reprojection.pathReprojection = true;
@@ -16,7 +15,6 @@ it('uses the same staging capacity for old optical presets and Gaussian patches'
 
 it('bounds Gaussian patch staging without reducing the frame budget', () => {
   const settings = structuredClone(defaultSettings);
-  settings.shadingModel = ShadingModel.MetallicRoughness;
   settings.rayBudget.enabled = true;
   settings.rayBudget.scaling = 'fixed';
   settings.rayBudget.fixed = 262144;
@@ -29,6 +27,9 @@ it('bounds Gaussian patch staging without reducing the frame budget', () => {
   settings.reprojection.pathReprojection = false;
   expect(rayBatchCapacity(2560 * 1440, settings)).toBe(65536);
   expect(rayBatchCapacity(100)).toBe(100);
+  settings.gi.bouncesDepth = 8;
+  expect(rayBatchCapacity(2560 * 1440, settings)).toBe(16384);
+  expect(settings.rayBudget.fixed).toBe(262144);
 });
 
 it('bounds the initial observation reservation by the actual frame allowance', () => {

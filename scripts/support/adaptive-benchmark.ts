@@ -15,11 +15,7 @@ import {
   type AdaptiveMode,
   requirements,
 } from './adaptive';
-import {
-  createAppState,
-  ShadingModel,
-  type RendererSettings,
-} from '../../src/store';
+import { createAppState, type RendererSettings } from '../../src/store';
 import {
   createGeometryMaps,
   type GeometryMapScene,
@@ -561,7 +557,6 @@ export async function compareBins(
             state.setRuntime('view', [width, height]);
             state.setSettings({
               ...structuredClone(settings),
-              shadingModel: ShadingModel.Diffuse,
               gi: { enabled: false },
               gBuffer: { layers: k },
               debugVisibility: local,

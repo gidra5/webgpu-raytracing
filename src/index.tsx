@@ -13,8 +13,11 @@ import { appState, defaultSettings } from './store';
 import {
   loadCatalogScene,
   availableScenes,
+  builtInScenes,
   sceneCatalog,
+  applyScene,
   resetScene,
+  resetSceneCamera,
   sceneCamera,
   settingsForScene,
 } from './scene/catalog';
@@ -36,7 +39,7 @@ function App() {
     stopped = false;
   let currentScene: SceneAsset | undefined;
   let sceneRequest: AbortController | undefined;
-  const [available, setAvailable] = createSignal(new Set(['reference']));
+  const [available, setAvailable] = createSignal(new Set(builtInScenes));
   const [quality, setQuality] = createSignal<'full' | 'preview'>('full');
   const [selectedScene, setSelectedScene] = createSignal('reference');
   // Keep a development hot reload from restarting a deliberately paused GPU.
@@ -118,7 +121,7 @@ function App() {
         renderer!.textureCompressionSupported
       );
       request.signal.throwIfAborted();
-      resetScene(appState, scene, id, true);
+      applyScene(appState, scene, id);
       await renderer!.loadScene(scene, request.signal);
       request.signal.throwIfAborted();
       currentScene = scene;
@@ -152,7 +155,7 @@ function App() {
             renderer.textureCompressionSupported
           );
           request.signal.throwIfAborted();
-          resetScene(appState, reference, 'reference');
+          applyScene(appState, reference, 'reference');
           await renderer.loadScene(reference, request.signal);
           request.signal.throwIfAborted();
           currentScene = reference;
@@ -295,11 +298,7 @@ function App() {
             return;
           }
           if (!currentScene) return;
-          const c =
-            appState.runtime.sceneId === 'reference'
-              ? { position: [0, 0, 2], orientation: [0, 0, 0, 1] }
-              : sceneCamera(currentScene);
-          appState.setCamera(c.position, c.orientation);
+          resetSceneCamera(appState, currentScene, appState.runtime.sceneId);
         },
         resetSettings: () => {
           const summary = workerRenderer?.scene();

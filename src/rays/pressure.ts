@@ -1,7 +1,7 @@
 import { sparseRecordFields } from '../sparseHistory';
 
 /** Bounded pool eviction uses the existing camera-deficit pyramid, one spare
- * priority-control word and the now-idle migration dispatch arguments. */
+ * release counter and the now-idle migration dispatch arguments. */
 export function rayPressureWGSL(
   words: number,
   capacity: number,
@@ -17,7 +17,12 @@ fn patchSameReceiver(a:HistorySample,b:HistorySample)->bool{
   if rescueInvocation(id)!=0u{return;}
   let available=atomicLoad(&pointPool.freeCount)+pointPool.capacity-min(pointPool.capacity,atomicLoad(&pointPool.highWater));
   let wanted=u32(min(f32(min(${capacity}u,pressureBudget.x)),ceil(rayCoverageTotal())));
-  let release=wanted-min(wanted,available);
+  // With a full pool, refining a live receiver preserves its accumulated
+  // lighting and needs no new record. Reserve before evicting donors.
+  let shortfall=wanted-min(wanted,available);
+  let planned=select(0u,shortfall-(shortfall+7u)/8u,rayRefinementTotal()>0.);
+  rayPriorities.control.plannedRefinements=planned;
+  let release=shortfall-planned;
   atomicStore(&rayPriorities.control.pressureRemaining,release);
   let groups=(CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS+63u)/64u;
   rescueInput.transientControl[0]=select(0u,min(groups,256u),release>0u);
@@ -46,8 +51,10 @@ fn rayPressureCandidate(slot:u32,handle:u32)->vec2u{
 // This census runs only on pool pressure. The ordinary presentation pass
 // clears and repopulates inverse with exact results after admission.
 @compute @workgroup_size(64) fn rayCountPressure(@builtin(global_invocation_id) id:vec3u){
-  let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS||atomicLoad(&rayPriorities.control.pressureRemaining)==0u{return;}
-  let base=cacheBase(cell);let count=cacheCount(cell);
+  // rayPreparePressure already dispatches zero groups when no release is
+  // needed. Avoid millions of reads of one atomic counter on sparse grids.
+  let cell=rescueInvocation(id);if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS{return;}
+  let count=cacheCount(cell);if count==0u{return;}let base=cacheBase(cell);
   for(var k=0u;k<count;k++){
     let candidate=rayPressureCandidate(base+k,cachePointHandle(base+k,true));
     if candidate.y!=CACHE_NONE{atomicAdd(&rescueInput.inverse[candidate.y],1u);}
@@ -60,8 +67,10 @@ fn rayPressureCandidate(slot:u32,handle:u32)->vec2u{
   rayReleaseCell(rescueInvocation(id),true);
 }
 fn rayReleaseCell(cell:u32,surplus:bool){
-  if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS||atomicLoad(&rayPriorities.control.pressureRemaining)==0u{return;}
-  let count=cacheCount(cell);let base=cacheBase(cell);var slot=CACHE_NONE;var worst:HistorySample;var rank=CACHE_NONE;
+  if cell>=CACHE_PRIMARY_CELLS+CACHE_AUX_CELLS{return;}
+  let count=cacheCount(cell);if count==0u{return;}
+  if atomicLoad(&rayPriorities.control.pressureRemaining)==0u{return;}
+  let base=cacheBase(cell);var slot=CACHE_NONE;var worst:HistorySample;var rank=CACHE_NONE;
   for(var k=0u;k<count;k++){
     let handle=cachePointHandle(base+k,true);
     let candidate=rayPressureCandidate(base+k,handle);

@@ -2,7 +2,7 @@ import { it, expect } from 'vitest';
 import { vec3 } from 'gl-matrix';
 import { createRenderer } from '../src/render';
 import { createTestState as createAppState } from './support/appState';
-import { SkyboxType, Tonemapping, ShadingModel } from '../src/store';
+import { SkyboxType, Tonemapping } from '../src/store';
 import {
   createFace,
   type Model,
@@ -104,16 +104,24 @@ it('keeps environment energy consistent when combining light and BSDF sampling',
         },
       });
       renderer.debugGPU!.device.pushErrorScope('validation');
-      for (let i = 0; i < 12; i++)
+      for (let i = 0; i < state.store.gBuffer.samples; i++)
         await renderer.renderFrame(performance.now());
       const frame = await renderer.renderFrame(performance.now(), true);
       const validation = await renderer.debugGPU!.device.popErrorScope();
       expect(validation?.message).toBeUndefined();
       expect(state.runtime.error).toBe('');
       if (!frame) throw new Error('Missing capture');
-      const offset = (8 * 16 + 8) * 4;
-      [188, 137, 99].forEach((expected, c) =>
-        expect(Math.abs(frame.pixels[offset + c] - expected)).toBeLessThan(20)
+      // The interior is a uniform Lambertian receiver under a constant sky.
+      // Measure linear energy across its central footprint before tone mapping.
+      const linear = (await renderer.captureLinear()).pixels;
+      const mean = [0, 0, 0];
+      for (let y = 6; y < 10; y++)
+        for (let x = 6; x < 10; x++)
+          for (let c = 0; c < 3; c++)
+            mean[c] += linear[(x + y * 16) * 4 + c] / 16;
+
+      [0.5, 0.25, 0.125].forEach((expected, c) =>
+        expect(Math.abs(mean[c] / expected - 1)).toBeLessThan(0.12)
       );
     }
     expect(state.runtime.error).toBe('');
@@ -131,7 +139,6 @@ it('renders texture color, cutout visibility/shadows, normal mapping and metalli
   const state = createAppState();
   state.setSettings({
     skybox: SkyboxType.None,
-    shadingModel: ShadingModel.MetallicRoughness,
     tonemapping: Tonemapping.None,
     gBuffer: { layers: 1 },
     reprojection: { enabled: false },

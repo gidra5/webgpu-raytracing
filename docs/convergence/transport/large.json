@@ -1,0 +1,102 @@
+{
+  "dynamic-42-96": {
+    "width": 2560,
+    "height": 1440,
+    "scene": "reference",
+    "phases": {
+      "early": {
+        "frames": 21,
+        "gpu": 26.9886,
+        "p95": 240.556,
+        "total": 1325.27,
+        "stages": {
+          "updates": 0.214912,
+          "geometry": 0,
+          "migration": 2.23334,
+          "jobs": 0.96768,
+          "patches": 0.504832,
+          "propagation": 0.017408,
+          "presentation": 16.9718,
+          "reconstruction": 0,
+          "image": 3.21741,
+          "quality": 1.63738,
+          "effects": 0.187392
+        },
+        "mib": 1817.53,
+        "resets": 0,
+        "samples": 123772,
+        "jobs": 570.19,
+        "connections": 0,
+        "period": 1,
+        "measuredFrames": 19,
+        "meanProbeCost": 2.00485,
+        "mse": 35.5632,
+        "control": 0.84452,
+        "energy": 1.34025,
+        "probeSE": 23.3627
+      },
+      "moving": {
+        "frames": 46,
+        "gpu": 33.8644,
+        "p95": 157.196,
+        "total": 2403.86,
+        "stages": {
+          "updates": 1.72307,
+          "geometry": 0.940032,
+          "migration": 9.13715,
+          "jobs": 0.705536,
+          "patches": 0.37888,
+          "propagation": 0.01536,
+          "presentation": 15.5791,
+          "reconstruction": 0,
+          "image": 3.31776,
+          "quality": 1.50323,
+          "effects": 0.183296
+        },
+        "mib": 1817.53,
+        "resets": 0,
+        "samples": 127963,
+        "jobs": 534.261,
+        "connections": 0,
+        "period": 4,
+        "measuredFrames": 44,
+        "meanProbeCost": 1.72698,
+        "mse": 3.10638,
+        "control": 3.10638,
+        "energy": 3.61391,
+        "probeSE": 2.04158
+      },
+      "recovery": {
+        "frames": 23,
+        "gpu": 25.363,
+        "p95": 60.966,
+        "total": 691.069,
+        "stages": {
+          "updates": 0.213568,
+          "geometry": 0,
+          "migration": 2.03059,
+          "jobs": 0.704512,
+          "patches": 0.530432,
+          "propagation": 0.01536,
+          "presentation": 16.4301,
+          "reconstruction": 0,
+          "image": 3.25427,
+          "quality": 1.43872,
+          "effects": 0.183296
+        },
+        "mib": 1817.53,
+        "resets": 0,
+        "samples": 128000,
+        "jobs": 494.217,
+        "connections": 17.7826,
+        "period": 4,
+        "measuredFrames": 23,
+        "meanProbeCost": 1.45662,
+        "mse": 552.257,
+        "control": 0.870388,
+        "energy": 1.42674,
+        "probeSE": 551.384
+      }
+    }
+  }
+}

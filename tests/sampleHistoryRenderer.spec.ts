@@ -10,7 +10,6 @@ import { createRenderer } from '../src/render';
 import { createTestState as createAppState } from './support/appState';
 import {
   SampleRetention,
-  ShadingModel,
   SkyboxType,
   Tonemapping,
   ProjectionType,
@@ -731,7 +730,6 @@ it('caps real records, replaces oldest or freezes first, and preserves positions
         (s) => s.birth === 1
       )
     ).toBe(true);
-    state.setSettings({ shadingModel: ShadingModel.MetallicRoughness });
     await frame();
     const pbrRevision = state.runtime.historyRevision;
     state.setRuntime('position', [1.1, 0, 0]);

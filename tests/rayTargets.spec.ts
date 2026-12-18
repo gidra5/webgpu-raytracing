@@ -46,6 +46,70 @@ it('distributes a cold-start prefix over rows and columns at power-of-two widths
   }
 });
 
+it('limits reflected demand to recent hits on the same nearby surface', async () => {
+  const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
+  const priorities = createRayPriorities(
+    gpu,
+    {
+      pixels: 8,
+      refinement: 8,
+      discovery: 1,
+      samples: 1,
+      receiverFeedback: true,
+    },
+    () => ''
+  );
+  const read = gpu.device.createBuffer({
+    size: 24,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  try {
+    const probe = await gpu.computePipelineAsync({
+      shader: (x) => `
+      ${priorities.shader}${priorities.bindings(x)}
+      @compute @workgroup_size(1) fn main(){
+        let p=vec3f(.02,.02,-4.1);
+        let key=rayReceiverKey(p,vec3f(0),7u,1u);
+        rayPriorities.weights[102]=rayReceiverDemand(key,0u);
+        rayRequestReceiver(key,32u);
+        rayPriorities.weights[103]=rayReceiverDemand(rayReceiverKey(p+vec3f(.01),vec3f(0),7u,1u),33u);
+        rayPriorities.weights[104]=rayReceiverDemand(rayReceiverKey(p,vec3f(0),7u,2u),33u);
+        rayPriorities.weights[105]=rayReceiverDemand(rayReceiverKey(p,vec3f(0),8u,1u),33u);
+        rayPriorities.weights[106]=rayReceiverDemand(rayReceiverKey(p+vec3f(1,0,0),vec3f(0),7u,1u),33u);
+        rayPriorities.weights[107]=rayReceiverDemand(key,64u);
+      }`,
+    });
+    const encoder = gpu.device.createCommandEncoder();
+    priorities.reset(encoder);
+    gpu.computePass(encoder, {}, (pass) => {
+      pass.setPipeline(probe.pipeline);
+      probe.bindGroups.forEach((g, i) => pass.setBindGroup(i, g));
+      pass.dispatchWorkgroups(1);
+    });
+    encoder.copyBufferToBuffer(
+      priorities.buffer,
+      (priorities.layout.weightsWord + priorities.layout.descriptorWords) * 4,
+      read,
+      0,
+      24
+    );
+    gpu.device.queue.submit([encoder.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    expect(Array.from(new Float32Array(read.getMappedRange()))).toEqual([
+      0,
+      31 / 32,
+      0,
+      0,
+      0,
+      0,
+    ]);
+  } finally {
+    read.destroy();
+    priorities.dispose();
+    gpu.dispose();
+  }
+});
+
 it('samples only non-full camera cells in proportion to free own slots', async () => {
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
   const mode = gpu.createUniformBuffer(16, 'Coverage fixture'),
@@ -162,11 +226,17 @@ it('covers every cold pixel once, then samples priorities without duplicate in-f
     capacity: 7,
     payloadWords: 4,
     maximumSteps: 4,
+    selectTargets: true,
     shader: (x) => `
       ${priorities.shader}${priorities.bindings(x)}
       ${x.bindVarBuffer('storage', 'audit:array<atomic<u32>>', audit)}
+      fn waveSelect(slot:u32,serial:u32){
+        let selection=rayChooseBatchTarget(rayTargetHash(serial),serial+1u,rayDispatch.batchCount);
+        atomicStore(&audit[160u+2u*slot],selection.kind);
+        atomicStore(&audit[161u+2u*slot],selection.index);
+      }
       fn waveSeed(slot:u32,serial:u32)->bool{
-        let selection=rayChooseTarget(rayTargetHash(serial),serial+1u);
+        let selection=RayTarget(atomicLoad(&audit[160u+2u*slot]),atomicLoad(&audit[161u+2u*slot]),serial+1u);
         if selection.kind==0xffffffffu{return false;}
         rayJob.data[0]=selection.kind;rayJob.data[1]=selection.index;rayJob.data[2]=selection.owner;
         if serial<35u{atomicStore(&audit[100u+serial],selection.index);}
@@ -239,7 +309,7 @@ it('covers every cold pixel once, then samples priorities without duplicate in-f
     expect(
       Array.from(
         result.priorities.slice(
-          priorities.layout.controlWord + 4,
+          priorities.layout.claimWord,
           priorities.layout.outputWord
         )
       )
@@ -258,6 +328,39 @@ it('covers every cold pixel once, then samples priorities without duplicate in-f
     expect(result.counts[82]).toBe(result.counts[2]);
     expect(result.counts[71] / result.counts[1]).toBeGreaterThan(0.68);
     expect(result.counts[71] / result.counts[1]).toBeLessThan(0.82);
+
+    // Simulate a full store early in the initial sweep, with seven camera
+    // slots still missing after the release passes. Preserve the weighted
+    // refinement tree from the previous dispatch.
+    gpu.device.queue.writeBuffer(
+      priorities.buffer,
+      0,
+      new Uint32Array([0, 0, 0, 7])
+    );
+    const before = result.counts;
+    result = await run(70, 3, false);
+    const camera = result.counts[0] - before[0];
+    const refined = result.counts[1] - before[1];
+    expect(camera).toBeGreaterThan(0);
+    expect(refined).toBeGreaterThan(48);
+    expect(camera + refined).toBe(70);
+    expect(result.priorities[0]).toBe(camera);
+    expect(result.counts[67] + result.counts[71]).toBe(result.counts[1]);
+    // The same routing applies to planned refinements even when releases
+    // succeeded. Without pressure, resume the sweep at precisely that cursor.
+    gpu.device.queue.writeBuffer(
+      priorities.buffer,
+      0,
+      new Uint32Array([0, 0, 0, 0, 6])
+    );
+    const planned = await run(70, 3, false);
+    expect(planned.counts[1] - result.counts[1]).toBeGreaterThan(48);
+    expect(planned.priorities[0]).toBe(planned.counts[0] - result.counts[0]);
+    const resumed = await run(7, 4, true);
+    expect(resumed.priorities[3]).toBe(0);
+    expect(resumed.priorities[4]).toBe(0);
+    expect(resumed.counts[0] - planned.counts[0]).toBe(7);
+    expect(resumed.priorities[0]).toBe(planned.priorities[0] + 7);
     expect(errors).toEqual([]);
   } finally {
     read.destroy();

@@ -1,0 +1,32 @@
+{
+  "overview": {
+    "name": "Overview",
+    "position": [0, 0, 3],
+    "orientation": [0, 0, 0, 1]
+  },
+  "reflective": {
+    "name": "Reflective room",
+    "position": [8.408539, 0, -0.9],
+    "orientation": [0, 0, 0, 1]
+  },
+  "mirror-room": {
+    "name": "Looking into mirror room",
+    "position": [3.85, 0, -4.046074],
+    "orientation": [0, -0.7071067811865476, 0, 0.7071067811865476]
+  },
+  "caustics-glass": {
+    "name": "Caustics · Glass sphere",
+    "position": [0, -5.45, -3.4],
+    "orientation": [-0.31622776601683794, 0, 0, 0.9486832980505138]
+  },
+  "caustics-mirror": {
+    "name": "Caustics · Curved mirror",
+    "position": [3, -5.22, -3.51],
+    "orientation": [-0.4472135954999579, 0, 0, 0.8944271909999159]
+  },
+  "kaleidoscope": {
+    "name": "Kaleidoscope · Mirrors and glass",
+    "position": [6, -6, -4],
+    "orientation": [0, 0, 0, 1]
+  }
+}

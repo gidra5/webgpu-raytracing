@@ -60,7 +60,8 @@ for (const batch of batches) {
         perPixel: p.perPixel,
         submitMs: p.submitMs,
         gpuMs: Object.values(p.stages).reduce((sum, v) => sum + v.gpuMs, 0),
-        jobsMs: duration('jobRun'),
+        jobsMs: duration('jobSelect') + duration('jobRun'),
+        selectionMs: duration('jobSelect'),
         priorityMs: duration('priority reduction'),
         rays: p.rays,
       };

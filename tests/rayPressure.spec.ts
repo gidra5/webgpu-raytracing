@@ -42,7 +42,7 @@ it.each([
         GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
       ),
       priorities = gpu.createStorageBuffer(
-        16,
+        20,
         'Pressure fixture control',
         GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
       ),
@@ -84,7 +84,7 @@ it.each([
     const shader = (x: PipelineBuilder) => `
       ${pool.shader(x)}
       struct HistorySample{position:vec3f,faceIdx:u32,objectIdx:u32,frontFace:u32,directionOutgoing:vec3f,birth:u32,priority:u32}
-      struct Control{initialCursor:atomic<u32>,initialDone:u32,reserved:array<u32,1>,pressureRemaining:atomic<u32>}
+      struct Control{initialCursor:atomic<u32>,initialDone:u32,reserved:array<u32,1>,pressureRemaining:atomic<u32>,plannedRefinements:u32}
       struct Priorities{control:Control}
       struct Input{inverse:array<atomic<u32>,3>,transientControl:array<u32,4>}
       ${x.bindVarBuffer('storage', 'rayPriorities:Priorities', priorities)}
@@ -98,6 +98,7 @@ it.each([
       fn rescueInvocation(id:vec3u)->u32{return id.x+id.y*256u*64u;}
       fn cacheQuerySample(slot:u32)->HistorySample{return cacheCurrent(slot);}
       fn rayCoverageTotal()->f32{return select(${surplus ? 4 : 1}.,0.,rayPriorities.control.initialDone==1u);}
+      fn rayRefinementTotal()->f32{return select(0.,1.,rayPriorities.control.initialDone==2u);}
       fn directionalSameView(s:HistorySample)->bool{return all(s.directionOutgoing==vec3f(0,0,1));}
       fn projectHistorySample(s:HistorySample)->vec3f{
         if s.birth==4u{return vec3f(2.5,.5,1);}
@@ -151,8 +152,17 @@ it.each([
       }
     }
     try {
+      // A positive refinement tree reserves three of four jobs. A single
+      // available job still gets a chance to cover a hole.
+      gpu.device.queue.writeBuffer(priorities, 4, new Uint32Array([2]));
+      await dispatch('rayPreparePressure');
+      expect(Array.from((await read(priorities)).slice(3))).toEqual([
+        1,
+        surplus && budget > 1 ? 3 : 0,
+      ]);
       gpu.device.queue.writeBuffer(priorities, 4, new Uint32Array([1]));
       await dispatch('rayPreparePressure');
+      expect((await read(priorities))[4]).toBe(0);
       await dispatch('rayReleasePressure');
       expect(new Uint32Array(await pool.readBytes(0, 16))[1]).toBe(0);
       expect((await read(input))[0]).toBe(surplus ? 3 : 1);

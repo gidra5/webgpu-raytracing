@@ -1,6 +1,6 @@
-import { createAppState, ShadingModel } from '../../src/store';
+import { createAppState } from '../../src/store';
 import { createRenderer } from '../../src/render';
-import { loadReferenceScene, referencePreset } from '../../src/scene/presets';
+import { loadReferenceScene } from '../../src/scene/presets';
 import type { VisibilityQuery } from '../../src/visibility/types';
 import { visibilityScene } from './visibility-scenes';
 import type { SceneAsset } from '../../src/scene/gltf';
@@ -86,9 +86,7 @@ export async function benchmarkVisibilityBoundaries(
   document.body.append(canvas);
   const state = createAppState();
   state.setSettings({
-    ...structuredClone(referencePreset.settings),
     resolutionScale: 1,
-    shadingModel: ShadingModel.Diffuse,
     debugVisibility: false,
     debugVisibilityLocal: false,
     rayBudget: { enabled: true, scaling: 'fixed', fixed: 128 },

@@ -8,8 +8,8 @@ import { sequentialReference } from './sequential-reference';
 import { createStackRaster, nearbyPose } from '../../src/geometryRaster';
 import { glMatrix, quat, vec3 } from 'gl-matrix';
 import { createRenderer } from '../../src/render';
-import { createAppState, ShadingModel, SampleRetention } from '../../src/store';
-import { loadReferenceScene, referencePreset } from '../../src/scene/presets';
+import { createAppState, SampleRetention } from '../../src/store';
+import { loadReferenceScene } from '../../src/scene/presets';
 import {
   loadCatalogScene,
   settingsForScene,
@@ -35,7 +35,6 @@ type Run = {
   poolMiB?: number;
   cycle?: boolean;
   scale?: number;
-  capture: string;
   packed: boolean;
   warm: number;
   steps: number;
@@ -64,7 +63,6 @@ const global = globalThis as typeof globalThis & {
   migrationAudit?: (ctx: Checkpoint) => Promise<void>;
   cacheCensus?: (ctx: Checkpoint) => Promise<void>;
   noAdmissions?: boolean;
-  saveAdaptiveFrame: (name: string, data: string) => Promise<void>;
 };
 export function compareHDR(
   a: Float32Array,
@@ -170,38 +168,6 @@ async function pairedImage(ctx: Checkpoint) {
     buffer.destroy();
   }
 }
-async function capture(
-  name: string,
-  w: number,
-  h: number,
-  image: Float32Array,
-  ref?: Float32Array,
-  exposure = 1
-) {
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!,
-    buf = ctx.createImageData(w, h);
-  for (let i = 0; i < image.length; i += 4) {
-    const j = (h - 1 - Math.floor(i / (w * 4))) * w * 4 + (i % (w * 4));
-    const delta = ref
-      ? Math.max(...[0, 1, 2].map((c) => Math.abs(image[i + c] - ref[i + c])))
-      : 0;
-    for (let c = 0; c < 3; c++) {
-      const x = Math.max(0, image[i + c] * exposure);
-      buf.data[j + c] = ref
-        ? 255 * Math.min(1, delta * exposure * [10, 2, 0.3][c])
-        : 255 * (x / (1 + x)) ** (1 / 2.2);
-    }
-    buf.data[j + 3] = 255;
-  }
-  ctx.putImageData(buf, 0, 0);
-  await global.saveAdaptiveFrame(
-    name.replace(/[^a-z0-9-]/gi, '-'),
-    canvas.toDataURL().split(',')[1]
-  );
-}
 export async function replayFrames(
   progress: (r: unknown) => Promise<void>,
   sceneId: string,
@@ -224,10 +190,7 @@ export async function replayFrames(
           undefined,
           true
         );
-  const preset =
-    sceneId === 'reference'
-      ? referencePreset.settings
-      : settingsForScene(scene, sceneId);
+  const preset = settingsForScene(scene, sceneId);
   const camera =
     sceneId === 'reference'
       ? { position: [8.408539, 0, -0.9], orientation: [0, 0, 0, 1] }
@@ -237,7 +200,11 @@ export async function replayFrames(
   for (const width of options.widths)
     for (const layers of layersList)
       for (const local of options.local ?? [false])
-        for (const shade of opts.shade.split(','))
+        for (const shade of new Set(
+          opts.shade
+            .split(',')
+            .map((value) => (value === 'diffuse' ? 'no-gi' : value))
+        ))
           for (const policy of opts.policy.split(',')) {
             const height = width === 512 ? 384 : (width * 9) / 16;
             const variants = options.adaptive.variants.filter((v) =>
@@ -278,9 +245,8 @@ export async function replayFrames(
               rayBudget: { enabled: true, scaling: 'fixed', fixed: 65536 },
               debugVisibility: local,
               debugVisibilityLocal: local,
-              ...(shade === 'diffuse'
+              ...(shade === 'no-gi'
                 ? {
-                    shadingModel: ShadingModel.Diffuse,
                     gi: { enabled: false },
                   }
                 : {}),
@@ -301,7 +267,6 @@ export async function replayFrames(
                 secondaryDepthResolution: width === 512 ? 64 : 128,
                 ...(opts.poolMiB ? { pointPoolMiB: opts.poolMiB } : {}),
                 layerResolutionScale: scale,
-                ...(shade === 'diffuse' ? { pathReprojection: false } : {}),
               },
             });
             const contexts: Parameters<RasterExperiment>[0][] = [],
@@ -460,7 +425,7 @@ export async function replayFrames(
                 directional: state.store.rayBudget.enabled,
                 paths: state.store.reprojection.pathReprojection,
                 retention: state.store.gBuffer.policy,
-                shading: state.store.shadingModel,
+                shading: 'metallic-roughness',
               });
               const move = (dx: number, angle: number) => {
                 const q = quat.clone(camera.orientation as quat);
@@ -626,37 +591,6 @@ export async function replayFrames(
                           pixels,
                           width
                         ).rmse;
-                      if (
-                        opts.capture !== 'none' &&
-                        (!control || name !== 'stack')
-                      ) {
-                        const tag = [
-                          'paired',
-                          width,
-                          layers,
-                          Number(local),
-                          shade,
-                          policy,
-                          name,
-                        ].join('-');
-                        await capture(
-                          tag,
-                          width,
-                          height,
-                          pixels,
-                          undefined,
-                          state.store.exposure
-                        );
-                        if (control)
-                          await capture(
-                            tag + '-error',
-                            width,
-                            height,
-                            pixels,
-                            basePixels,
-                            state.store.exposure
-                          );
-                      }
                     }
                     const result = {
                       ...config,
@@ -835,41 +769,6 @@ export async function replayFrames(
                       ? survival(prior, current, undefined, false, ids)
                       : { occupancy: current.samples.size }),
                   });
-                  if (
-                    (opts.capture === 'all' ||
-                      (opts.capture === 'representative' &&
-                        layers === 8 &&
-                        policy === 'ReplaceOldest' &&
-                        f === count + 7)) &&
-                    (f === count + 2 || f === count + 4 || f === count + 7)
-                  ) {
-                    const prefix = [
-                      width,
-                      layers,
-                      Number(local),
-                      shade,
-                      policy,
-                      name,
-                      f,
-                    ].join('-');
-                    await capture(
-                      prefix,
-                      width,
-                      height,
-                      pixels,
-                      undefined,
-                      state.store.exposure
-                    );
-                    if (references.has('stack'))
-                      await capture(
-                        prefix + '-error',
-                        width,
-                        height,
-                        pixels,
-                        refs.get('stack')!,
-                        state.store.exposure
-                      );
-                  }
                   previousMask = mask;
                   prior = current;
                   previous = pixels;

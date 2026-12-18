@@ -1,6 +1,6 @@
 // Opt-in timestamp instrumentation. Ordinary frames contain none of these
 // queries or readbacks. Install before loading a scene so pipelines are named.
-export function createGpuPassProfiler(device) {
+export function createGpuPassProfiler(device, nativeMarkers = false) {
   if (!device.features.has('timestamp-query'))
     throw Error('GPU pass profiling requires timestamp-query support');
   const count = 4096;
@@ -22,11 +22,21 @@ export function createGpuPassProfiler(device) {
     records = [],
     spanGpuMs = 0;
   device.createComputePipeline = function (descriptor) {
+    if (nativeMarkers && !descriptor.label)
+      descriptor = {
+        ...descriptor,
+        label: descriptor.compute.entryPoint ?? 'main',
+      };
     const pipeline = originalCompute.call(this, descriptor);
     names.set(pipeline, descriptor.compute.entryPoint ?? 'main');
     return pipeline;
   };
   device.createComputePipelineAsync = async function (descriptor) {
+    if (nativeMarkers && !descriptor.label)
+      descriptor = {
+        ...descriptor,
+        label: descriptor.compute.entryPoint ?? 'main',
+      };
     const pipeline = await originalComputeAsync.call(this, descriptor);
     names.set(pipeline, descriptor.compute.entryPoint ?? 'main');
     return pipeline;
@@ -45,7 +55,9 @@ export function createGpuPassProfiler(device) {
       const begin = encoder[method].bind(encoder);
       encoder[method] = (descriptor = {}) => {
         let record;
-        if (recording) {
+        // Preserve the renderer's own timestamp markers. Overwriting them
+        // disables GPU feedback and changes the controller's workload.
+        if (recording && !descriptor.timestampWrites) {
           const index = records.length * 2;
           const chunk = Math.floor(index / count),
             local = index % count;
@@ -70,7 +82,27 @@ export function createGpuPassProfiler(device) {
         }
         const pass = begin(descriptor),
           setPipeline = pass.setPipeline.bind(pass);
+        let grouped = false;
+        if (nativeMarkers) {
+          const end = pass.end.bind(pass);
+          pass.end = () => {
+            if (grouped) pass.popDebugGroup();
+            end();
+          };
+        }
         pass.setPipeline = (pipeline) => {
+          if (nativeMarkers) {
+            if (grouped) pass.popDebugGroup();
+            pass.pushDebugGroup(
+              kind +
+                ':' +
+                (descriptor.label ||
+                  names.get(pipeline) ||
+                  pipeline.label ||
+                  'unknown')
+            );
+            grouped = true;
+          }
           if (record && !descriptor.label)
             record.name =
               kind + ':' + (names.get(pipeline) ?? 'cached-pipeline');

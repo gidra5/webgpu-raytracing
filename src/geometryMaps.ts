@@ -14,13 +14,7 @@ import {
   type VisibilityRasterSource,
 } from './visibility/rasterMaps';
 import type { GPUContext, PipelineBuilder } from './gpu';
-import {
-  ProjectionType,
-  usesSharedGI,
-  supportsSixViewRescue,
-  usesSixViewRescue,
-  type AppState,
-} from './store';
+import { ProjectionType, usesAdaptiveCache, type AppState } from './store';
 import { primaryRasterSurfaceWGSL } from './shaders/geometryMaps';
 export type GeometryMapScene = {
   facesBuffer: GPUBuffer;
@@ -38,11 +32,7 @@ export type GeometryMapScene = {
 export function primaryGeometryActive(s: AppState['store']) {
   return (
     s.camera.projectionType === ProjectionType.Perspective &&
-    s.camera.circleOfConfusion === 0 &&
-    (!usesSharedGI(s) ||
-      (s.reprojection.enabled &&
-        supportsSixViewRescue(s) &&
-        (s.reprojection.secondaryPlanes || usesSixViewRescue(s))))
+    (s.camera.circleOfConfusion === 0 || usesAdaptiveCache(s))
   );
 }
 export function validateGeometryMaps(

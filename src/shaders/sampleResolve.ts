@@ -2,7 +2,7 @@ import {
   ProjectionType,
   historyPolicy,
   SampleRetention,
-  usesDirectionalPBR,
+  usesAdaptiveCache,
   viewportSampleCapacity,
   type RendererSettings,
 } from '../store';
@@ -32,7 +32,7 @@ export default (
 
   ${singleDisplay ? displayPeelWGSL(settings.gBuffer.layers) : ''}
   fn visibleSampleLayer(s: HistorySample, oldLayer: u32) -> u32 {
-    ${usesDirectionalPBR(settings) ? 'if s.objectIdx!=MISS_OBJECT&&!directionalEligible(s){return 0xffffffffu;}' : ''}
+    ${usesAdaptiveCache(settings) ? 'if s.objectIdx!=MISS_OBJECT&&!directionalEligible(s){return 0xffffffffu;}' : ''}
     return visibleSampleLayerGeometry(s,oldLayer);
   }
   fn visibleSampleLayerGeometry(s: HistorySample, oldLayer: u32) -> u32 {

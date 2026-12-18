@@ -5,7 +5,6 @@ import { sparseHistoryLayout, sparseSampleCodec } from '../src/sparseHistory';
 import secondaryCacheShader, {
   type SecondaryCacheLayout,
 } from '../src/shaders/secondaryCache';
-import { ShadingModel } from '../src/store';
 import { testSettings } from './support/appState';
 
 function declaration(source: string, name: string) {
@@ -34,7 +33,6 @@ it('presents RGB patches with observation weighting and rejects stale delta dire
   const settings = structuredClone(testSettings);
   settings.rayBudget.enabled = true;
   settings.reprojection.secondaryPlanes = true;
-  settings.shadingModel = ShadingModel.MetallicRoughness;
   settings.gBuffer.samples = 1;
   settings.gBuffer.neighborSamples = 0;
   settings.gBuffer.graceSamples = 0;
@@ -96,8 +94,12 @@ it('presents RGB patches with observation weighting and rejects stale delta dire
       var<private> raw:array<u32,${words}>;
       fn cacheCurrent(i:u32)->HistorySample{return auxSparseDecode(raw);}
       fn patchUV(p:vec3f,f:u32,o:u32)->vec2f{return vec2f(0);}
-      fn patchConditional(s:HistorySample,uv:vec2f,w:vec3f,o:bool)->vec3f{return s.contribution+vec3f(s.patchCov[54]);}
-      ${['patchSupports', 'directionalEligible', 'directionalPresented', 'patchRadiance', 'cachePresentationSample', 'cacheDirectionalAdd'].map((n) => declaration(source, n)).join('\n')}
+      // Hold the regression likelihood at one to isolate evidence weighting.
+      fn patchRegression(s:HistorySample,uv:vec2f,w:vec3f,o:bool)->vec4f{
+        let correction=select(0.,s.patchCov[54],s.directionUpdates>=2u);
+        return vec4f(s.contribution+vec3f(correction),1.);
+      }
+      ${['patchSupports', 'patchEyeDirection', 'directionalEligible', 'patchPresentation', 'cachePresentationSample', 'cacheDirectionalAdd'].map((n) => declaration(source, n)).join('\n')}
       @compute @workgroup_size(1)fn main(@builtin(global_invocation_id) id:vec3u){
         var sample:HistorySample;
         sample.directionOutgoing=vec3f(0,0,1);sample.directionPDF=-1.;

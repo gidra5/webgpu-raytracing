@@ -11,7 +11,7 @@ Object.assign(process.env, {
   STACK_REPLAY: '1',
   STACK_TIMING: '1',
   STACK_APPLICATION: '1',
-  STACK_SHADE: 'diffuse',
+  STACK_SHADE: 'no-gi',
   STACK_WARM: small ? '10' : '72',
   STACK_CYCLE: '1',
   STACK_SCALE: '0.75',

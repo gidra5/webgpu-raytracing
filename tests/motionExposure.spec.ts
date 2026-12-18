@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { quat } from 'gl-matrix';
-import { createMotionExposure, shutterSamples } from '../src/motionExposure';
+import { createMotionExposure, shutterSamples, stationaryShutter } from '../src/motionExposure';
 import type { SceneAsset } from '../src/scene/gltf';
 
 it('stratifies continuous shutter time independently and deterministically', () => {
@@ -82,6 +82,8 @@ it('extrapolates manual camera translation and rotation across the centered shut
     vi.fn()
   );
   expect(exposure.vectorScale).toBe(1);
+  expect(stationaryShutter(exposure,180)).toBe(false);
+  expect(stationaryShutter(exposure,0)).toBe(true);
   expect(exposure.at(-0.025)[12]).toBeCloseTo(0.75);
   const after = exposure.at(0.025);
   expect(after[12]).toBeCloseTo(1.25);
@@ -98,6 +100,15 @@ it('extrapolates manual camera translation and rotation across the centered shut
     vi.fn()
   );
   expect(first.at(1)[12]).toBe(1);
+  expect(stationaryShutter(first,180)).toBe(true);
+  expect(stationaryShutter(undefined,180)).toBe(false);
+  const same = {...first.camera!,from:structuredClone(camera)};
+  expect(stationaryShutter({...first,camera:same},180)).toBe(true);
+  same.from.position[0]+=1e-8;
+  expect(stationaryShutter({...first,camera:same},180)).toBe(false);
+  same.from.position[0]=camera.position[0];
+  same.from.orientation[1]+=1e-8;
+  expect(stationaryShutter({...first,camera:same},180)).toBe(false);
 });
 
 it('samples camera-only shutter poses without uploading geometry or lights', () => {
@@ -124,6 +135,7 @@ it('samples camera-only shutter poses without uploading geometry or lights', () 
     geometry,
     lights
   );
+  expect(stationaryShutter(exposure,180)).toBe(false);
   expect(exposure.at(0.01)[12]).toBeCloseTo(1.01);
   exposure.restore();
   expect(scene.cameras![0].position).toEqual([1, 0, 0]);

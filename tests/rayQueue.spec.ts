@@ -46,6 +46,89 @@ it('limits zero-query surface jobs to the actual budget, not the scratch reserva
   }
 });
 
+it.each([false, true])(
+  'selects and commits each serial exactly once with small batch spreading (sweep %s)',
+  async (sweepGroups) => {
+    const gpu = await createGPU(
+      new OffscreenCanvas(1, 1).getContext('webgpu')!
+    );
+    const sizes = [130, 1024, 259, 2048, 2049];
+    const count = sizes.reduce((a, b) => a + b);
+    const bytes = count * 12;
+    const audit = gpu.createStorageBuffer(
+      bytes,
+      'Job audit',
+      GPUBufferUsage.COPY_SRC
+    );
+    const read = gpu.device.createBuffer({
+      size: bytes,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const jobs = createRayJobs(gpu, {
+      capacity: 511,
+      payloadWords: 4,
+      maximumSteps: 1,
+      sweepGroups,
+      spreadSmallBatches: true,
+      selectTargets: true,
+      shader: (x) => `
+      ${x.bindVarBuffer('storage', 'audit:array<atomic<u32>>', audit)}
+      fn waveSelect(slot:u32,serial:u32){
+        atomicAdd(&audit[serial*3u],slot+1u);
+        atomicStore(&audit[serial*3u+2u],waveParameters.groupsPerBlock);
+      }
+      fn waveSeed(slot:u32,serial:u32)->bool{rayJob.state=WAVE_COMPLETE;return true;}
+      fn waveClosest(slot:u32){}
+      fn waveShadow(slot:u32){}
+      fn waveShade(slot:u32){}
+      fn waveCommit(slot:u32){atomicAdd(&audit[rayJob.serial*3u+1u],slot+1u);}
+    `,
+    });
+    try {
+      await jobs.prepare();
+      for (const [i, n] of sizes.entries()) {
+        let cmd = gpu.device.createCommandEncoder();
+        jobs.begin(cmd, n, 'samples', 1, i);
+        for (let j = 0; j < n; j += jobs.capacity) {
+          // Interleave split and ordinary dispatches, including a short
+          // final window. The following batch must reset its base to zero.
+          if (j === 0 && i > 0) {
+            const count = Math.min(n, jobs.capacity);
+            for (let first = 0; first < count; first += 128) {
+              jobs.encode(cmd, first, Math.min(128, count - first));
+              gpu.device.queue.submit([cmd.finish()]);
+              cmd = gpu.device.createCommandEncoder();
+            }
+          } else jobs.encode(cmd);
+        }
+        gpu.device.queue.submit([cmd.finish()]);
+      }
+      const cmd = gpu.device.createCommandEncoder();
+      cmd.copyBufferToBuffer(audit, 0, read, 0, bytes);
+      gpu.device.queue.submit([cmd.finish()]);
+      await read.mapAsync(GPUMapMode.READ);
+      const actual = new Uint32Array(read.getMappedRange());
+      let serial = 0;
+      for (const [index, n] of sizes.entries())
+        for (let i = 0; i < n; i++, serial++) {
+          const expected = (i % jobs.capacity) + 1;
+          if (
+            actual[3 * serial] !== expected ||
+            actual[3 * serial + 1] !== expected ||
+            actual[3 * serial + 2] !==
+              (n > 2048 ? 1 : sweepGroups ? [1, 4, 16, 64][index] : 16)
+          )
+            throw Error('Wrong slot or multiplicity for serial ' + serial);
+        }
+    } finally {
+      jobs.dispose();
+      audit.destroy();
+      read.destroy();
+      gpu.dispose();
+    }
+  }
+);
+
 it('dispatches the requested jobs independently of query cost and constant-sized persistent storage', async () => {
   const gpu = await createGPU(new OffscreenCanvas(1, 1).getContext('webgpu')!);
   const errors: string[] = [];

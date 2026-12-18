@@ -36,7 +36,7 @@ export function diffusePrepareShader(
     let ray=Ray(viewMatrix[3].xyz,normalize(s.position-viewMatrix[3].xyz));
     let hit=BVHIntersectionResult(true,vec3f(distance(s.position,viewMatrix[3].xyz),uv),s.faceIdx,s.objectIdx);
     surfaceLod=textureLOD(hit,ray);
-    var surface=surfaceAt(hit,Ray(s.position+normal,-normal));surface.metallic=-1.0;return surface;
+    return surfaceAt(hit,Ray(s.position+normal,-normal));
   }
   fn diffuseDirect(s:HistorySample,surface:Surface)->vec3f {
     let normal=worldNormalForGeometry(Geometry(s.position,1,s.faceIdx,s.objectIdx))*select(1.0,-1.0,materials[faces[s.faceIdx].materialIdx].doubleSided!=0u&&s.frontFace==0u);

@@ -143,7 +143,10 @@ it('loads the replacement scene before an abandoned scene compilation finishes',
     });
     await renderer.renderFrame(0);
     const image = await renderer.captureLinear();
-    expect(Array.from(image.pixels.slice(0, 3))).toEqual([1, 2, 3]);
+    // Normalizing the weighted patch sum can round the emitted RGB by one
+    // float32 step. The cancelled scene emits zero in every channel.
+    for (const [channel, expected] of [1, 2, 3].entries())
+      expect(image.pixels[channel]).toBeCloseTo(expected, 6);
     expect(state.runtime.error).toBe('');
   } finally {
     request.abort();

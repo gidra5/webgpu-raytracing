@@ -38,8 +38,12 @@ export function cacheViewProjection(
 ) {
   const p = layout.planes,
     axes = layout.cache.views.map((v) => v.axes);
+  const grids = [
+    { first: 0, width, height, layers, chain: 0, kind: 0, view: 0 },
+    ...p,
+  ];
   const primaryAux = p.some((g) => g.view === 0);
-  const planeViews = [0, ...p.map((g) => g.view)];
+  const planeViews = grids.map((g) => g.view);
   const viewRanges = Array.from({ length: 6 }, (_, view) => {
     const first = planeViews.indexOf(view);
     return [Math.max(0, first), planeViews.filter((v) => v === view).length];
@@ -48,14 +52,14 @@ export function cacheViewProjection(
   ${viewBasisWGSL}
   ${cacheCellDepthBoundsWGSL}
   const CACHE_VIEW_PLANES=${p.length + 1}u;
-  const cachePlaneKinds=array<vec2u,${p.length + 1}>(vec2u(0),${p.map((g) => `vec2u(${g.view}u,${g.kind}u)`).join(',')});
+  const cachePlaneKinds=array<vec2u,${p.length + 1}>(${grids.map((g) => `vec2u(${g.view}u,${g.kind}u)`).join(',')});
   const cacheViewPlaneRanges=array<vec2u,6>(${viewRanges.map(([first, count]) => `vec2u(${first}u,${count}u)`).join(',')});
   ${cacheLookupPlaneWGSL}
-  const cachePlaneGrids=array<vec4u,${p.length}>(${p.map((g) => `vec4u(${g.first}u,${g.width}u,${g.height}u,${g.layers}u)`).join(',')});
-  const cachePlaneChains=array<u32,${p.length}>(${p.map((g) => `${g.chain}u`).join(',')});
+  const cachePlaneGrids=array<vec4u,${grids.length}>(${grids.map((g) => `vec4u(${g.first}u,${g.width}u,${g.height}u,${g.layers}u)`).join(',')});
+  const cachePlaneChains=array<u32,${grids.length}>(${grids.map((g) => `${g.chain}u`).join(',')});
   const cacheViewAxes=array<vec3u,6>(${axes.map((a, i) => (i === 0 ? `vec3u(${width}u,${height}u,${layout.depth}u)` : `vec3u(${a.u}u,${a.v}u,${a.w}u)`)).join(',')});
   fn cacheKind(plane:u32)->u32{return cachePlaneKinds[plane].y;}
-  fn cachePlaneLayers(plane:u32)->u32{if plane==0u{return ${layers}u;}return cachePlaneGrids[plane-1u].w;}
+  fn cachePlaneLayers(plane:u32)->u32{return cachePlaneGrids[plane].w;}
   fn cachePlaneConfig(plane:u32,previous:bool)->RescueConfig{
     var c=rescueConfig;if previous{c=rescuePreviousConfig;}
     let view=cachePlaneKinds[plane].x;let a=c.bounds.x;let b=c.bounds.y;var scale=1.;
@@ -97,7 +101,7 @@ export function cacheViewProjection(
     return vec3f((horizontal*.5+.5)*f32(select(c.dims.y,c.dims.x,kind<3u)),w*f32(c.dims.z),z);
   }
   fn cacheCoordinates(sample:HistorySample,plane:u32,previous:bool)->vec3f{return cacheCoordinatesLocal(cacheLocal(sample.position,plane,previous),plane,cachePlaneConfig(plane,previous));}
-  fn cacheLayerChain(plane:u32,xy:vec2u)->u32{if plane==0u{return xy.x+xy.y*${width}u;}return cachePlaneChains[plane-1u]+xy.x+xy.y*cachePlaneGrids[plane-1u].y;}
+  fn cacheLayerChain(plane:u32,xy:vec2u)->u32{return cachePlaneChains[plane]+xy.x+xy.y*cachePlaneGrids[plane].y;}
   fn cacheInDomain(sample:HistorySample)->bool{
     let q=rescueLocal(sample.position);let view=cacheViewOwner(q,rescueConfig.bounds.xy);
     for(var plane=0u;plane<CACHE_VIEW_PLANES;plane++){if cachePlaneKinds[plane].x!=view{continue;}let c=cachePlaneConfig(plane,false);let local=cacheLocal(sample.position,plane,false);return local.z>=c.bounds.z&&local.z<=c.bounds.w&&all(abs(local.xy/local.z)<=c.bounds.xy);}
@@ -108,7 +112,7 @@ export function cacheViewProjection(
     q=vec3f(cacheLayerXY(q.xy,info.x,info.w),q.z);
     return all(q.xy>=vec2f(info.yz))&&all(q.xy<vec2f(info.yz)+1.);
   }
-  fn cachePackedCellInfo(info:vec4u)->vec4u{let c=cachePlaneConfig(info.x,false);let kind=cacheKind(info.x);var xy=cacheRasterPixel(info);if kind>0u{xy.y+=c.dims.y+(kind-1u)*c.dims.z;}return cachePackedView(cachePlaneKinds[info.x].x,vec2i(xy),info.w);}
+  fn cachePackedCellInfo(info:vec4u)->vec4u{let c=cachePlaneConfig(info.x,false);let kind=cacheKind(info.x);var xy=cacheRasterPixel(info);if kind>0u{xy.y+=c.dims.y+(kind-1u)*c.dims.z;}${p.length ? 'return cachePackedView(cachePlaneKinds[info.x].x,vec2i(xy),info.w);' : 'return vec4u(0xffffffffu);'}}
   fn cachePackedCell(cell:u32)->vec4u{return cachePackedCellInfo(cacheInfo(cell));}
   fn cacheIdentityInfo(info:vec4u)->vec2u{if info.x==0u{return readPrimaryIdentityMaps(vec2i(cacheRasterPixel(info)),info.w).xy;}${primaryAux ? `if cachePlaneKinds[info.x].x==0u{return forwardAuxIdentity(cacheKind(info.x)-1u,vec2i(cacheRasterPixel(info)),info.w);}` : ''}return cachePackedCellInfo(info).yz;}
   fn cacheIdentity(cell:u32)->vec2u{return cacheIdentityInfo(cacheInfo(cell));}

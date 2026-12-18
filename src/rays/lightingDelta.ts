@@ -74,8 +74,13 @@ ${gainWGSL}
    // gain/radiance correlation where the channel had nonzero support.
    let a=editGain(before,s);let b=editGain(surface,s);
    let ratio=b/max(a,vec3f(1e-12));
-   let gain=select(b,s.patchGain*ratio,a>vec3f(1e-12));
-   s.directionTransport=select(b*s.contribution,s.directionTransport*ratio,a>vec3f(1e-12));
+   var gain=select(b,s.patchGain*ratio,a>vec3f(1e-12));
+   if s.transmitMass>0.&&s.directionPDF<0.{
+     let scale=surface.base/max(before.base,vec3f(1e-12));
+     gain=s.patchGain-s.transmitGain+s.transmitGain*scale;
+     s.directionTransport+=s.transmitLight*(scale-1.);
+     s.transmitGain*=scale;s.transmitLight*=scale;
+   }else{s.directionTransport=select(b*s.contribution,s.directionTransport*ratio,a>vec3f(1e-12));}
    let mass=max(gain.x,max(gain.y,gain.z));
    let previous=max(s.patchGain.x,max(s.patchGain.y,s.patchGain.z));
    let factor=mass/max(previous,1e-12);

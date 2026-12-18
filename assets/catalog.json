@@ -4,6 +4,18 @@
     "name": "Reference room"
   },
   {
+    "id": "caustics-glass",
+    "name": "Caustics · Glass sphere"
+  },
+  {
+    "id": "caustics-mirror",
+    "name": "Caustics · Curved mirror"
+  },
+  {
+    "id": "kaleidoscope",
+    "name": "Kaleidoscope · Mirrors and glass"
+  },
+  {
     "id": "bistro-exterior",
     "name": "Bistro exterior",
     "source": "bistro",
@@ -32,8 +44,8 @@
     "source": "emerald",
     "entry": "EmeraldSquare_v4_1/EmeraldSquare_Dusk.fbx",
     "environment": "night_sky.hdr",
-    "exposure": 8,
-    "environmentIntensity": 1000,
+    "exposure": 256,
+    "environmentIntensity": 1,
     "emissiveMultiplier": 5
   },
   {

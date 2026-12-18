@@ -15,7 +15,6 @@ import {
   cacheRecordWords,
   defaultSettings,
   SampleRetention,
-  ShadingModel,
 } from '../src/store';
 
 function declaration(source: string, name: string) {
@@ -33,7 +32,6 @@ function declaration(source: string, name: string) {
 
 it('matches cell classification while rejecting hidden and offscreen points before optical mapping', async () => {
   const settings = structuredClone(defaultSettings);
-  settings.shadingModel = ShadingModel.MetallicRoughness;
   settings.gBuffer = {
     layers: 2,
     samples: 1,

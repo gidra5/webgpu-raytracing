@@ -3,11 +3,32 @@ import type { SceneAsset } from './scene/gltf';
 import { samplingHash, unitFloat } from './sampling/types';
 
 export type CameraPose = { position: number[]; orientation: number[] };
+export type ShutterSampling = {
+  center?: number;
+  duration?: number;
+  stream: number;
+  cohort: number;
+  interval?: { segments: number; padding: number };
+  strata: number;
+  camera?: { from: CameraPose; to: CameraPose; span: number };
+};
 export type MotionExposure = {
+  camera?: ShutterSampling['camera'];
   at: (seconds: number) => mat4;
   restore: () => void;
   vectorScale: number;
 };
+
+// Only camera-only exposures describe the entire shutter with two poses.
+// An animated scene can change and return to the same pose during the interval.
+export function stationaryShutter(exposure: MotionExposure | undefined, angle: number) {
+  if (!exposure) return false;
+  if (angle === 0) return true;
+  if (!exposure.camera) return false;
+  const {from, to} = exposure.camera;
+  return from.position.every((v,i)=>v===to.position[i]) &&
+    from.orientation.every((v,i)=>v===to.orientation[i]);
+}
 
 /** Independent jitter within equal shutter strata; time never uses path RNG. */
 export function shutterSamples(count: number, seed: number) {
@@ -45,6 +66,14 @@ export function createMotionExposure(
     }
   };
   return {
+    camera:
+      scene.evaluate || (animation.followCamera && scene.cameras?.length)
+        ? undefined
+        : {
+            from: previous ?? camera,
+            to: camera,
+            span: 1 / (frameRate * interval),
+          },
     vectorScale: 1 / (frameRate * interval),
     at(seconds) {
       evaluate(animation.time + seconds * animation.speed);

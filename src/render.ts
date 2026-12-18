@@ -1,3 +1,7 @@
+import { residualReuseShader, reuseBytes } from './rays/residualReuse';
+import { errorShader, holdoutCount } from './rays/onlineError';
+import { guideConnections } from './rays/connectionGuide';
+import { guideSlots, indexGuides } from './rays/guiding';
 import { createStackRaster } from './geometryRaster';
 import {
   FrameBudget,
@@ -20,6 +24,7 @@ import {
 } from './visibility/mips';
 import { visibilityGeometryWGSL } from './visibility/geometry';
 import { rasterVisibilitySupported } from './visibility/rasterMaps';
+import { migratePaths } from './rays/pathResize';
 import type { VisibilityQuery, VisibilityResult } from './visibility/types';
 import {
   canReuseRotationVisibility,
@@ -38,14 +43,10 @@ import {
   type RenderCanvas,
   type RenderViewport,
 } from './renderSurface';
-import {
-  diffuseTypes,
-  diffusePrepareShader,
-  diffuseComposeShader,
-} from './shaders/reconstructionDiffuse';
 import { mat4, vec2, vec3, quat } from 'gl-matrix';
 import {
   createMotionExposure,
+  stationaryShutter,
   shutterSamples,
   type CameraPose,
   type MotionExposure,
@@ -58,22 +59,31 @@ import {
   RESIDUAL_BYTES,
   residualMomentsWGSL,
   residualPointKey,
+  residualIdentity,
   residualPatchWGSL,
   residualTracer,
   patchResidualShader,
   imageResidualShader,
+  imageProbeRows,
+  probeGroupSize,
+  probeQueueWGSL,
 } from './rays/residuals';
 import { RESIDENT_CLUSTER_BYTES } from './rays/pathClusters';
-import { createPathJobs, pathStorageBytes } from './rays/pathCache';
+import {
+  createPathJobs,
+  pathStorageBytes,
+  type GraphStage,
+  graphFence,
+} from './rays/pathCache';
 import { createRayJobs, resolveRayAllowance } from './rays/jobs';
-import { createRayPriorities } from './rays/targets';
+import { createRayPriorities, rayPresentedSampleWGSL } from './rays/targets';
 import {
   completeJobIntegratorWGSL,
   rayObservationLayout,
   completeJobStepBound,
 } from './rays/integrator';
 import { jobSamplingModule } from './rays/sampling';
-import { rayCacheWGSL } from './rays/cache';
+import { patchTiles, rayCacheWGSL, reconnectDisplay } from './rays/cache';
 import { raySchedulerActive } from './rays/settings';
 import { sampleHistoryMemoryLayout } from './shaders/sampleHistoryMemory';
 import { domainEdgeShader, poissonShader } from './shaders/gradientDomain';
@@ -94,15 +104,13 @@ import {
   emaNeedsGeometry,
   SkyboxType,
   BlitView,
-  ShadingModel,
   ProjectionType,
   historyPolicy,
   SampleRetention,
   MeshLightSampling,
   VisibilityMode,
   usesSharedGI,
-  usesDirectionalPBR,
-  supportsCacheShading,
+  usesAdaptiveCache,
   rayLightingDepth,
   cacheRecordWords,
   viewportSampleCapacity,
@@ -123,8 +131,10 @@ import { createSamplingResources } from './sampling/resources';
 import { createBloom } from './bloom';
 import { createMotionBlur } from './motionBlur';
 import { motionVectorShader } from './shaders/motionBlur';
+import { shutterScene, shutterPose } from './shaders/shutterScene';
 import { motionTracingShader } from './shaders/motionTracing';
 import { bloomReprojectionTypes } from './shaders/bloomReprojection';
+import { shutterPatchShader } from './shaders/shutter';
 import { createAperture } from './aperture';
 import { bloomLayout } from './shaders/bloom';
 import {
@@ -142,7 +152,6 @@ import lightingWGSL, {
   visibilityOptions,
   effectiveMeshSampling,
 } from './shaders/lighting';
-import { createVisibilityCache } from './visibilityCache';
 import { createLightingParameters } from './lightingParameters';
 import type { SceneAsset } from './scene/gltf';
 import intervals from './shaders/intervals';
@@ -272,7 +281,7 @@ function validateFrameSize(
     width,
     height,
     gpu.device.limits,
-    secondaryCacheActive(settings)
+    secondaryCacheActive(settings) && settings.reprojection.secondaryPlanes
   );
   if (
     settings.reconstruction !== ReconstructionFilter.None ||
@@ -308,6 +317,7 @@ function createFramePipeline(
     > & {
       materialTextures: GPUTexture[];
       rasterTextures: GPUTexture[];
+      animated: boolean;
       hasMaterialTextures: boolean;
       environmentURL?: string;
     }
@@ -340,7 +350,6 @@ function createFramePipeline(
   } = state;
   const sampling = createSamplingResources(gpu, state);
   const lightingParameters = createLightingParameters(gpu, store);
-  const visibilityCache = createVisibilityCache(gpu, store, true);
   const aperture = createAperture(gpu, store, state.resetCounter);
   let frameTiles:
     | (() => {
@@ -498,12 +507,73 @@ function createFramePipeline(
   });
   const graphResidual = () => graphStorage()?.buffer;
   onCleanup(() => graphResidual()?.destroy());
+  const largeScene = sceneGPU.triangleCount > 500000;
+  const compactProbes = import.meta.env.DEV
+    ? (import.meta.env.VITE_COMPACT_PROBES ?? 'auto')
+    : 'auto';
+  const sweepProbes = compactProbes === 'sweep';
   const imageResidual = createMemo(() => {
     if (!singleDisplay(store) || !store.residuals.imagePercent) return;
     const [width, height] = runtime.view;
     // A different reference depth changes the quantity being estimated.
     void store.residuals.bounces;
     const stats = residualBuffer(width * height, 'Image residual statistics');
+    const pixels = width * height;
+    // At this size the controller's 2,048-trial floor is at most 0.1%
+    // of the image. Reservoir reuse already uses the spare binding.
+    const sparse =
+      largeScene &&
+      pixels >= 2048000 &&
+      !!budgetMeter() &&
+      store.residuals.imagePercent <= 2;
+    const queue =
+      (compactProbes === 'auto' ? sparse : compactProbes !== '0') &&
+      !store.residuals.reuse &&
+      device.limits.maxStorageBuffersPerShaderStage >= 16 &&
+      Math.ceil(pixels / probeGroupSize) <=
+        device.limits.maxComputeWorkgroupsPerDimension
+        ? gpu.tagResource(
+            createStorageBuffer(
+              16 + 4 * pixels,
+              'Image probe worklist',
+              GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+            ),
+            'history'
+          )
+        : undefined;
+    const rows = largeScene
+      ? imageProbeRows(
+          width,
+          height,
+          store.residuals.imagePercent,
+          store.residuals.bounces
+        )
+      : height;
+    const firstRow =
+      rows < height
+        ? gpu.tagResource(
+            createUniformBuffer(4, 'First image probe row'),
+            'uniforms'
+          )
+        : undefined;
+    const bytes = width * height * reuseBytes;
+    const reuse =
+      store.residuals.reuse &&
+      device.limits.maxStorageBuffersPerShaderStage >= 16 &&
+      bytes <=
+        Math.min(
+          device.limits.maxBufferSize,
+          device.limits.maxStorageBufferBindingSize
+        )
+        ? gpu.tagResource(
+            createStorageBuffer(
+              bytes,
+              'Residual proposal reservoirs',
+              GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
+            ),
+            'history'
+          )
+        : undefined;
     const output = gpu.tagResource(
       createTexture(
         { width, height, depthOrArrayLayers: 1 },
@@ -516,14 +586,24 @@ function createFramePipeline(
     );
     onCleanup(() => {
       stats.destroy();
+      queue?.destroy();
+      firstRow?.destroy();
+      reuse?.destroy();
       output.destroy();
     });
-    return { stats, output };
+    return { stats, output, reuse, rows, firstRow, queue };
   });
   const budgetReduction = createMemo(() => {
     const active = budgetMeter();
-    if (!active || (!graphResidual() && !imageResidual())) return;
-    return active.meter.pipeline(graphResidual(), imageResidual()?.stats);
+    const pool = pointPool();
+    if (!active || !pool) return;
+    return active.meter.pipeline(
+      graphResidual(),
+      imageResidual()?.stats,
+      (x) =>
+        pool.shader(x, true) +
+        (graphResidual() ? residualIdentity(cacheRecordWords(store)) : '')
+    );
   });
   const residualBinding = (x: PipelineBuilder, write = false) =>
     graphResidual()
@@ -606,7 +686,10 @@ function createFramePipeline(
         createTexture(options, {
           label: 'Frame radiance ' + index,
           dimension: '2d',
-          usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+          usage:
+            GPUTextureUsage.STORAGE_BINDING |
+            GPUTextureUsage.COPY_SRC |
+            GPUTextureUsage.COPY_DST,
         }),
         'frameImages'
       );
@@ -670,11 +753,6 @@ function createFramePipeline(
     !store.reconstructionOptions.fillHoles &&
     !store.bloom.enabled &&
     !store.motionBlur.enabled;
-  const diffuseActive = () =>
-    !gradientDomain() &&
-    store.shadingModel === ShadingModel.Diffuse &&
-    store.reconstruction >= ReconstructionFilter.Bilateral &&
-    store.reconstructionOptions.diffuseLighting;
   const reconstructionResetKey = createMemo(() =>
     JSON.stringify({
       ...store.reconstructionOptions,
@@ -694,10 +772,6 @@ function createFramePipeline(
             probes: GPUTexture[];
             domain: GPUBuffer[];
             ema: GPUTexture[];
-            diffuseGuides: GPUBuffer[];
-            indirectBuffers: GPUBuffer[];
-            indirectImages: GPUTexture[];
-            signals: GPUTexture[];
           }
         | undefined
     ) => {
@@ -750,56 +824,6 @@ function createFramePipeline(
             'frameImages'
           )
         ),
-        diffuseGuides: diffuseActive()
-          ? Array.from({ length: 2 }, (_, i) =>
-              gpu.tagResource(
-                createStorageBuffer(
-                  width * height * depthOrArrayLayers * 64,
-                  'Diffuse material guides ' + i
-                ),
-                'frameImages'
-              )
-            )
-          : [],
-        indirectBuffers: diffuseActive()
-          ? Array.from({ length: 2 }, (_, i) =>
-              gpu.tagResource(
-                createStorageBuffer(
-                  width * height * depthOrArrayLayers * 64,
-                  'Diffuse indirect history ' + i
-                ),
-                'frameImages'
-              )
-            )
-          : [],
-        indirectImages: diffuseActive()
-          ? Array.from({ length: 2 }, (_, i) =>
-              gpu.tagResource(
-                createTexture(
-                  { width, height, depthOrArrayLayers },
-                  {
-                    label: 'Diffuse indirect scratch ' + i,
-                    usage: GPUTextureUsage.STORAGE_BINDING,
-                  }
-                ),
-                'frameImages'
-              )
-            )
-          : [],
-        signals: diffuseActive()
-          ? Array.from({ length: 2 }, (_, i) =>
-              gpu.tagResource(
-                createTexture(
-                  { width, height, depthOrArrayLayers },
-                  {
-                    label: 'Diffuse source signal ' + i,
-                    usage: GPUTextureUsage.STORAGE_BINDING,
-                  }
-                ),
-                'frameImages'
-              )
-            )
-          : [],
         ema: store.reconstructionOptions.emaEnabled
           ? Array.from({ length: 2 }, (_, i) =>
               gpu.tagResource(
@@ -911,7 +935,6 @@ function createFramePipeline(
     bvhFacesBuffer,
     bvhCount,
     modelsBuffer,
-    triangleCount,
     normalsBuffer,
     uvsBuffer,
   } = sceneGPU;
@@ -947,7 +970,8 @@ function createFramePipeline(
       samples: sparsePrimary()!.sampleReservation,
       cells: sparsePrimary()!.reservation,
     }),
-    pointPool
+    pointPool,
+    largeScene
   );
   const additionalViewMaps = createAdditionalViewMaps(
     gpu,
@@ -965,8 +989,7 @@ function createFramePipeline(
         ? reconstruction.images[
             reconstructionOutputIndex(
               store.reconstruction,
-              store.reconstructionOptions,
-              diffuseActive()
+              store.reconstructionOptions
             )
           ]
         : imageTextureArray(),
@@ -1034,6 +1057,23 @@ function createFramePipeline(
         `;
     },
   };
+  const intervalScene = createMemo(() => {
+    if (
+      !sceneGPU.animated ||
+      !store.motionBlur.enabled ||
+      !store.motionBlur.sampleTrue
+    )
+      return;
+    const scene = shutterScene(gpu, {
+      models: modelsBuffer,
+      bvh: bvhBuffer,
+      faces: facesBuffer,
+      normals: normalsBuffer,
+      materials: materialsBuffer,
+    });
+    if (scene) onCleanup(() => scene.dispose());
+    return scene;
+  });
   const motionBlur = createMotionBlur(
     gpu,
     store,
@@ -1189,7 +1229,7 @@ function createFramePipeline(
       ${imageResidual() ? x.bindStorageTexture('residualImage', 'read-only', imageResidual()!.output, true) : ''}
       ${store.bloom.enabled ? x.bindStorageTexture('bloomImage', 'read-only', bloom.output(), true) : ''}
       ${store.motionBlur.enabled ? x.bindStorageTexture('motionBlurImage', 'read-only', motionBlur.output(), true) : ''}
-      ${!store.motionBlur.enabled && (store.reconstruction !== ReconstructionFilter.None || store.reconstructionOptions.fillHoles || store.reconstructionOptions.emaEnabled) ? x.bindStorageTexture('reconstructedImage', 'read-only', reconstructionData().images[reconstructionOutputIndex(store.reconstruction, store.reconstructionOptions, diffuseActive())], true) : ''}
+      ${!store.motionBlur.enabled && (store.reconstruction !== ReconstructionFilter.None || store.reconstructionOptions.fillHoles || store.reconstructionOptions.emaEnabled) ? x.bindStorageTexture('reconstructedImage', 'read-only', reconstructionData().images[reconstructionOutputIndex(store.reconstruction, store.reconstructionOptions)], true) : ''}
       ${structs}
       ${historyTypes(true)}
       ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
@@ -1368,7 +1408,7 @@ function createFramePipeline(
     });
     setBlitRenderBundle(bundle);
   });
-  const scene = () => /* wgsl */ `
+  const scene = (shutter = false) => /* wgsl */ `
 
   fn sceneAnyHit(ray: Ray, maxDist: f32) -> bool {
 
@@ -1381,7 +1421,7 @@ function createFramePipeline(
   }
 
   fn primaryCameraInterval(ray:Ray)->Interval{
-    ${primaryGeometryActive(store) ? `let forward=-(viewInvMatrix*vec4f(ray.dir,0)).z;return Interval(${store.camera.near}/max(forward,1e-20),${store.camera.far}/max(forward,1e-20));` : `return Interval(${store.camera.near},${store.camera.far});`}
+    ${primaryGeometryActive(store) ? `let forward=${shutter ? '-dot(motionView[2].xyz,ray.dir)' : '-(viewInvMatrix*vec4f(ray.dir,0)).z'};return Interval(${store.camera.near}/max(forward,1e-20),${store.camera.far}/max(forward,1e-20));` : `return Interval(${store.camera.near},${store.camera.far});`}
   }
   fn primaryScene(ray:Ray,i:Interval)->BVHIntersectionResult{return ${primaryGeometryActive(store) ? 'rayGeometryIntersectBVH' : 'rayIntersectBVH'}(ray,i);}
 
@@ -1481,9 +1521,20 @@ function createFramePipeline(
   `;
   };
   const COMPUTE_WORKGROUP_SIZE_X = 16;
-  const boundedSubmissions =
-    triangleCount > 500000 && sceneGPU.instanceCount > 256;
-  const tileGroups = () => (boundedSubmissions ? 2 : 8);
+  const boundedSubmissions = largeScene && sceneGPU.instanceCount > 256;
+  // The offline accuracy harness uses a small viewport and no interaction.
+  // Amortize submission waits while keeping a bounded number of segments.
+  const offlineReference =
+    import.meta.env.DEV &&
+    new URLSearchParams(location.search).has('offline-reference');
+  const diffuseControl =
+    offlineReference &&
+    new URLSearchParams(location.search).has('area-control');
+  const tileGroups = () => (boundedSubmissions && !offlineReference ? 2 : 8);
+  const lightReservoir = (indexed: boolean) =>
+    store.meshLightSampling === MeshLightSampling.Resampled
+      ? { offset: sceneGPU.emitterOffset, candidates: 16, indexed }
+      : undefined;
   frameTiles = createMemo(
     (
       previous:
@@ -1604,7 +1655,6 @@ function createFramePipeline(
     ${textures.map((texture, i) => x.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
     ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
     ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
-    ${visibilityCache.bindings(x)}
     ${lightingParameters.bindings(x)}
     ${usesSharedGI(store) ? x.bindVarBuffer('uniform', 'giParameters:GIParameters', giParametersBuffer) : ''}
     struct FrameParameters {counter:u32,motion:u32,offset:vec2u,paused:u32,retainedOnly:u32,sampleOffset:u32,renderProbability:f32,padding:u32,presentationStopProbability:f32,sceneTime:f32}
@@ -1623,10 +1673,10 @@ function createFramePipeline(
     ${scene()}
     ${face(store, true)}
     ${materialModule(textures.length, true, sceneGPU.hasMaterialTextures)}
-    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true, effectiveMeshSampling(store), ...visibilityOptions(store, true), lightingEdit)}
+    ${lightingWGSL(sceneGPU.materialCount, sceneGPU.lightCount, sceneGPU.emitterOffset, sceneGPU.emitterCount, true, effectiveMeshSampling(store), ...visibilityOptions(store, true), lightingEdit, diffuseControl && store.meshLightSampling === MeshLightSampling.Area)}
     ${raygen(store, true, true)}
     ${reproject(store)}
-    ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox(), true)}
+    ${pathtracing(store, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox(), true, 0, lightReservoir(true))}
     ${utils}
     ${sampleResolve(store, secondaryEnabled(), geometryMaps.active(), singleDisplay(store))}
   `;
@@ -1768,6 +1818,11 @@ function createFramePipeline(
   }
   onCleanup(() => previousMaterials?.destroy());
   let pathJobs: ReturnType<typeof createPathJobs> | undefined;
+  const [guideConnectionsBuffer, setGuideConnectionsBuffer] =
+    createSignal<GPUBuffer>();
+  let retainedPaths:
+    | { buffer: GPUBuffer; words: number; epoch: number }
+    | undefined;
   let rayEpoch = -1;
   type RayArena = NonNullable<ReturnType<typeof sparsePrimary>>;
   const rayFeedback = Array.from({ length: 3 }, () => ({
@@ -1820,8 +1875,7 @@ function createFramePipeline(
     const r = secondaryCache.rayLayout()!;
     const vertices = rayObservationLayout(
       rayLightingDepth(store),
-      usesSharedGI(store),
-      usesDirectionalPBR(store)
+      usesSharedGI(store)
     ).vertices;
     const bound = arenas.map((_, i) =>
       Math.max(
@@ -1971,17 +2025,54 @@ function createFramePipeline(
     }
     allocationRequest = [0, 0];
   };
-  const rayProgram = (x: PipelineBuilder, poolReadOnly = false) => {
+  const composeVariants =
+    import.meta.env.DEV && import.meta.env.VITE_COMPOSE_SWEEP === '1'
+      ? ['rayComposeFresh', 'rayComposeFreshDeferred', 'rayComposeFreshNarrow']
+      : largeScene &&
+          !(import.meta.env.DEV && import.meta.env.VITE_COMPOSE_CONTROL === '1')
+        ? ['rayComposeFreshNarrow']
+        : ['rayComposeFresh'];
+  const mirrorTrial = import.meta.env.DEV
+    ? import.meta.env.VITE_MIRROR_TRIAL
+    : undefined;
+  const mirrorVariants =
+    mirrorTrial === 'sweep'
+      ? [
+          'rayComposeMirror',
+          'rayComposeMirror8x8',
+          'rayComposeMirror16x4',
+          'rayComposeMirrorQueue',
+        ]
+      : [
+          mirrorTrial === '8x8'
+            ? 'rayComposeMirror8x8'
+            : mirrorTrial === '16x4'
+              ? 'rayComposeMirror16x4'
+              : mirrorTrial === 'queue'
+                ? 'rayComposeMirrorQueue'
+                : 'rayComposeMirror',
+        ];
+  const useMirrorQueue = mirrorVariants.includes('rayComposeMirrorQueue');
+  if (useMirrorQueue && (patchTiles || composeVariants.length > 1))
+    throw Error(
+      'Mirror queue needs exclusive access to the camera priority leaves'
+    );
+  const queueCompose = composeVariants[0] + 'Queue';
+  const rayProgram = (
+    x: PipelineBuilder,
+    poolReadOnly = false,
+    compose?: string,
+    mirror?: string
+  ) => {
     const r = secondaryCache.rayLayout()!;
     const vertices = rayObservationLayout(
       rayLightingDepth(store),
-      usesSharedGI(store),
-      usesDirectionalPBR(store)
+      usesSharedGI(store)
     ).vertices;
     const options = visibilityOptions(store, true);
     return `${computeShader(x, false, true, poolReadOnly)}${graphResidual() ? residualBinding(x) + residualPatchWGSL : ''}${rayPriorities!.shader}${rayPriorities!.bindings(x)}
-      ${completeJobIntegratorWGSL({ bounces: rayLightingDepth(store), progressive: usesSharedGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesSharedGI(store) && store.gi.coherentSampling, physicalDirectional: true, diffuse: !usesDirectionalPBR(store) })}
-      ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation, r.singleDisplay, !!graphResidual())}
+      ${completeJobIntegratorWGSL({ keepInterface: store.pathCache.percent > 0 && store.pathCache.retention === 'material-balanced', resampled: store.meshLightSampling === MeshLightSampling.Resampled, bounces: rayLightingDepth(store), progressive: usesSharedGI(store), lightCount: sceneGPU.lightCount, emitterCount: sceneGPU.emitterCount, environment: store.skybox === SkyboxType.Exr && !!skybox(), skybox: store.skybox, visibilityMode: options[1], coherent: usesSharedGI(store) && store.gi.coherentSampling })}
+      ${rayCacheWGSL(store, r.capacity, vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation, r.singleDisplay, !!graphResidual(), patchTiles, compose, mirror)}
       ${
         pointPool()
           ? ''
@@ -2006,8 +2097,30 @@ function createFramePipeline(
         pathJobs.words !== cacheRecordWords(store) ||
         pathJobs.residuals !== !!graphResidual())
     ) {
-      pathJobs.dispose();
+      const preserve =
+        pathCapacity > 0 &&
+        pathJobs.words === cacheRecordWords(store) &&
+        rayEpoch === runtime.historyRevision;
+      if (preserve) {
+        retainedPaths?.buffer.destroy();
+        retainedPaths = {
+          buffer: pathJobs.records,
+          words: pathJobs.words,
+          epoch: rayEpoch,
+        };
+      }
+      setGuideConnectionsBuffer(undefined);
+      pathJobs.dispose(preserve);
       pathJobs = undefined;
+    }
+    if (
+      retainedPaths &&
+      (!pathCapacity ||
+        retainedPaths.epoch !== runtime.historyRevision ||
+        retainedPaths.words !== cacheRecordWords(store))
+    ) {
+      retainedPaths.buffer.destroy();
+      retainedPaths = undefined;
     }
     if (!raySchedulerActive(store)) {
       rayJobs?.dispose();
@@ -2023,13 +2136,13 @@ function createFramePipeline(
     const pixels = runtime.view[0] * runtime.view[1];
     const layout = rayObservationLayout(
       rayLightingDepth(store),
-      usesSharedGI(store),
-      usesDirectionalPBR(store)
+      usesSharedGI(store)
     );
     const key = JSON.stringify([
       pixels,
       r.refinement,
-      usesDirectionalPBR(store),
+      usesSharedGI(store),
+      store.rayBudget.integrateFilm && r.singleDisplay,
       r.cells,
       store.gBuffer.samples,
       historyPolicy(store),
@@ -2041,12 +2154,14 @@ function createFramePipeline(
         {
           pixels,
           refinement: r.refinement,
-          pointRefinement: usesDirectionalPBR(store),
+          pointRefinement: true,
+          receiverFeedback: usesSharedGI(store),
+          mirrorQueue: useMirrorQueue,
           discovery: r.cells,
           samples: store.gBuffer.samples,
         },
         (x) => {
-          return `${computeShader(x, false, true, usesDirectionalPBR(store) && !usesSharedGI(store))}${rayCacheWGSL(store, r.capacity, layout.vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation, r.singleDisplay)}`;
+          return `${computeShader(x, false, true, !usesSharedGI(store))}${graphResidual() ? residualBinding(x) + residualPatchWGSL : ''}${rayCacheWGSL(store, r.capacity, layout.vertices, r.native, sceneGPU.emitterCount, r.classifiedPresentation, r.singleDisplay, !!graphResidual())}`;
         }
       );
       if (previous && rayPriorityKey.split(',')[0] === key.split(',')[0]) {
@@ -2056,7 +2171,7 @@ function createFramePipeline(
           previous.layout.controlWord * 4,
           rayPriorities.buffer,
           rayPriorities.layout.controlWord * 4,
-          (4 + pixels) * 4
+          rayPriorities.layout.outputWord * 4
         );
         device.queue.submit([copy.finish()]);
       }
@@ -2065,7 +2180,7 @@ function createFramePipeline(
       setRayResourceVersion((v) => v + 1);
     }
     const jobOptions = {
-      deltaTail: usesDirectionalPBR(store) && !usesSharedGI(store),
+      deltaTail: true,
       bounces: rayLightingDepth(store),
       progressive: usesSharedGI(store),
       lightCount: sceneGPU.lightCount,
@@ -2083,8 +2198,13 @@ function createFramePipeline(
         payloadType: 'WaveObservation',
         maximumSteps,
         allocationGuard: !pointPool(),
-        shader: (x) =>
-          rayProgram(x, usesDirectionalPBR(store) && !usesSharedGI(store)),
+        selectTargets: true,
+        spreadSmallBatches:
+          largeScene &&
+          (!import.meta.env.DEV || import.meta.env.VITE_JOB_SPREAD !== '0'),
+        sweepGroups:
+          import.meta.env.DEV && import.meta.env.VITE_JOB_SWEEP === '1',
+        shader: (x) => rayProgram(x, !usesSharedGI(store)),
       });
       if (previous) {
         // Only the sampling serial and counters persist. There is no per-job
@@ -2103,7 +2223,7 @@ function createFramePipeline(
         debugVisibilityLocal: undefined,
         rayBudget: undefined,
         performanceBudget: undefined,
-        pathCache: undefined,
+        pathCache: pathCapacity ? store.pathCache.retention : undefined,
         pixelRenderProbability: undefined,
         gi: store.gi,
       },
@@ -2137,6 +2257,11 @@ function createFramePipeline(
       await rayPriorities.prepare(bindingKey, reportCompile, signal);
       check();
       await rayJobs!.prepare(bindingKey, reportCompile, signal);
+      check();
+      const probes = imageProbes();
+      await probes?.direct?.prepare(() => reportCompile('probeImage'), signal);
+      await probes?.select?.prepare(() => reportCompile('selectImage'), signal);
+      await probes?.trace?.prepare(() => reportCompile('traceImage'), signal);
       if (pathCapacity) {
         check();
         pathJobs ??= createPathJobs(
@@ -2146,12 +2271,36 @@ function createFramePipeline(
           cacheRecordWords(store),
           store.pathCache.clustering,
           store.pathCache.clusterCapacity,
-          !!graphResidual()
+          !!graphResidual(),
+          () => {
+            // Paired convergence captures can disable only the new proposal.
+            if (
+              import.meta.env.DEV &&
+              import.meta.env.VITE_DISABLE_TRACED_PAIRS === '1'
+            )
+              return;
+            const batch = secondaryCache.rayLayout();
+            if (!batch?.metadataInPool || !batch.capacity) return;
+            const vertices = batch.freshSlots / batch.capacity;
+            if (vertices >= 2)
+              return {
+                capacity: batch.capacity,
+                vertices,
+                balanced: store.pathCache.retention === 'material-balanced',
+              };
+          }
         );
+        if (retainedPaths) {
+          migratePaths(gpu, retainedPaths.buffer, pathJobs.records);
+          retainedPaths.buffer.destroy();
+          retainedPaths = undefined;
+        }
+        pathJobs.setAdaptiveClusters(store.pathCache.adaptiveClusters);
         pathJobs.setClusterCapacity(
           store.pathCache.clustering ? store.pathCache.clusterCapacity : 0
         );
         await pathJobs.prepare(bindingKey, reportCompile, signal);
+        setGuideConnectionsBuffer(pathJobs.records);
       }
       check();
       if (rayExtraVariants.has(bindingKey)) {
@@ -2162,16 +2311,16 @@ function createFramePipeline(
         return;
       }
       for (const entryPoint of [
-        ...(usesDirectionalPBR(store)
-          ? [
-              'rayPreparePressure',
-              'rayCountPressure',
-              'rayReleasePressure',
-              'rayReleaseSurplus',
-            ]
-          : []),
+        'rayPreparePressure',
+        'rayCountPressure',
+        'rayReleasePressure',
+        'rayReleaseSurplus',
         'rayAccumulateFresh',
-        'rayComposeFresh',
+        ...(patchTiles && r.singleDisplay ? ['rayIndexPatches'] : []),
+        ...composeVariants,
+        ...(reconnectDisplay(store, r.singleDisplay)
+          ? [...mirrorVariants, ...(useMirrorQueue ? [queueCompose] : [])]
+          : []),
       ]) {
         check();
         rayExtraPipelines.set(
@@ -2179,7 +2328,15 @@ function createFramePipeline(
           await gpu.computePipelineAsync(
             {
               shader: (x) =>
-                rayProgram(x) +
+                rayProgram(
+                  x,
+                  false,
+                  composeVariants.includes(entryPoint) ||
+                    entryPoint === queueCompose
+                    ? entryPoint
+                    : undefined,
+                  mirrorVariants.includes(entryPoint) ? entryPoint : undefined
+                ) +
                 (entryPoint === 'rayPreparePressure'
                   ? x.bindVarBuffer(
                       'uniform',
@@ -2222,6 +2379,15 @@ function createFramePipeline(
       pass.end();
       return;
     }
+    if (entry === 'rayComposeMirror8x8' || entry === 'rayComposeMirror16x4') {
+      const width = entry === 'rayComposeMirror8x8' ? 8 : 16;
+      pass.dispatchWorkgroups(
+        Math.ceil(runtime.view[0] / width),
+        Math.ceil(runtime.view[1] / (64 / width))
+      );
+      pass.end();
+      return;
+    }
     const groups = Math.ceil(count / 64);
     const maximum = Math.min(
       256,
@@ -2238,15 +2404,16 @@ function createFramePipeline(
     const p = rayPriorities;
     if (!p)
       return 'fn rayPresentedSample(pixel:u32)->HistorySample{var s:HistorySample;return s;}';
-    return `${x.bindVarBuffer('read-only-storage', 'rayPresentedWords:array<u32>', p.buffer)}
-      fn rayPresentedSample(pixel:u32)->HistorySample{
-        var s:HistorySample;let at=${p.layout.outputWord}u+pixel*10u;
-        if rayPresentedWords[at+3u]==0u||rayPresentedWords[at+9u]==0u{return s;}
-        s.position=bitcast<vec3f>(vec3u(rayPresentedWords[at+4u],rayPresentedWords[at+5u],rayPresentedWords[at+6u]));
-        s.faceIdx=rayPresentedWords[at+7u];let identity=rayPresentedWords[at+8u];s.objectIdx=select(identity&0x7fffffffu,MISS_OBJECT,identity==MISS_OBJECT);s.frontFace=identity>>31u;s.birth=1u;s.weight=1.;return s;
-      }`;
+    return (
+      x.bindVarBuffer(
+        'read-only-storage',
+        'rayPresentedWords:array<u32>',
+        p.buffer
+      ) + rayPresentedSampleWGSL(p.layout)
+    );
   };
   onCleanup(() => {
+    retainedPaths?.buffer.destroy();
     pathJobs?.dispose();
     rayJobs?.dispose();
     rayPriorities?.dispose();
@@ -2313,21 +2480,18 @@ function createFramePipeline(
       x,
       entry === 'rescueCompose' ||
         entry === 'rescueComposeClassified' ||
+        entry === 'rescueIndexPixels' ||
+        entry === 'rescueIndexTile' ||
+        entry === 'rescueGatherChecked' ||
+        entry === 'rescueFilterPixel' ||
+        entry === 'rescueGatherVisible' ||
         entry === 'rescueGatherPixel',
       false,
-      usesDirectionalPBR(store) &&
+      usesAdaptiveCache(store) &&
         !usesSharedGI(store) &&
         (entry === 'rescueComposeClassified' ||
           entry === 'rescuePresentationScatter'),
-      // Diffuse classification only samples base color for alpha rejection.
-      // Directional PBR paths can also need the material at the target.
-      (entry === 'rescueClassifyCoverage' ||
-        entry === 'rescueTraceCoverage' ||
-        entry === 'rescueCompactCoverage') &&
-        !usesDirectionalPBR(store) &&
-        sceneGPU.rasterTextures.length
-        ? sceneGPU.rasterTextures
-        : sceneGPU.materialTextures
+      sceneGPU.materialTextures
     );
   };
   const prepareCachePipelines = async (
@@ -2458,7 +2622,8 @@ function createFramePipeline(
     entryPoint: string,
     encoder: GPUCommandEncoder,
     groups: number | { buffer: GPUBuffer; offset: number },
-    label = entryPoint
+    label = entryPoint,
+    spread = 1
   ) => {
     if (!groups) return;
     const endBindings = gpu.profiling.scope('cache.pipelineBindings');
@@ -2477,7 +2642,7 @@ function createFramePipeline(
           groups,
           Math.min(256, device.limits.maxComputeWorkgroupsPerDimension)
         );
-        pass.dispatchWorkgroups(x, Math.ceil(groups / x));
+        pass.dispatchWorkgroups(x, Math.ceil(groups / x), spread);
       } else pass.dispatchWorkgroupsIndirect(cacheIndirectArguments!, 0);
     });
   };
@@ -2486,6 +2651,7 @@ function createFramePipeline(
     bindGroups: GPUBindGroup[];
   };
   function trueMotionShader(x: PipelineBuilder) {
+    const pointOffset = secondaryCache.presentedPointOffset();
     return motionTracingShader(
       store,
       {
@@ -2507,15 +2673,22 @@ function createFramePipeline(
       ${sceneGPU.materialTextures.map((texture, i) => x.bindTexture(i ? 'materialTextures' + i : 'materialTextures', 'float', texture, true)).join('\n')}
       ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
       ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
-      ${visibilityCache.bindings(x)}
       ${lightingParameters.bindings(x)}
       `,
+        interval: intervalScene()?.bindings(x),
         traversal: bvh(
           sceneGPU.tlasOffset,
           sceneGPU.meshStackDepth,
           sceneGPU.instanceStackDepth
         ),
-        scene: scene(),
+        scene: scene(true),
+        patches:
+          raySchedulerActive(store) && pointOffset !== undefined && pointPool()
+            ? historyTypes() +
+              pointPool()!.shader(x) +
+              secondaryCache.presentedPointBinding(x) +
+              shutterPatchShader(cacheRecordWords(store), pointOffset)
+            : undefined,
         skybox: skyboxModule(x),
         aperture: aperture.sampling(x),
         environment: store.skybox === SkyboxType.Exr && !!skybox(),
@@ -2555,7 +2728,6 @@ function createFramePipeline(
     ${x.bindSampler('materialSampler', 'filtering', materialSampler)}
     ${x.bindSampler('textureSampler', 'non-filtering', textureSampler)}
     ${x.bindVarBuffer('uniform', 'seed:u32', seedUniformBuffer)}
-    ${visibilityCache.bindings(x)}
     ${lightingParameters.bindings(x)}
     const viewport=vec2u(${runtime.view[0]},${runtime.view[1]});const viewportf=vec2f(viewport);const jitter=vec2f(0);
     var<private> counter:u32;var<private> layer:u32;
@@ -2580,16 +2752,106 @@ function createFramePipeline(
     ${x.bindVarBuffer('uniform', 'frame:ReconstructionReferenceFrame', frameTiles().buffer, { size: 16, dynamic: true })}`
     }
   `;
-  const referenceTracing = (x: PipelineBuilder) =>
+  const guideTable = createMemo(() => {
+    if (
+      (!imageResidual() && !graphResidual()) ||
+      !store.residuals.guidePercent ||
+      device.limits.maxStorageBuffersPerShaderStage < 16
+    )
+      return;
+    const index = gpu.tagResource(
+      createStorageBuffer(
+        guideSlots * (store.pathCache.percent > 0 ? 8 : 4),
+        'Residual proposal index',
+        GPUBufferUsage.COPY_DST
+      ),
+      'history'
+    );
+    onCleanup(() => index.destroy());
+    return index;
+  });
+  const guidePipeline = createMemo(() => {
+    const index = guideTable();
+    if (!index) return;
+    return gpu.computePipeline({
+      entryPoint: 'updateGuides',
+      shader: (x) =>
+        pointPool()!.shader(x) +
+        x.bindVarBuffer('storage', 'guideIndex:array<atomic<u32>>', index) +
+        x.bindVarBuffer('uniform', 'seed:u32', seedUniformBuffer) +
+        indexGuides,
+    });
+  });
+  const connectionGuides = createMemo(() => {
+    const index = guideTable(),
+      records = guideConnectionsBuffer();
+    if (!index || !records || index.size <= guideSlots * 4) return;
+    return gpu.computePipeline({
+      entryPoint: 'updateConnections',
+      shader: (x) =>
+        pointPool()!.shader(x) +
+        x.bindVarBuffer('storage', 'guideIndex:array<atomic<u32>>', index) +
+        x.bindVarBuffer('read-only-storage', 'paths:array<u32>', records) +
+        x.bindVarBuffer('uniform', 'seed:u32', seedUniformBuffer) +
+        guideConnections,
+    });
+  });
+  const referenceTracing = (x: PipelineBuilder, independent = false) =>
     reconstructionReferenceShader(x, true) +
-    residualTracer(store, cacheRecordWords(store)) +
+    x.bindVarBuffer(
+      'uniform',
+      'guideFrame:array<vec4u,3>',
+      frameTiles().buffer,
+      { size: 48 }
+    ) +
+    (!independent && guideTable()
+      ? x.bindVarBuffer(
+          'read-only-storage',
+          'guideIndex:array<u32>',
+          guideTable()!
+        )
+      : '') +
+    residualTracer(
+      store,
+      cacheRecordWords(store),
+      !independent && !!guideTable(),
+      independent
+    ) +
     pathtracing(
       { ...store, gi: { ...store.gi, enabled: false } },
       sceneGPU.emitterCount,
       store.skybox === SkyboxType.Exr && !!skybox(),
       true,
-      store.residuals.bounces
+      store.residuals.bounces,
+      lightReservoir(false)
     );
+  const errorProbes = createMemo(() => {
+    const governor = budgetMeter();
+    if (!governor) return;
+    const control = controlInput(),
+      corrected = imageResidual()?.output;
+    return gpu.computePipeline({
+      entryPoint: 'estimateError',
+      shader: (x) =>
+        referenceTracing(x, true) +
+        residualMomentsWGSL +
+        governor.meter.errorBinding(x) +
+        x.bindStorageTexture(
+          'errorControl',
+          'read-only',
+          control.texture,
+          true
+        ) +
+        (corrected
+          ? x.bindStorageTexture('errorResult', 'read-only', corrected, true)
+          : '') +
+        errorShader(
+          store.camera.jitterStrength,
+          control.normalized,
+          !!corrected
+        ),
+    });
+  });
   const patchProbes = createMemo(() =>
     graphResidual()
       ? gpu.computePipeline({
@@ -2610,37 +2872,78 @@ function createFramePipeline(
     const image = imageResidual();
     if (!image) return;
     const control = controlInput();
-    return gpu.computePipeline({
-      entryPoint: 'probeImage',
-      shader: (x) =>
-        referenceTracing(x) +
-        residualMomentsWGSL +
-        (budgetMeter()?.meter.bind(x) ?? '') +
-        secondaryCache.presentedPointBinding(x) +
-        x.bindVarBuffer(
-          'storage',
-          'pixelResidual:array<Residual>',
-          image.stats
-        ) +
-        x.bindStorageTexture(
-          'controlImage',
-          'read-only',
-          control.texture,
-          true
-        ) +
-        x.bindStorageTexture(
-          'correctedImage',
-          'write-only',
-          image.output,
-          true
-        ) +
-        imageResidualShader(
-          store,
-          control.normalized,
-          secondaryCache.presentedPointOffset(),
-          !!budgetMeter()
-        ),
-    });
+    const build = (mode: 'direct' | 'select' | 'trace') =>
+      reactiveComputePipeline({
+        entryPoint:
+          mode === 'direct'
+            ? 'probeImage'
+            : mode === 'select'
+              ? 'selectImage'
+              : 'traceImage',
+        shader: (x) =>
+          (mode !== 'direct' && image.queue
+            ? probeQueueWGSL +
+              x.bindVarBuffer('storage', 'probeQueue:ProbeQueue', image.queue)
+            : '') +
+          (image.firstRow
+            ? x.bindVarBuffer('uniform', 'probeFirstRow:u32', image.firstRow)
+            : '') +
+          referenceTracing(x) +
+          residualMomentsWGSL +
+          (budgetMeter()?.meter.bind(x) ?? '') +
+          secondaryCache.presentedPointBinding(x) +
+          (image.reuse && secondaryCache.presentedPointOffset() !== undefined
+            ? residualReuseShader(cacheRecordWords(store)) +
+              x.bindVarBuffer(
+                'uniform',
+                'reuseView:mat4x4f',
+                previousViewInvBuffer
+              ) +
+              x.bindVarBuffer('storage', 'reuseBank:array<Reuse>', image.reuse)
+            : '') +
+          (store.meshLightSampling === MeshLightSampling.Resampled
+            ? x.bindVarBuffer('uniform', 'filmSequence:vec4u', sampling.uniform)
+            : '') +
+          x.bindVarBuffer(
+            'storage',
+            'pixelResidual:array<Residual>',
+            image.stats
+          ) +
+          x.bindStorageTexture(
+            'controlImage',
+            'read-only',
+            control.texture,
+            true
+          ) +
+          x.bindStorageTexture(
+            'correctedImage',
+            'write-only',
+            image.output,
+            true
+          ) +
+          imageResidualShader(
+            store,
+            control.normalized,
+            secondaryCache.presentedPointOffset(),
+            !!budgetMeter(),
+            !!image.reuse,
+            !!image.firstRow,
+            mode,
+            sweepProbes
+              ? 'array<u32,5>(1u,1u,4u,16u,32u)[guideFrame[0].x%5u]'
+              : budgetMeter()
+                ? 'select(1u,32u,budget.y<=0.001)'
+                : '1u'
+          ),
+      });
+    return {
+      direct:
+        !image.queue || compactProbes === 'alternate' || sweepProbes
+          ? build('direct')
+          : undefined,
+      select: image.queue ? build('select') : undefined,
+      trace: image.queue ? build('trace') : undefined,
+    };
   });
   function probe(
     encoder: GPUCommandEncoder,
@@ -2685,7 +2988,7 @@ function createFramePipeline(
       ${x.bindStorageTexture('previousProbes', 'read-only', reconstructionData().probes[prevHistoryIndex()], true)}
       ${x.bindStorageTexture('currentProbes', 'write-only', reconstructionData().probes[historyIndex()], true)}
       ${reconstructionTypes}
-      ${pathtracing({ ...store, gi: { ...store.gi, enabled: false } }, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox(), true).replace('fn tracePath(', 'fn traceReconstructionPath(')}
+      ${pathtracing({ ...store, gi: { ...store.gi, enabled: false } }, sceneGPU.emitterCount, store.skybox === SkyboxType.Exr && !!skybox(), true, 0, lightReservoir(false)).replace('fn tracePath(', 'fn traceReconstructionPath(')}
       ${gradientShader(store.camera.circleOfConfusion > 0, store.reconstructionOptions)}
 
     `,
@@ -2694,26 +2997,7 @@ function createFramePipeline(
       previous?.pipeline
     );
   });
-  const diffusePipeline = createMemo<ComputeStage | undefined>((previous) => {
-    if (!diffuseActive()) return undefined;
-    return gpu.computePipeline(
-      {
-        shader: (x) => `
-      ${reconstructionReferenceShader(x)}
-      ${x.bindVarBuffer('read-only-storage', 'previousDiffuseGuides:array<DiffuseGuide>', reconstructionData().diffuseGuides[prevHistoryIndex()])}
-      ${x.bindVarBuffer('storage', 'currentDiffuseGuides:array<DiffuseGuide>', reconstructionData().diffuseGuides[historyIndex()])}
-      ${x.bindStorageTexture('directSignal', 'write-only', reconstructionData().signals[0], true)}
-      ${x.bindStorageTexture('indirectSignal', 'write-only', reconstructionData().signals[1], true)}
-
-      ${singleDisplay(store) ? x.bindStorageTexture('presentedSignal', 'read-only', imageTextureArray(), true) : ''}
-      ${diffusePrepareShader(store, store.skybox === SkyboxType.Exr && !!skybox(), true, singleDisplay(store))}
-    `,
-        entryPoint: 'prepareDiffuse',
-      },
-      previous?.pipeline
-    );
-  });
-  const reconstructionShader = (x: PipelineBuilder, low = false) => `
+  const reconstructionShader = (x: PipelineBuilder) => `
       ${structs}
       ${historyTypes(true)}
       ${x.bindVarBuffer('read-only-storage', 'currentHistory:SampleHistory', geometryBuffer())}
@@ -2722,11 +3006,11 @@ function createFramePipeline(
       ${secondaryEnabled() ? secondaryCache.presentationGeometry(x, singleDisplay(store) ? rayPresentationGeometry : undefined) : ''}
       ${x.bindVarBuffer('read-only-storage', 'faces:array<Face>', facesBuffer)}
       ${x.bindVarBuffer('read-only-storage', 'models:array<Model>', modelsBuffer)}
-      ${standaloneDomain() ? '' : x.bindVarBuffer('read-only-storage', 'previousReconstruction:array<ReconstructionPixel>', low ? reconstructionData().indirectBuffers[prevHistoryIndex()] : reconstructionData().buffers[prevHistoryIndex()])}
-      ${standaloneDomain() ? '' : x.bindVarBuffer('storage', 'currentReconstruction:array<ReconstructionPixel>', low ? reconstructionData().indirectBuffers[historyIndex()] : reconstructionData().buffers[historyIndex()])}
-      ${x.bindStorageTexture('rawImage', 'read-only', diffuseActive() ? reconstructionData().signals[low ? 1 : 0] : imageTextureArray(), true)}
-      ${x.bindStorageTexture('outputImage', 'write-only', low ? reconstructionData().indirectImages[0] : reconstructionData().images[0], true)}
-      ${!low && store.reconstruction === ReconstructionFilter.ASVGF ? x.bindStorageTexture('probes', 'read-only', reconstructionData().probes[historyIndex()], true) : ''}
+      ${standaloneDomain() ? '' : x.bindVarBuffer('read-only-storage', 'previousReconstruction:array<ReconstructionPixel>', reconstructionData().buffers[prevHistoryIndex()])}
+      ${standaloneDomain() ? '' : x.bindVarBuffer('storage', 'currentReconstruction:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()])}
+      ${x.bindStorageTexture('rawImage', 'read-only', imageTextureArray(), true)}
+      ${x.bindStorageTexture('outputImage', 'write-only', reconstructionData().images[0], true)}
+      ${store.reconstruction === ReconstructionFilter.ASVGF ? x.bindStorageTexture('probes', 'read-only', reconstructionData().probes[historyIndex()], true) : ''}
       ${x.bindVarBuffer('uniform', 'viewMatrix:mat4x4f', viewBuffer)}
       ${x.bindVarBuffer('uniform', 'previousViewInvMatrix:mat4x4f', previousViewInvBuffer)}
       ${x.bindVarBuffer('uniform', 'viewInvMatrix:mat4x4f', viewInvBuffer)}
@@ -2735,10 +3019,8 @@ function createFramePipeline(
       const viewport=vec2u(${runtime.view[0]},${runtime.view[1]});
       const viewportf=vec2f(viewport);const jitter=vec2f(0);
       ${reproject(store)}
-      ${low ? x.bindVarBuffer('read-only-storage', 'geometryAnchors:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()]) : ''}
-      ${diffuseActive() && !low ? x.bindVarBuffer('read-only-storage', 'diffuseGuides:array<DiffuseGuide>', reconstructionData().diffuseGuides[historyIndex()]) + '\n' + diffuseTypes : ''}
-      ${gradientDomain() && !low ? x.bindVarBuffer('storage', 'domainField:array<vec4u>', reconstructionData().domain[0]) + domainEdgeShader(store.reconstructionOptions, cacheRecordWords(store), secondaryEnabled() && raySchedulerActive(store) ? secondaryCache.presentedPointOffset() : undefined) : ''}
-      ${temporalShader(low ? ReconstructionFilter.SVGF : store.reconstruction, !usesSharedGI(store) && !diffuseActive() && !secondaryEnabled(), store.reconstructionOptions.fillHoles || emaNeedsGeometry(store.reconstructionOptions), store.reconstructionOptions, usesSharedGI(store) ? (diffuseActive() && !low ? 'directGI' : 'gi') : 'mc', low ? 'geometryAnchors' : 'currentReconstruction', diffuseActive() && !low, secondaryEnabled(), !standaloneDomain())}
+      ${gradientDomain() ? x.bindVarBuffer('storage', 'domainField:array<vec4u>', reconstructionData().domain[0]) + domainEdgeShader(store.reconstructionOptions, cacheRecordWords(store), secondaryEnabled() && raySchedulerActive(store) ? secondaryCache.presentedPointOffset() : undefined) : ''}
+      ${temporalShader(store.reconstruction, !usesSharedGI(store) && !secondaryEnabled(), store.reconstructionOptions.fillHoles || emaNeedsGeometry(store.reconstructionOptions), store.reconstructionOptions, usesSharedGI(store) ? 'gi' : 'mc', 'currentReconstruction', false, secondaryEnabled(), !standaloneDomain())}
     `;
   const reconstructionPipeline = createMemo<ComputeStage | undefined>(
     (previous) => {
@@ -2754,14 +3036,6 @@ function createFramePipeline(
       );
     }
   );
-  const indirectPipeline = createMemo<ComputeStage | undefined>((previous) =>
-    diffuseActive()
-      ? gpu.computePipeline(
-          { shader: (x) => reconstructionShader(x, true) },
-          previous?.pipeline
-        )
-      : undefined
-  );
   const spatialPipelines = createMemo<ComputeStage[]>((previous) => {
     if (
       store.reconstruction === ReconstructionFilter.None &&
@@ -2770,7 +3044,7 @@ function createFramePipeline(
     )
       return [];
     type Pass = {
-      kind: 'direct' | 'indirect' | 'compose' | 'ema' | 'hole';
+      kind: 'direct' | 'ema' | 'hole';
       input: number;
       output: number;
       step: number;
@@ -2784,29 +3058,6 @@ function createFramePipeline(
       passes.push({ kind: 'direct', input: i % 2, output: (i + 1) % 2, step })
     );
     let cursor = directSteps.length % 2;
-    const indirectSteps = Array.from(
-      { length: store.reconstructionOptions.indirectIterations },
-      (_, i) =>
-        store.reconstructionOptions.indirectFirstStep *
-        store.reconstructionOptions.indirectStepScale ** i
-    );
-    if (diffuseActive()) {
-      indirectSteps.forEach((step, i) =>
-        passes.push({
-          kind: 'indirect',
-          input: i % 2,
-          output: (i + 1) % 2,
-          step,
-        })
-      );
-      passes.push({
-        kind: 'compose',
-        input: cursor,
-        output: 1 - cursor,
-        step: indirectSteps.length % 2,
-      });
-      cursor = 1 - cursor;
-    }
     if (store.reconstructionOptions.emaEnabled) {
       passes.push({ kind: 'ema', input: cursor, output: 1 - cursor, step: 1 });
       cursor = 1 - cursor;
@@ -2819,14 +3070,6 @@ function createFramePipeline(
       gpu.computePipeline(
         {
           shader: (x) => {
-            if (kind === 'compose')
-              return `
-        ${x.bindStorageTexture('directImage', 'read-only', reconstructionData().images[input], true)}
-        ${x.bindStorageTexture('indirectImage', 'read-only', reconstructionData().indirectImages[step], true)}
-        ${x.bindStorageTexture('outputImage', 'write-only', reconstructionData().images[output], true)}
-        ${x.bindVarBuffer('read-only-storage', 'guides:array<DiffuseGuide>', reconstructionData().diffuseGuides[historyIndex()])}
-        ${diffuseComposeShader}
-      `;
             if (kind === 'direct' && gradientDomain())
               return `
               ${x.bindStorageTexture('inputImage', 'read-only', reconstructionData().images[input], true)}
@@ -2835,11 +3078,10 @@ function createFramePipeline(
               ${x.bindVarBuffer('read-only-storage', 'domainField:array<vec4u>', reconstructionData().domain[0])}
               ${poissonShader(store.reconstructionOptions.poissonScreen)}
             `;
-            const low = kind === 'indirect',
-              hole = kind === 'hole';
+            const hole = kind === 'hole';
             return `
-        ${x.bindStorageTexture('inputImage', 'read-only', (low ? reconstructionData().indirectImages : reconstructionData().images)[input], true)}
-        ${x.bindStorageTexture('outputImage', 'write-only', (low ? reconstructionData().indirectImages : reconstructionData().images)[output], true)}
+        ${x.bindStorageTexture('inputImage', 'read-only', reconstructionData().images[input], true)}
+        ${x.bindStorageTexture('outputImage', 'write-only', reconstructionData().images[output], true)}
         ${
           kind === 'ema'
             ? `
@@ -2858,9 +3100,9 @@ function createFramePipeline(
           ${emaShader(store.reconstructionOptions.emaRate, store.reconstructionOptions)}
         `
             : `
-          ${x.bindVarBuffer('read-only-storage', 'currentReconstruction:array<ReconstructionPixel>', (low ? reconstructionData().indirectBuffers : reconstructionData().buffers)[historyIndex()])}
+          ${x.bindVarBuffer('read-only-storage', 'currentReconstruction:array<ReconstructionPixel>', reconstructionData().buffers[historyIndex()])}
           ${x.bindVarBuffer('uniform', 'filterView:mat4x4f', viewBuffer)}
-          ${spatialShader(low || hole ? ReconstructionFilter.Atrous : store.reconstruction, step, { ...store.reconstructionOptions, fillHoles: hole, waveletRadius: hole ? store.reconstructionOptions.holeRadius : low ? store.reconstructionOptions.indirectRadius : store.reconstructionOptions.waveletRadius }, hole, low)}
+          ${spatialShader(hole ? ReconstructionFilter.Atrous : store.reconstruction, step, { ...store.reconstructionOptions, fillHoles: hole, waveletRadius: hole ? store.reconstructionOptions.holeRadius : store.reconstructionOptions.waveletRadius }, hole, false)}
         `
         }
       `;
@@ -2989,6 +3231,7 @@ function createFramePipeline(
     );
   });
   let lastHistory: GeometryData | undefined;
+  let quietDisplay: GPUBuffer | undefined;
   let lastVisibilityFrameKey = '';
   let bloomInvalid = true;
   async function renderFrame(
@@ -3008,7 +3251,6 @@ function createFramePipeline(
     await environmentPromise;
     await sampling.ready();
     await aperture.ready();
-    await visibilityCache.prepare();
     if (disposed || !gpu.isCurrent) return;
     motionBlur.prepareTrace();
     let lastFreshSlots = 0;
@@ -3029,8 +3271,7 @@ function createFramePipeline(
       (previousFov !== undefined &&
         (previousFov !== store.camera.fov ||
           previousOrientation !== store.camera.fovOrientation));
-    const canReproject =
-      store.reprojection.enabled && supportsCacheShading(store);
+    const canReproject = usesAdaptiveCache(store);
     if (motion && !canReproject && runtime.counter > 0) state.resetCounter();
     const visibilityFrame: RotationVisibilityFrame = {
       view: new Float32Array(view),
@@ -3080,6 +3321,54 @@ function createFramePipeline(
     const controller = governor?.controller;
     let plan: Work | undefined;
     const timingStart = performance.now();
+    const stageDiagnostics =
+      import.meta.env.DEV &&
+      (import.meta.env.VITE_GPU_STAGES === '1' ||
+        new URLSearchParams(location.search).has('gpu-stages'));
+    // The shared estimator can leave heavy sampling work queued just before
+    // propagation. Bound the queue across regular solves and both edit solves.
+    const splitGraph = usesSharedGI(store) || stageDiagnostics;
+    async function submitGraph(
+      graph: NonNullable<typeof pathJobs>,
+      commands: GPUCommandEncoder,
+      jobs: number,
+      reset: boolean,
+      apply?: (encoder: GPUCommandEncoder) => void,
+      sampled = false,
+      animation?: Parameters<typeof graph.encode>[7]
+    ) {
+      const stages: GraphStage[] = [];
+      const tail = graph.encode(
+        commands,
+        jobs,
+        reset,
+        store.pathCache.maxClusterSize,
+        store.pathCache.maxConnectionSize,
+        apply,
+        sampled,
+        animation,
+        splitGraph ? stages : undefined
+      );
+      stages.push({ label: 'graph delivery', buffer: tail.finish() });
+      const isolate = reset || !!apply || !!animation || stageDiagnostics;
+      for (const [index, { label, buffer }] of stages.entries()) {
+        const start = stageDiagnostics ? performance.now() : 0;
+        device.queue.submit([buffer]);
+        if (splitGraph && graphFence(index, stages.length, isolate)) {
+          await gpu.profiling.async('render.graphWait', () =>
+            device.queue.onSubmittedWorkDone()
+          );
+          if (gpu.lostReason) throw Error(label + ': ' + gpu.lostReason);
+        }
+        if (stageDiagnostics)
+          console.log(
+            '[capture] Graph',
+            runtime.counter,
+            label,
+            performance.now() - start
+          );
+      }
+    }
     let updatesStarted = false;
     if (controller && meter) {
       const pixels = runtime.view[0] * runtime.view[1];
@@ -3098,12 +3387,13 @@ function createFramePipeline(
         points
       );
       plan = controller.plan();
-      meter.upload(plan.patches, plan.image, points, allocationSerial + 1);
+      meter.upload(plan.patches, plan.image, points, runtime.counter);
     } else if (runtime.rays.budget) setRuntime('rays', 'budget', null);
     const markUpdates = (encoder: GPUCommandEncoder) => {
       if (!updatesStarted) meter?.mark(encoder, 'updates');
       updatesStarted = true;
     };
+    const sameSceneTime = runtime.animation.time === lastSceneTime;
     const invalidateResiduals =
       !!previousMaterials ||
       !!pendingAnimation ||
@@ -3147,8 +3437,8 @@ function createFramePipeline(
         editPipeline = update.pipeline;
         const edit = device.createCommandEncoder();
         markUpdates(edit);
-        const local = () => {
-          const pass = edit.beginComputePass({
+        const local = (commands: GPUCommandEncoder) => {
+          const pass = commands.beginComputePass({
             label: 'Cached lighting changes',
           });
           pass.setPipeline(update.pipeline);
@@ -3160,18 +3450,11 @@ function createFramePipeline(
           );
           pass.end();
         };
-        if (pathJobs)
-          pathJobs.encode(
-            edit,
-            0,
-            false,
-            store.pathCache.maxClusterSize,
-            store.pathCache.maxConnectionSize,
-            local
-          );
-        else local();
-        // Submit before the normal path pass reuses its stage uniforms.
-        device.queue.submit([edit.finish()]);
+        if (pathJobs) await submitGraph(pathJobs, edit, 0, false, local);
+        else {
+          local(edit);
+          device.queue.submit([edit.finish()]);
+        }
       }
       previousMaterials.destroy();
       previousMaterials = undefined;
@@ -3234,18 +3517,17 @@ function createFramePipeline(
             Math.ceil(count / 65535)
           );
           pass.end();
-          if (after)
-            pathJobs?.encode(
+          if (after && pathJobs)
+            await submitGraph(
+              pathJobs,
               edit,
               0,
               false,
-              store.pathCache.maxClusterSize,
-              store.pathCache.maxConnectionSize,
               undefined,
               false,
               animation
             );
-          device.queue.submit([edit.finish()]);
+          else device.queue.submit([edit.finish()]);
         }
       } else upload();
       pendingAnimation = undefined;
@@ -3258,20 +3540,29 @@ function createFramePipeline(
     markUpdates(encoder);
     if (invalidateResiduals && graphResidual())
       encoder.clearBuffer(graphResidual()!);
+    if (
+      scheduled &&
+      store.rayBudget.integrateFilm &&
+      (invalidateResiduals || motion)
+    )
+      secondaryCache.resetFilm(encoder);
+    if (invalidateResiduals && imageResidual()?.reuse)
+      encoder.clearBuffer(imageResidual()!.reuse!);
     if ((invalidateResiduals || motion) && imageResidual())
       encoder.clearBuffer(imageResidual()!.stats);
-    visibilityCache.begin(
-      encoder,
-      runtime.historyRevision,
-      sampling.clock.frame
-    );
     pointPool()?.begin(encoder, runtime.counter <= 1);
     sparsePrimary()?.begin(encoder, submittedIndex, runtime.counter <= 1);
-    const waitForStages = !!pointPool()?.requiresPageFences;
-    const stageDiagnostics =
-      import.meta.env.DEV &&
-      new URLSearchParams(location.search).has('gpu-stages');
-    const submitIntermediate = async (waitForGPU = true) => {
+    // Keep the first heavy dispatches separate while driver pipelines warm up.
+    const waitForStages =
+      !!pointPool()?.requiresPageFences ||
+      (scheduled &&
+        runtime.counter <= 1 &&
+        (largeScene ||
+          store.meshLightSampling === MeshLightSampling.Resampled));
+    const submitIntermediate = async (
+      waitForGPU = true,
+      stage = 'frame submission'
+    ) => {
       device.queue.submit([encoder.finish()]);
       if (waitForGPU)
         await gpu.profiling.async('render.intermediateWait', () =>
@@ -3279,7 +3570,9 @@ function createFramePipeline(
         );
       if (gpu.lostReason)
         throw new Error(
-          'GPU device lost: ' +
+          'GPU device lost during ' +
+            stage +
+            ': ' +
             gpu.lostReason +
             ' Reduce resolution or select Reduced preview, then reload the renderer.'
         );
@@ -3287,9 +3580,15 @@ function createFramePipeline(
     };
     const finishStage = async (label: string) => {
       if (!stageDiagnostics && !waitForStages) return;
-      if (stageDiagnostics) console.log('[capture] Submitting ' + label);
-      await submitIntermediate();
-      if (stageDiagnostics) console.log('[capture] Completed ' + label);
+      if (stageDiagnostics)
+        console.log(
+          '[capture] Submitting ' + label,
+          runtime.counter,
+          performance.now()
+        );
+      await submitIntermediate(true, label);
+      if (stageDiagnostics)
+        console.log('[capture] Completed ' + label, performance.now());
     };
     // Assigned ordinary/rescue records gather from the previous cache arrays.
     const diagnosticFrameKey = store.debugVisibility ? visibilityKey() : '';
@@ -3305,13 +3604,51 @@ function createFramePipeline(
     )
       visibilityMips.invalidate();
     meter?.mark(encoder, 'migration');
-    if (secondaryEnabled())
-      secondaryCache.begin(encoder, dispatchRescue, geometryChanged);
+    const priorDisplay = quietDisplay;
+    quietDisplay = undefined;
+    const staticDisplay = secondaryEnabled()
+      ? secondaryCache.begin(
+          encoder,
+          dispatchRescue,
+          geometryChanged,
+          undefined,
+          plan?.migrationPeriod
+        )
+      : undefined;
+    // A tracing batch may have published fresh-only observations. Require a
+    // complete retained-only frame before copying a subsequent quiet frame.
+    // Image residuals, reconstruction and the controller still advance.
+    const stableDisplay =
+      (!import.meta.env.DEV ||
+        import.meta.env.VITE_REUSE_PRESENTATION !== '0') &&
+      plan?.jobs === 0 &&
+      !plan.connections &&
+      !motion &&
+      sameSceneTime &&
+      !invalidateResiduals &&
+      !graphResidual() &&
+      !store.motionBlur.enabled &&
+      !store.reconstructionOptions.stochasticGather &&
+      !store.reconstructionOptions.uvGradientFill &&
+      !store.reconstructionOptions.cacheFill &&
+      store.camera.circleOfConfusion === 0 &&
+      !store.rayBudget.integrateFilm &&
+      staticDisplay;
+    const reuseDisplay =
+      !!stableDisplay &&
+      priorDisplay === stableDisplay &&
+      lastHistory === prevGeometryData() &&
+      !retryGeometry;
+    if (plan && reuseDisplay) plan.reusedPresentation = true;
     if (!scheduled) {
       // Bound expensive jobs by estimated path segments across pass boundaries.
       // Ordinary scenes share a submission until that budget is reached. City
       // batches have a much smaller budget and still wait for each submission.
-      const raySegmentBudget = boundedSubmissions ? 16384 : 1048576;
+      const raySegmentBudget = boundedSubmissions
+        ? offlineReference
+          ? 262144
+          : 16384
+        : 1048576;
       const segmentsPerTile = (paths: number) =>
         (tileGroups() * COMPUTE_WORKGROUP_SIZE_X) ** 2 *
         store.gBuffer.layers *
@@ -3389,7 +3726,6 @@ function createFramePipeline(
       const r = secondaryCache.rayLayout()!;
       const q = rayJobs!,
         p = rayPriorities!;
-      const pixels = runtime.view[0] * runtime.view[1];
       const allowance = plan?.jobs ?? rayAllowance();
       setRuntime('rays', 'allowance', allowance);
       const resetPaths =
@@ -3408,7 +3744,13 @@ function createFramePipeline(
 
         rayEpoch = runtime.historyRevision;
       }
-      encoder.clearBuffer(p.buffer, p.layout.outputWord * 4, pixels * 40);
+      if (p.layout.receiverWords && (runtime.counter & 0xfffff) === 0)
+        encoder.clearBuffer(
+          p.buffer,
+          p.layout.receiverWord * 4,
+          p.layout.receiverWords * 4
+        );
+      p.clearFresh(encoder, traceAllowance > 0);
       if (stageDiagnostics || waitForStages) await finishStage('ray job setup');
       q.begin(
         encoder,
@@ -3421,17 +3763,32 @@ function createFramePipeline(
       for (let batch = 0; batch < batches; batch++) {
         secondaryCache.rayBeginBatch(encoder);
         p.encode(encoder);
-        if (batch === 0 && pointPool()?.atLimit && usesDirectionalPBR(store)) {
+        if (batch === 0 && pointPool()?.atLimit) {
           dispatchRayExtra(encoder, 'rayPreparePressure', 1);
           secondaryCache.rayResetPressure(encoder);
           dispatchRayExtra(encoder, 'rayCountPressure', r.pressureArguments);
           dispatchRayExtra(encoder, 'rayReleasePressure', r.pressureArguments);
           dispatchRayExtra(encoder, 'rayReleaseSurplus', r.pressureArguments);
         }
-        q.encode(encoder);
-        if (stageDiagnostics || waitForStages)
-          await finishStage('ray tracing batch ' + batch);
-        else if (splitRaySubmissions) await submitIntermediate(false);
+        if (stageDiagnostics)
+          await finishStage('ray priorities and pressure ' + batch);
+        // Cold traversal can take seconds when the driver is paging scene
+        // resources. Keep selection and admission once per batch, and let
+        // the GPU finish each smaller trace before advancing its base slot.
+        const count = Math.min(r.capacity, traceAllowance - batch * r.capacity);
+        if (largeScene && runtime.counter <= 1 && count > 2048) {
+          for (let first = 0; first < count; first += 2048) {
+            q.encode(encoder, first, Math.min(2048, count - first));
+            await finishStage(
+              'cold ray tracing batch ' + batch + ' slot ' + first
+            );
+          }
+        } else {
+          q.encode(encoder);
+          if (stageDiagnostics || waitForStages)
+            await finishStage('ray tracing batch ' + batch);
+          else if (splitRaySubmissions) await submitIntermediate(false);
+        }
         secondaryCache.rayCommitBatch(encoder, dispatchRescue);
         if (stageDiagnostics || waitForStages)
           await finishStage('sample admission batch ' + batch);
@@ -3442,6 +3799,19 @@ function createFramePipeline(
       }
       // Only observe canonical points after admission has finished for every batch.
       meter?.mark(encoder, 'patches');
+      const guides = guidePipeline();
+      if (guides) {
+        if (invalidateResiduals) encoder.clearBuffer(guideTable()!);
+        const groups = Math.ceil(pointPool()!.capacity / 512);
+        if (groups)
+          probe(
+            encoder,
+            guides,
+            'Refresh residual guides',
+            Math.min(groups, 65535),
+            Math.ceil(groups / 65535)
+          );
+      }
       const patches = patchProbes();
       if (patches) {
         const groups = Math.ceil(pointPool()!.capacity / 64);
@@ -3449,33 +3819,98 @@ function createFramePipeline(
         if (x)
           probe(encoder, patches, 'Patch residuals', x, Math.ceil(groups / x));
       }
+      if (stageDiagnostics) await finishStage('patches and guides');
       meter?.mark(encoder, 'propagation');
-      pathJobs?.encode(
-        encoder,
-        connections,
-        resetPaths,
-        store.pathCache.maxClusterSize,
-        store.pathCache.maxConnectionSize,
-        undefined,
-        traceAllowance > 0 || motion || geometryChanged
-      );
+      if (pathJobs) {
+        const sampled = traceAllowance > 0 || motion || geometryChanged;
+        if (connections && splitGraph) {
+          await submitGraph(
+            pathJobs,
+            encoder,
+            connections,
+            resetPaths,
+            undefined,
+            sampled
+          );
+          encoder = device.createCommandEncoder();
+        } else {
+          pathJobs.encode(
+            encoder,
+            connections,
+            resetPaths,
+            store.pathCache.maxClusterSize,
+            store.pathCache.maxConnectionSize,
+            undefined,
+            sampled
+          );
+        }
+      }
+      const connectionIndex = connectionGuides();
+      if (connectionIndex && pathJobs) {
+        encoder.clearBuffer(guideTable()!, guideSlots * 4, guideSlots * 4);
+        probe(
+          encoder,
+          connectionIndex,
+          'Refresh bidirectional guides',
+          Math.ceil(pathJobs.capacity / 64),
+          1
+        );
+      }
       gpu.profiling.count('rays.batches', batches);
       gpu.profiling.count('rays.allowance', allowance);
       rayEncodeEnd();
     }
     if (disposed || !gpu.isCurrent) return;
     meter?.mark(encoder, 'presentation');
-    if (scheduled) secondaryCache.prepareDisplay(encoder, dispatchRescue);
-    if (secondaryEnabled())
-      secondaryCache.end(encoder, dispatchRescue, scheduled);
+    if (reuseDisplay) {
+      dispatchRescue(
+        'rescueKeepVisibility',
+        encoder,
+        Math.ceil(pointPool()!.capacity / 64)
+      );
+      encoder.copyTextureToTexture(
+        { texture: prevImageTextureArray() },
+        { texture: submittedHistory.imageTexture },
+        [runtime.view[0], runtime.view[1], 1]
+      );
+    } else {
+      if (scheduled) secondaryCache.prepareDisplay(encoder, dispatchRescue);
+      if (secondaryEnabled())
+        secondaryCache.end(encoder, dispatchRescue, scheduled);
+    }
+    meter?.mark(encoder, 'composition');
     if (lastFreshSlots)
       dispatchRayExtra(encoder, 'rayAccumulateFresh', lastFreshSlots);
-    if (scheduled)
+    if (scheduled && !reuseDisplay) {
+      const pixels = runtime.view[0] * runtime.view[1];
+      if (rayExtraPipelines.has('rayIndexPatches'))
+        dispatchRayExtra(
+          encoder,
+          'rayIndexPatches',
+          Math.ceil(runtime.view[0] / 4) * Math.ceil(runtime.view[1] / 4)
+        );
+      // Rotate the benchmark across the scheduler's eight-frame cadence so
+      // each variant sees the same number of job bursts in a 32-frame sweep.
+      const mirror = reconnectDisplay(store, singleDisplay(store))
+        ? mirrorVariants[(runtime.counter + Math.floor(runtime.counter / 8)) % mirrorVariants.length]
+        : undefined;
+      const queued = mirror === 'rayComposeMirrorQueue';
+      const args = queued
+        ? {
+            buffer: rayPriorities!.buffer,
+            offset: rayPriorities!.layout.mirrorWord * 4,
+          }
+        : undefined;
+      if (args) encoder.clearBuffer(args.buffer, args.offset, 16);
       dispatchRayExtra(
         encoder,
-        'rayComposeFresh',
-        runtime.view[0] * runtime.view[1]
+        queued
+          ? queueCompose
+          : composeVariants[runtime.counter % composeVariants.length],
+        pixels
       );
+      if (mirror) dispatchRayExtra(encoder, mirror, args ?? pixels);
+    }
     await finishStage('cache retention and presentation');
     meter?.mark(encoder, 'reconstruction');
     const anchors = anchorPipeline();
@@ -3484,18 +3919,6 @@ function createFramePipeline(
         pass.setPipeline(anchors.pipeline);
         pass.setBindGroup(0, anchors.bindGroups[0]);
         pass.setBindGroup(1, anchors.bindGroups[1], [0]);
-        pass.dispatchWorkgroups(
-          Math.ceil(runtime.view[0] / 8),
-          Math.ceil(runtime.view[1] / 8),
-          displayLayers(store)
-        );
-      });
-    const diffuse = diffusePipeline();
-    if (diffuse)
-      computePass(encoder, {}, (pass) => {
-        pass.setPipeline(diffuse.pipeline);
-        pass.setBindGroup(0, diffuse.bindGroups[0]);
-        pass.setBindGroup(1, diffuse.bindGroups[1], [0]);
         pass.dispatchWorkgroups(
           Math.ceil(runtime.view[0] / 8),
           Math.ceil(runtime.view[1] / 8),
@@ -3522,11 +3945,7 @@ function createFramePipeline(
           displayLayers(store)
         );
       });
-    for (const pipeline of [
-      reconstructionPipeline(),
-      indirectPipeline(),
-      ...spatialPipelines(),
-    ]) {
+    for (const pipeline of [reconstructionPipeline(), ...spatialPipelines()]) {
       if (!pipeline) continue;
       computePass(encoder, {}, (pass) => {
         pass.setPipeline(pipeline.pipeline);
@@ -3561,17 +3980,89 @@ function createFramePipeline(
     }
     meter?.mark(encoder, 'image');
     const imageProbe = imageProbes();
-    if (imageProbe)
-      probe(
-        encoder,
-        imageProbe,
-        'Image residuals',
-        Math.ceil(runtime.view[0] / 8),
-        Math.ceil(runtime.view[1] / 8)
-      );
+    if (imageProbe) {
+      const { rows: startupRows, firstRow, queue } = imageResidual()!;
+      const compact =
+        queue &&
+        (sweepProbes
+          ? runtime.counter % 5 !== 0
+          : !imageProbe.direct ||
+            (runtime.counter & 3) === 1 ||
+            (runtime.counter & 3) === 2);
+      const [pipeline, bindGroups] = compact
+        ? imageProbe.select!()
+        : imageProbe.direct!();
+      const [width, height] = runtime.view;
+      // Keep startup and page-fenced submissions small. The budget uniform
+      // bounds the selection probability even on the highest-contrast pixels.
+      const rows =
+        firstRow && plan && !waitForStages && !stageDiagnostics
+          ? imageProbeRows(
+              width,
+              height,
+              100 * plan.image,
+              store.residuals.bounces,
+              true
+            )
+          : startupRows;
+      for (let y = 0; y < height; y += rows) {
+        // Queue writes must follow the submission that reads the previous
+        // offset. Keep a bounded number of strips in flight on warm frames.
+        if (y) {
+          await submitIntermediate(
+            waitForStages || y % (4 * rows) === 0,
+            'image residuals'
+          );
+          if (disposed || !gpu.isCurrent) return;
+        }
+        if (firstRow) writeUint32Buffer(firstRow, y);
+        if (compact) encoder.clearBuffer(queue, 0, 16);
+        probe(
+          encoder,
+          { pipeline, bindGroups },
+          compact ? 'Select image probes' : 'Image residuals',
+          Math.ceil(width / 8),
+          Math.ceil(Math.min(rows, height - y) / 8)
+        );
+        if (compact) {
+          const args = prepareCacheIndirect(encoder, {
+            buffer: queue,
+            offset: 0,
+          });
+          const [trace, bindings] = imageProbe.trace!();
+          const label = sweepProbes
+            ? 'Trace image probes x' + [1, 1, 4, 16, 32][runtime.counter % 5]
+            : 'Trace image probes';
+          computePass(encoder, { label }, (pass) => {
+            pass.setPipeline(trace);
+            bindings.forEach((g, i) => pass.setBindGroup(i, g));
+            pass.dispatchWorkgroupsIndirect(args, 0);
+          });
+        }
+      }
+      await finishStage('image residuals');
+    }
+    if (meter) {
+      meter.mark(encoder, 'quality');
+      if (plan?.measure !== false)
+        probe(
+          encoder,
+          errorProbes()!,
+          'Independent image error trials',
+          holdoutCount / 32,
+          1
+        );
+    }
     meter?.mark(encoder, 'effects');
-    motionBlur.encode(encoder, exposure?.vectorScale ?? 1);
-    if (store.motionBlur.enabled && store.motionBlur.sampleTrue) {
+    // A constant shutter integral targets the same image as the center
+    // estimator. In interactive auto mode use its budgeted image residuals
+    // instead of replacing them with a second independent full-screen trace.
+    const reuseCenter = store.motionBlur.enabled && store.motionBlur.sampleTrue &&
+      store.performanceBudget.enabled && scheduled && !!imageResidual() &&
+      store.motionBlur.controlVariate === 1 && !offlineReference &&
+      stationaryShutter(exposure, store.motionBlur.shutterAngle);
+    motionBlur.encode(encoder, reuseCenter ? 0 : (exposure?.vectorScale ?? 1));
+    if (store.motionBlur.enabled && store.motionBlur.sampleTrue && !reuseCenter) {
       // Finish the center frame before changing shared geometry/lighting buffers.
       await submitIntermediate();
       const count = store.motionBlur.trueSamples;
@@ -3579,20 +4070,59 @@ function createFramePipeline(
         sampling.clock.resolvedSeed ^
           Math.imul(sampling.clock.frame + 1, 0x85ebca6b)
       );
-      const times = shutterSamples(count, seed);
+      const cohorts = exposure && !exposure.camera ? 4 : 1;
+      const times = shutterSamples(count * cohorts, seed);
       const duration =
         store.motionBlur.shutterAngle / (360 * store.motionBlur.frameRate);
       try {
         for (let i = 0; i < count; i++) {
-          const time = times[i];
-          const sampleView = exposure?.at((time - 0.5) * duration) ?? view;
-          motionBlur.encodeTrace(
-            encoder,
-            time,
-            sampleView,
-            samplingHash(seed ^ Math.imul(i + 1, 0x02e5be93))
-          );
-          motionBlur.encodeSample(encoder, time, i);
+          const stream = samplingHash(seed ^ Math.imul(i + 1, 0xab64d35b));
+          for (let j = 0; j < cohorts; j++) {
+            const k = i * cohorts + j;
+            const time = times[k];
+            const interval = intervalScene();
+            let sampleView: mat4,
+              camera = exposure?.camera,
+              padding = 0;
+            if (interval && exposure) {
+              const from = shutterPose(
+                exposure.at((k / times.length - 0.5) * duration)
+              );
+              const swept = sceneGPU.shutterBounds();
+              interval.capture(encoder);
+              // Submit the copy before the next pose overwrites the scene buffers.
+              await submitIntermediate();
+              sampleView = exposure.at(
+                ((k + 1) / times.length - 0.5) * duration
+              );
+              padding = swept();
+              camera = { from, to: shutterPose(sampleView), span: 1 };
+            } else sampleView = exposure?.at((time - 0.5) * duration) ?? view;
+            motionBlur.encodeTrace(
+              encoder,
+              time,
+              sampleView,
+              samplingHash(seed ^ Math.imul(k + 1, 0x02e5be93)),
+              exposure
+                ? {
+                    stream,
+                    center: runtime.animation.time,
+                    duration: duration * runtime.animation.speed,
+                    cohort: interval ? k : camera ? i : j,
+                    strata: interval ? times.length : count,
+                    interval: interval
+                      ? { segments: cohorts, padding }
+                      : undefined,
+                    camera: camera && {
+                      ...camera,
+                      span: (camera.span * store.motionBlur.shutterAngle) / 360,
+                    },
+                  }
+                : undefined
+            );
+            if (j + 1 < cohorts) await submitIntermediate();
+          }
+          motionBlur.encodeSample(encoder, times[i * cohorts], i);
           // Queue writes for the next time must follow this time's path dispatch.
           await submitIntermediate();
         }
@@ -3716,6 +4246,7 @@ function createFramePipeline(
             if (arenas.some((a, i) => a !== allocationArenas[i])) return;
             if (!disposed && controller && governor === budgetMeter() && plan) {
               const stats = decodeBudget(words, canTimestamp, !!reduction);
+              if (plan.measure === false) stats.error = undefined;
               const cost = controller.observe(
                 epoch,
                 serial,
@@ -3725,13 +4256,18 @@ function createFramePipeline(
                 motion || geometryChanged,
                 measuredBytes,
                 stats.graph,
-                stats.image
+                stats.image,
+                stats.error,
+                stats.history?.reuse
               );
               if (cost) {
                 if (cost.gpu) setRenderGPUTime(cost.ms * 1e6);
                 setRuntime('rays', 'budget', {
                   ...cost,
                   ...stats,
+                  lastProbe: stats.error
+                    ? { frame: serial, value: stats.error }
+                    : runtime.rays.budget?.lastProbe,
                   frame: serial,
                   bytes: measuredBytes,
                   capacity,
@@ -3828,6 +4364,7 @@ function createFramePipeline(
     previousFov = store.camera.fov;
     previousOrientation = store.camera.fovOrientation;
     lastHistory = submittedHistory;
+    quietDisplay = stableDisplay || undefined;
     lastVisibilityFrameKey = diagnosticFrameKey;
     if (store.debugVisibility) await updateVisibility();
     bloomInvalid = false;
@@ -3964,13 +4501,20 @@ function createFramePipeline(
         setRuntime('historyRevision', (v) => v + 1);
       }
     },
-    async captureLinear(layer = 0): Promise<CapturedLinearFrame> {
+    async captureLinear(
+      layer = 0,
+      corrected = false
+    ): Promise<CapturedLinearFrame> {
       if (!lastHistory || !geometryData().includes(lastHistory))
         throw new Error('Render a frame before capturing linear radiance.');
+      const source = corrected
+        ? imageResidual()?.output
+        : lastHistory.imageTexture;
+      if (!source) throw new Error('Image residuals are disabled.');
       if (
         !Number.isInteger(layer) ||
         layer < 0 ||
-        layer >= lastHistory.imageTexture.depthOrArrayLayers
+        layer >= source.depthOrArrayLayers
       )
         throw new Error('Invalid capture depth layer.');
       const width = runtime.view[0],
@@ -3983,7 +4527,7 @@ function createFramePipeline(
       try {
         const encoder = device.createCommandEncoder();
         encoder.copyTextureToBuffer(
-          { texture: lastHistory.imageTexture, origin: [0, 0, layer] },
+          { texture: source, origin: [0, 0, layer] },
           { buffer, bytesPerRow },
           [width, height, 1]
         );
@@ -4289,7 +4833,10 @@ export async function createRenderer(
           exposure?: MotionExposure
         ) => Promise<CapturedFrame | void>;
         resize: () => void;
-        captureLinear: (layer?: number) => Promise<CapturedLinearFrame>;
+        captureLinear: (
+          layer?: number,
+          corrected?: boolean
+        ) => Promise<CapturedLinearFrame>;
         whenReady: () => Promise<void>;
         restartSampling: () => void;
         readPointPool: (
@@ -4354,15 +4901,15 @@ export async function createRenderer(
     signal?: AbortSignal
   ) => {
     const check = () => {
-      signal?.throwIfAborted();
-      if (stopped || token !== generation)
-        throw new DOMException('Scene loading was cancelled', 'AbortError');
       if (gpu.lostReason)
         throw new Error(
-          'GPU device lost: ' +
+          'GPU device lost during scene loading: ' +
             gpu.lostReason +
             '. Reload the renderer to recover.'
         );
+      signal?.throwIfAborted();
+      if (stopped || token !== generation)
+        throw new DOMException('Scene loading was cancelled', 'AbortError');
     };
     check();
     await gpu.device.queue.onSubmittedWorkDone();
@@ -4411,6 +4958,7 @@ export async function createRenderer(
         return createFramePipeline(gpu, surface, context, state, {
           ...geometry,
           ...materials,
+          animated: !!input.evaluate,
           materialTextures: textureData.textures,
           rasterTextures: textureData.rasterTextures,
           // A receiver without textures can still sample a textured emitter.
@@ -4623,10 +5171,10 @@ export async function createRenderer(
         if (!active) throw new Error('Load a scene before inspecting samples.');
         return active.inspectSamples(x, y, layer);
       }),
-    captureLinear: (layer = 0) =>
+    captureLinear: (layer = 0, corrected = false) =>
       schedule(async () => {
         if (!active) throw new Error('Load a scene before capturing radiance.');
-        return active.captureLinear(layer);
+        return active.captureLinear(layer, corrected);
       }),
     whenReady: () =>
       schedule(async () => {

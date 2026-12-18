@@ -74,14 +74,6 @@
 | verify-matched-emerald-day | preset | lab+r3+thin+wide+sparse | 91.438% | 0 | 0 | 0 | 0.0000% | 0.0000% | 0.0000% |
 
 
-## Emerald after one migration with no new samples
-
-| Variant | Stack | Candidate | Absolute error | Repeat error |
-| --- | --- | --- | --- | --- |
-| lab+double | ![stack](paired-512-8-0-preset-preset-stack.png) | ![lab+double](paired-512-8-0-preset-preset-lab-double.png) | ![lab+double-error](paired-512-8-0-preset-preset-lab-double-error.png) | ![repeat-error](paired-512-8-0-preset-preset-repeat-error.png) |
-| lab+r3+thin+wide+short+split+sparse | ![stack](paired-512-8-0-preset-preset-stack.png) | ![lab+r3+thin+wide+short+split+sparse](paired-512-8-0-preset-preset-lab-r3-thin-wide-short-split-sparse.png) | ![lab+r3+thin+wide+short+split+sparse-error](paired-512-8-0-preset-preset-lab-r3-thin-wide-short-split-sparse-error.png) | ![repeat-error](paired-512-8-0-preset-preset-repeat-error.png) |
-
-
 ## Paired migration and return trajectories
 
 | Run | Width | K | Shading | Policy | Variant | Survival | Extra losses | Recovered | Stack cohort left | Variant cohort left | Repeat RMSE | Variant RMSE | Temporal RMSE | Frames to coverage recovery |
@@ -149,16 +141,6 @@
 | verify-pairs-emerald-day | 512 | 8 | preset | preset | 70 | lab+cap8 | 1 | 3 | 5 | 8 | lab+double | 6301 |
 | verify-pairs-reference | 512 | 8 | diffuse | preset | 70 | lab | 70 | 0 | 0 | 0 | lab | 0 |
 | verify-pairs-reference | 512 | 8 | preset | preset | 70 | lab | 70 | 0 | 0 | 0 | lab | 0 |
-
-
-## After returning to the original view with the scene preset
-
-| Scene | Scale | Stack | Sparse | Absolute error | Repeat error |
-| --- | --- | --- | --- | --- | --- |
-| emerald-day | 0.75 | ![Stack](emerald-day-75-Stack.png) | ![Sparse](emerald-day-75-Sparse.png) | ![Sparse error](emerald-day-75-Sparse-error.png) | ![Repeat error](emerald-day-75-Repeat-error.png) |
-| emerald-day | 0.5 | ![Stack](emerald-day-50-Stack.png) | ![Sparse](emerald-day-50-Sparse.png) | ![Sparse error](emerald-day-50-Sparse-error.png) | ![Repeat error](emerald-day-50-Repeat-error.png) |
-| bistro-exterior | 0.75 | ![Stack](bistro-exterior-75-Stack.png) | ![Sparse](bistro-exterior-75-Sparse.png) | ![Sparse error](bistro-exterior-75-Sparse-error.png) | ![Repeat error](bistro-exterior-75-Repeat-error.png) |
-| bistro-exterior | 0.5 | ![Stack](bistro-exterior-50-Stack.png) | ![Sparse](bistro-exterior-50-Sparse.png) | ![Sparse error](bistro-exterior-50-Sparse-error.png) | ![Repeat error](bistro-exterior-50-Repeat-error.png) |
 
 
 ## Integrated timing after warm-up

@@ -4,7 +4,7 @@ import { createRenderer } from '../src/render';
 import { setPointPoolPageBytes } from '../src/pointPool';
 import { createTestState } from './support/appState';
 import { wall } from './support/secondaryScene';
-import { ShadingModel, SkyboxType } from '../src/store';
+import { SkyboxType } from '../src/store';
 
 it.each([false, true])(
   'uses paged records and frame metadata in the complete renderer (GI=%s)',
@@ -16,7 +16,6 @@ it.each([false, true])(
     const state = createTestState();
     state.setSettings({
       randomSeed: 42,
-      shadingModel: gi ? ShadingModel.Diffuse : ShadingModel.MetallicRoughness,
       skybox: SkyboxType.None,
       sunIntensity: 0,
       gi: { enabled: gi, bouncesDepth: 2 },

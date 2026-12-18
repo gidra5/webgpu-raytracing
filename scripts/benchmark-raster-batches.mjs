@@ -16,7 +16,6 @@ const options = {
         poolMiB: Number(process.env.STACK_POOL_MIB ?? 0),
         cycle: process.env.STACK_CYCLE === '1',
         scale: Number(process.env.STACK_SCALE ?? 0.75),
-        capture: process.env.STACK_CAPTURE ?? 'all',
         packed: process.env.STACK_PACKED === '1',
         warm: Number(process.env.STACK_WARM ?? 6),
         steps: Number(process.env.STACK_STEPS ?? 8),
@@ -255,14 +254,6 @@ try {
       Promise.resolve(console.log(JSON.stringify(v))),
     ]);
   });
-  if (frames)
-    await page.exposeFunction('saveAdaptiveFrame', async (name, data) => {
-      if (!/^[a-z0-9-]+$/i.test(name)) throw Error('Invalid frame name');
-      await writeFile(
-        output + '/' + name + '.png',
-        Buffer.from(data, 'base64')
-      );
-    });
   // Classifier probes need the old compacted list and pre-gather counts.
   const classifier =
     process.env.COVERAGE_SWEEP === '1' || process.env.REUSE_LAB === '1';

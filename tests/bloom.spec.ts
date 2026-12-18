@@ -321,7 +321,6 @@ it('compiles both bloom estimators with reconstruction and releases resized reso
     reconstructionOptions: {
       emaEnabled: false,
       fillHoles: false,
-      diffuseLighting: false,
     },
     gi: { bouncesDepth: 1 },
     gBuffer: { samples: 1, layers: 2 },

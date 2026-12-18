@@ -18,9 +18,7 @@ import {
   VisibilityMode,
   BlitView,
   SampleRetention,
-  ShadingModel,
   usesAdaptiveCache,
-  supportsCacheShading,
   viewportSampleCapacity,
   type SettingsPatch,
   type RendererSettings,
@@ -64,9 +62,11 @@ const stageLabels: Record<Stage, string> = {
   jobs: 'Ray jobs and admission',
   patches: 'Patch probes',
   propagation: 'Connections and propagation',
-  presentation: 'Retention and presentation',
+  presentation: 'Projection and visible samples',
+  composition: 'Fresh samples and hole filling',
   reconstruction: 'Reconstruction',
   image: 'Image probes',
+  quality: 'Independent error probes',
   effects: 'Effects, display and feedback',
 };
 const tabs = ['Scene', 'Camera', 'Render', 'Memory', 'Debug'];
@@ -387,11 +387,15 @@ export default function UI(props: { actions: UIActions }) {
                     . GPU allocation details are in Render.
                   </p>
                 </Show>
+                <p class="hint">
+                  Switching scenes keeps your render settings and loads the
+                  scene’s camera, lighting and exposure.
+                </p>
                 <button onClick={props.actions.resetCamera}>
                   Reset camera
                 </button>
                 <button onClick={props.actions.resetSettings}>
-                  Restore scene defaults
+                  Reset all settings
                 </button>
                 <Show when={props.actions.cameras().length}>
                   {field(
@@ -419,12 +423,9 @@ export default function UI(props: { actions: UIActions }) {
             )}
             {group(
               'Surface shading',
-              <>
-                {select('Shading model', 'shadingModel', ShadingModel)}
-                {select('Surface normals', 'normalsType', NormalsType)}
-              </>,
+              <>{select('Surface normals', 'normalsType', NormalsType)}</>,
               false,
-              ['shadingModel', 'normalsType']
+              ['normalsType']
             )}
             {group(
               'Environment and lighting',
@@ -796,11 +797,13 @@ export default function UI(props: { actions: UIActions }) {
                     1
                   )}
                   <p class="hint">
-                    Motion blur bypasses the Gaussian cache. Each true sample
-                    traces the entire image at one shutter time. Use multiple
-                    samples to average different poses within a frame. Strength
-                    0 uses those traces alone. Disabling true sampling uses only
-                    the motion-vector approximation.
+                    True samples use independent shutter times per pixel for
+                    camera motion. Animated geometry uses a per-pixel choice of
+                    four poses per shutter interval. Strength 0 uses those
+                    traces alone. Disabling true sampling uses only the
+                    motion-vector approximation.
+                    With automatic budgeting, image residuals and strength 1,
+                    a stationary shutter reuses the center image.
                   </p>
                 </Show>
               </>,
@@ -858,108 +861,45 @@ export default function UI(props: { actions: UIActions }) {
                 </Show>
                 {select('Mesh light sampling', 'meshLightSampling', {
                   'Area only': MeshLightSampling.Area,
+                  'Resampled area + continuation MIS':
+                    MeshLightSampling.Resampled,
                   'Area + BRDF mixture': MeshLightSampling.AreaBRDFMixture,
-                  'Analytic diffuse + ratio shadows':
-                    MeshLightSampling.AnalyticDiffuse,
                 })}
-                <fieldset>
-                  <For
-                    each={
-                      [
-                        [
-                          'Visibility RR (experimental)',
-                          VisibilityMode.AssumeVisible,
-                        ],
-                        [
-                          'Ratio visibility RR (experimental)',
-                          VisibilityMode.RatioRR,
-                        ],
-                        [
-                          'Direct visibility ratio (approximate)',
-                          VisibilityMode.RatioScale,
-                        ],
-                      ] as const
+                {field(
+                  'Visibility RR (experimental)',
+                  <input
+                    type="checkbox"
+                    checked={
+                      store.sampling.visibilityMode ===
+                      VisibilityMode.AssumeVisible
                     }
-                  >
-                    {([label, mode]) =>
-                      field(
-                        label,
-                        <input
-                          type="checkbox"
-                          checked={store.sampling.visibilityMode === mode}
-                          onChange={(e) =>
-                            change({
-                              sampling: {
-                                visibilityMode: e.currentTarget.checked
-                                  ? mode
-                                  : VisibilityMode.Off,
-                              },
-                            })
-                          }
-                        />
-                      )
+                    onChange={(e) =>
+                      change({
+                        sampling: {
+                          visibilityMode: e.currentTarget.checked
+                            ? VisibilityMode.AssumeVisible
+                            : VisibilityMode.Off,
+                        },
+                      })
                     }
-                  </For>
-                  <Show
-                    when={store.sampling.visibilityMode !== VisibilityMode.Off}
-                  >
-                    {number(
-                      'Visibility check probability',
-                      'sampling.visibilityCheckProbability',
-                      0.01,
-                      1,
-                      0.01
-                    )}
-                  </Show>
-                  <Show
-                    when={
-                      store.sampling.visibilityMode >= VisibilityMode.RatioRR ||
-                      (store.meshLightSampling ===
-                        MeshLightSampling.AnalyticDiffuse &&
-                        store.sampling.visibilityMode === VisibilityMode.Off)
-                    }
-                  >
-                    {number(
-                      'Ratio cell size (world units)',
-                      'sampling.visibilityCellSize',
-                      0.001,
-                      1000
-                    )}
-                    {number(
-                      'Ratio warm-up checks',
-                      'sampling.visibilityWarmup',
-                      1,
-                      64,
-                      1
-                    )}
-                    <p class="hint">
-                      Paired visibility samples learn RGB shadowed / unoccluded
-                      energy. Ratio RR uses full traced lighting while cold or
-                      at check probability 1. Otherwise it uses analytic
-                      triangle lighting and the previous frame's ratio. Analytic
-                      cost grows with emitting triangle count.
-                    </p>
-                  </Show>
-                </fieldset>
-                <p class="hint">
-                  Assume-visible RR skips some mesh-light shadow checks and adds
-                  signed error corrections. Ratio modes use paired area-light
-                  samples, overriding the mesh sampler. Choose one visibility
-                  mode. Direct ratio scaling uses analytic lighting and is a
-                  finite-sample approximation; ratio RR keeps the residual
-                  correction.
-                </p>
+                  />
+                )}
                 <Show
                   when={
-                    store.shadingModel !== ShadingModel.Diffuse &&
-                    (store.sampling.visibilityMode >= VisibilityMode.RatioRR ||
-                      store.meshLightSampling ===
-                        MeshLightSampling.AnalyticDiffuse)
+                    store.sampling.visibilityMode ===
+                    VisibilityMode.AssumeVisible
                   }
                 >
+                  {number(
+                    'Visibility check probability',
+                    'sampling.visibilityCheckProbability',
+                    0.01,
+                    1,
+                    0.01
+                  )}
                   <p class="hint">
-                    Analytic diffuse lighting and ratio modes are inactive for
-                    PBR shading. Full traced lighting is used.
+                    Skips some mesh-light shadow checks and adds signed error
+                    corrections.
                   </p>
                 </Show>
                 {select('Sampling pattern', 'sampling.method', SamplingMethod)}
@@ -1012,8 +952,6 @@ export default function UI(props: { actions: UIActions }) {
                 'meshLightSampling',
                 'sampling.visibilityMode',
                 'sampling.visibilityCheckProbability',
-                'sampling.visibilityCellSize',
-                'sampling.visibilityWarmup',
               ]
             )}
             {group(
@@ -1088,6 +1026,19 @@ export default function UI(props: { actions: UIActions }) {
                           64
                         )}
                       </Show>
+                    </Show>
+                    <Show when={raySchedulerActive(store)}>
+                      {check(
+                        'Accumulate camera footprints',
+                        'rayBudget.integrateFilm'
+                      )}
+                      <p class="hint">
+                        After initial coverage, use up to half the remaining ray
+                        jobs for stratified camera samples. Each still updates
+                        the cache. These camera trials trace independently of
+                        cached lighting. The pixel average resets on motion and
+                        costs 16 bytes per pixel.
+                      </p>
                     </Show>
                     <Show when={raySchedulerActive(store)}>
                       {number(
@@ -1187,11 +1138,17 @@ export default function UI(props: { actions: UIActions }) {
                         80,
                         1
                       )}
+                      {check(
+                        'Reuse residual proposals across pixels and frames',
+                        'residuals.reuse'
+                      )}
                       <p class="hint">
-                        Sampling favors uncertain patches and pixels. Path and
-                        cluster corrections share patch probes. Direction
-                        guiding mixes cached directions into continuous
-                        scattering.
+                        Image probes trace independent camera paths up to the
+                        reference bounce limit. Set the rate to zero to disable
+                        image correction. Sampling favors uncertain patches and
+                        pixels. Path and cluster corrections share patch probes.
+                        Direction guiding mixes cached directions into
+                        continuous scattering.
                       </p>
                     </Show>
                   </>,
@@ -1235,6 +1192,20 @@ export default function UI(props: { actions: UIActions }) {
                             )}
                           </For>
                         </Show>
+                        <dt>Migration period</dt>
+                        <dd>{report().work.migrationPeriod ?? 1} frames</dd>
+                        <Show when={report().history}>
+                          {(history) => (
+                            <>
+                              <dt>Mean patch age</dt>
+                              <dd>{history().age.toFixed(1)} frames</dd>
+                              <dt>New patches</dt>
+                              <dd>
+                                {(100 * history().newFraction).toFixed(1)}%
+                              </dd>
+                            </>
+                          )}
+                        </Show>
                         <dt>Trace / connection jobs</dt>
                         <dd>
                           {(
@@ -1273,6 +1244,41 @@ export default function UI(props: { actions: UIActions }) {
                             {report().image.noise.toFixed(2)}
                           </dd>
                         </Show>
+                        <Show when={report().lastProbe?.value}>
+                          {(error) => (
+                            <>
+                              <dt title="Two independent reference paths per location. A signed estimate near zero can be negative.">
+                                Linear RGB MSE (frame{' '}
+                                {report().lastProbe?.frame})
+                              </dt>
+                              <dd>
+                                {error().mse.toExponential(2)} ±{' '}
+                                {error().standardError.toExponential(1)}
+                              </dd>
+                              <dt>Before image correction</dt>
+                              <dd>{error().control.toExponential(2)}</dd>
+                            </>
+                          )}
+                        </Show>
+                        <For
+                          each={
+                            ['jobs', 'propagation', 'patches', 'image'] as const
+                          }
+                        >
+                          {(task) => (
+                            <Show when={report().returns?.[task]}>
+                              {(r) => (
+                                <>
+                                  <dt>{stageLabels[task]} ΔMSE/ms</dt>
+                                  <dd>
+                                    {r().perMs.toExponential(2)} ±{' '}
+                                    {r().error.toExponential(1)}
+                                  </dd>
+                                </>
+                              )}
+                            </Show>
+                          )}
+                        </For>
                         <Show when={report().resets}>
                           <dt>Pressure resets</dt>
                           <dd>{report().resets}</dd>
@@ -1316,12 +1322,21 @@ export default function UI(props: { actions: UIActions }) {
                 </Show>
                 {select('Path retention', 'pathCache.retention', {
                   'Log throughput per node': 'throughput',
+                  'Material-balanced throughput': 'material-balanced',
                 })}
                 <p class="hint">
                   Each slot allows one job per frame. Paths in use by a parent
                   stay cached. Higher average log throughput wins among the
                   rest.
                 </p>
+                <Show when={store.pathCache.retention === 'material-balanced'}>
+                  <p class="hint">
+                    Favor strong reflection and transmission links in up to one
+                    eighth of the slots. At least 16 slots are needed. With at
+                    least three lighting vertices, a second mirror or glass hit
+                    uses one lighting vertex.
+                  </p>
+                </Show>
                 {number(
                   'Max connection size',
                   'pathCache.maxConnectionSize',
@@ -1335,6 +1350,16 @@ export default function UI(props: { actions: UIActions }) {
                 </p>
                 {check('Cluster fully connected paths', 'pathCache.clustering')}
                 <Show when={store.pathCache.clustering}>
+                  {check(
+                    'Allow partially connected clusters',
+                    'pathCache.adaptiveClusters'
+                  )}
+                  <Show when={store.pathCache.adaptiveClusters}>
+                    <p class="hint">
+                      Solve groups of up to eight patches. Only verified links
+                      transport light.
+                    </p>
+                  </Show>
                   {select('Cluster retention', 'pathCache.clusterRetention', {
                     'Mutual log throughput': 'mutual-throughput',
                   })}
@@ -1360,6 +1385,7 @@ export default function UI(props: { actions: UIActions }) {
               [
                 'pathCache.maxConnectionSize',
                 'pathCache.clustering',
+                'pathCache.adaptiveClusters',
                 'pathCache.clusterRetention',
                 'pathCache.maxClusterSize',
                 'pathCache.retention',
@@ -1488,8 +1514,8 @@ export default function UI(props: { actions: UIActions }) {
                   }
                 >
                   <p class="hint">
-                    Requires adaptive ray sampling with a perspective camera and
-                    secondary cache planes or views.
+                    Requires a perspective camera, adaptive ray sampling and
+                    cache reprojection.
                   </p>
                 </Show>
                 {check(
@@ -1559,19 +1585,8 @@ export default function UI(props: { actions: UIActions }) {
                   )}
                 </Show>
                 <For
-                  each={reconstructionParameters.filter(
-                    (p) =>
-                      p.methods.includes(store.reconstruction) &&
-                      (![
-                        'diffuseLighting',
-                        'indirectIterations',
-                        'indirectFirstStep',
-                        'indirectStepScale',
-                        'indirectRadius',
-                      ].includes(p.key) ||
-                        (store.shadingModel === ShadingModel.Diffuse &&
-                          (p.key === 'diffuseLighting' ||
-                            store.reconstructionOptions.diffuseLighting)))
+                  each={reconstructionParameters.filter((p) =>
+                    p.methods.includes(store.reconstruction)
                   )}
                 >
                   {(p) =>
@@ -1622,55 +1637,41 @@ export default function UI(props: { actions: UIActions }) {
             {group(
               'GI accumulation',
               <>
-                {check(
-                  'Shared indirect lighting',
-                  'gi.enabled',
-                  () => !usesAdaptiveCache(store)
-                )}
                 <Show when={!usesAdaptiveCache(store)}>
                   <p class="hint">
-                    Shared GI requires adaptive scheduling, a pinhole
-                    perspective camera, and secondary planes or views. Motion
-                    blur must be off.
+                    Shared GI requires adaptive scheduling, perspective
+                    projection and cache reprojection.
                   </p>
                 </Show>
                 {number('Bounces', 'gi.bouncesDepth', 1, 16, 1)}
-                <Show
-                  when={
-                    usesAdaptiveCache(store) &&
-                    !store.gi.enabled &&
-                    store.shadingModel === ShadingModel.MetallicRoughness
-                  }
-                >
+                <Show when={usesAdaptiveCache(store)}>
                   <p class="hint">
                     After the first hit, perfect mirrors and glass can pass
                     light to the next surface without spending a lighting
                     bounce. Emitting surfaces still use a bounce.
                   </p>
                 </Show>
-                <Show when={store.gi.enabled}>
-                  <Show when={usesAdaptiveCache(store)}>
-                    {check('Pause GI updates', 'gi.paused')}
-                    <>
-                      {check('Coherent GI rays', 'gi.coherentSampling')}
-                      <p class="hint">
-                        Correlates nearby directions to speed traversal. Disable
-                        to compare independent ray noise.
-                      </p>
-                    </>
-                    {number(
-                      'Residual error EMA rate',
-                      'gi.errorRate',
-                      0.001,
-                      1,
-                      0.001
-                    )}
+                <Show when={usesAdaptiveCache(store)}>
+                  {check('Pause GI updates', 'gi.paused')}
+                  <>
+                    {check('Coherent GI rays', 'gi.coherentSampling')}
                     <p class="hint">
-                      Gaussian patches accumulate weighted observations. Bounces
-                      limits fresh tracing per update. Cached patches supply
-                      indirect lighting when their direction matches.
+                      Correlates nearby directions to speed traversal. Disable
+                      to compare independent ray noise.
                     </p>
-                  </Show>
+                  </>
+                  {number(
+                    'Residual error EMA rate',
+                    'gi.errorRate',
+                    0.001,
+                    1,
+                    0.001
+                  )}
+                  <p class="hint">
+                    Cached patches supply indirect light after reflections and
+                    refractions. When no compatible patch is available, tracing
+                    continues up to the bounce limit.
+                  </p>
                   <button onClick={() => appState.resetCounter()}>
                     Restart GI and samples
                   </button>
@@ -1683,7 +1684,6 @@ export default function UI(props: { actions: UIActions }) {
               </>,
               false,
               [
-                'gi.enabled',
                 'gi.coherentSampling',
                 'gi.paused',
                 'gi.errorRate',
@@ -1719,6 +1719,7 @@ export default function UI(props: { actions: UIActions }) {
                     </Show>
                     <Show
                       when={
+                        usesAdaptiveCache(store) ||
                         store.reprojection.secondaryPlanes ||
                         store.reprojection.secondaryViews
                       }
@@ -1793,11 +1794,7 @@ export default function UI(props: { actions: UIActions }) {
                   false
                 )}
                 {check('Reproject retained samples', 'reprojection.enabled')}
-                <fieldset
-                  disabled={
-                    !store.reprojection.enabled || !supportsCacheShading(store)
-                  }
-                >
+                <fieldset disabled={!usesAdaptiveCache(store)}>
                   <Show
                     when={!runtime.multiview.active}
                     fallback={
@@ -1817,8 +1814,8 @@ export default function UI(props: { actions: UIActions }) {
                       when={!secondaryCacheActive(store)}
                       fallback={
                         <p class="hint">
-                          Rescue mode checks exact camera-layer ownership once
-                          per point during movement.
+                          The cache checks camera-layer ownership during
+                          movement.
                         </p>
                       }
                     >
@@ -1855,16 +1852,29 @@ export default function UI(props: { actions: UIActions }) {
                       Retain observations in Back, Right, Left, Up and Down
                       views. Back uses half the forward resolution; side views
                       use a quarter of the shorter viewport dimension. Each uses
-                      two layers. Secondary rescue planes independently add
-                      their auxiliary planes.
+                      at least two layers. Secondary rescue planes independently
+                      add their auxiliary planes.
                     </p>
                   </Show>
                   <Show
                     when={
+                      usesAdaptiveCache(store) ||
                       store.reprojection.secondaryPlanes ||
                       store.reprojection.secondaryViews
                     }
                   >
+                    {number(
+                      'Migration period (frames)',
+                      'reprojection.migrationFrames',
+                      1,
+                      16,
+                      1
+                    )}
+                    <p class="hint">
+                      {store.performanceBudget.enabled
+                        ? 'Performance budgeting currently chooses the period automatically.'
+                        : 'Spread displaced patches across frames. Pending patches remain available while waiting for their new cells.'}
+                    </p>
                     {number(
                       'Cell footprint (pixels)',
                       'reprojection.cellFootprint',
@@ -1872,6 +1882,13 @@ export default function UI(props: { actions: UIActions }) {
                       2,
                       0.1
                     )}
+                  </Show>
+                  <Show
+                    when={
+                      store.reprojection.secondaryPlanes ||
+                      store.reprojection.secondaryViews
+                    }
+                  >
                     {number(
                       'Secondary depth resolution',
                       'reprojection.secondaryDepthResolution',
@@ -1887,20 +1904,17 @@ export default function UI(props: { actions: UIActions }) {
                     </p>
                     <Show when={!secondaryCacheActive(store)}>
                       <p class="hint">
-                        Inactive with these settings. Use diffuse or directional
-                        PBR perspective rendering without lens blur or sample
-                        transport.
+                        Requires perspective projection, reprojection and the
+                        ray budget.
                       </p>
                     </Show>
                   </Show>
                 </fieldset>
                 <p class="hint">
-                  Movement searches neighboring cells around current surface
-                  anchors. With rescue planes enabled, all planes and layers
-                  participate, and cell footprint controls storage overlap.
-                  Exact projected pixels determine display ownership. Without
-                  rescue planes, the optional visibility check validates every
-                  candidate; empty buckets also retry exact visibility.
+                  The primary camera plane can store and update samples on its
+                  own. Secondary planes and views add storage for hidden and
+                  offscreen surfaces. Cell footprint controls overlap between
+                  neighboring cells.
                 </p>
               </>,
               false,
@@ -1914,6 +1928,7 @@ export default function UI(props: { actions: UIActions }) {
                 'reprojection.secondaryViews',
                 'reprojection.secondaryDepthResolution',
                 'reprojection.layerResolutionScale',
+                'reprojection.migrationFrames',
                 'reprojection.cellFootprint',
                 'multiview',
               ]
